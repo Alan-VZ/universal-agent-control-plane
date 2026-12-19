@@ -2,8 +2,14 @@
 
 ## Status
 
-Acceptance infrastructure is implemented for local review only. **No deployment
-workflow has been dispatched and no native deployment is accepted.** Local tests
+Acceptance infrastructure was published at
+`48726bbd10df81208e2a2aee7e4c4f45a82881ca`, passed
+[ordinary CI 50513517850](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50513517850),
+and received one separately authorized disposable native run. **That run failed;
+no native deployment is accepted.** The journal/finalization correction described
+below must pass ordinary CI at its exact commit before any separately authorized
+native run.
+Local tests
 validate the harness contract and production fixtures, not separate-account
 security, launcher privileges, protected roots or cross-account authentication.
 The proposal and its feasibility review remain the design record in the original
@@ -14,6 +20,34 @@ unchanged from `45e7d67ccd60909dc8bac25924b90845fb152c86`.
 Generated approval, publication and execution remain disabled even if this
 external acceptance workflow eventually passes. Pages, AppContainer, real
 SkillSpector scans, provider credentials and LM Studio connections are excluded.
+
+## Failed native attempt: 2026-12-19
+
+| Item | Observed result |
+| --- | --- |
+| Run | [50514202658](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50514202658), attempt 1, `workflow_dispatch` |
+| Exact SHA | `48726bbd10df81208e2a2aee7e4c4f45a82881ca` |
+| Actual image/runtime | Windows Server 2025, `windows-2025-vs2026` image `20261213.340.1`; fixture/coordinator CPython 3.12.10 |
+| Fixtures | 166 passed, zero failures/errors/skips; not deployment evidence |
+| First failure | Journal replacement: `File.Replace(..., $null)` raised an empty backup-path error |
+| Deployment progress | Initial installation directory created; protected Python, temporary accounts and services not reached |
+| Native evidence | Production checkpoint, cross-account probes and controlled scheduling not reached; no retained outcomes for the 50 mandatory assertions |
+| Cleanup | Entered, but the repeated journal error prevented retained cleanup/observation reports; removal is unverified |
+| Finalization | Missing observations/report refused validation; fixture/core/index uploads succeeded; final index was ineligible and the final gate failed |
+
+Retained [fixture results](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50514202658/artifacts/17320890044),
+[failure evidence](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50514202658/artifacts/17319559088)
+and [ineligible index](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50514202658/artifacts/17320206879)
+have seven-day retention. This failure identifies a harness defect, not a broken
+production authorization boundary. The native prerequisites below remain
+unestablished; do not rerun the unchanged commit or infer successful cleanup.
+
+The local correction passes an explicit .NET null string (`[NullString]::Value`)
+to atomic replacement. Failed writes attempt deletion only of their own
+temporary file and preserve the original exception. Final journal, cleanup and
+observation retention are attempted independently; retention failures remain
+visible and fail acceptance. These local changes do not establish deployment
+acceptance or authorize another native cloud run.
 
 ## Files and responsibilities
 
@@ -26,7 +60,7 @@ SkillSpector scans, provider credentials and LM Studio connections are excluded.
 | [Native probe](../tests/windows_acceptance/native_probe.py) | Real-token file/SCM checks, authenticated IPC and synthetic protocol cases |
 | [Test SCM hosts](../tests/windows_acceptance/native_service_host.py) | Unchanged Authority dispatcher with trace gates; controlled Validator admission requests |
 | [Assertion validator](../tests/windows_acceptance/acceptance_assertions.py) | Stable mandatory IDs, identity/host/evidence validation, JSON/JUnit and final upload gate |
-| [Portable tests](../tests/windows_acceptance/test_acceptance_assertions.py) | Contract rejection and deadline-placement fixtures; never deployment evidence |
+| [Harness tests](../tests/windows_acceptance/test_acceptance_assertions.py) | Portable contract/deadline fixtures and executable Windows PowerShell helper regressions; never deployment evidence |
 
 ## Selection and authorization
 
@@ -61,8 +95,9 @@ $reviewedSha = 'REPLACE_WITH_REVIEWED_40_CHARACTER_SHA'
         --ref review/lifecycle-authority-containment --json
 ```
 
-Server acceptance of the new branch input schema has not been exercised locally.
-An API rejection is a blocker, not permission to merge/register another trigger.
+The failed native run exercised the registered branch input schema and same-commit
+reusable caller; this does not establish any native deployment prerequisite.
+An API rejection remains a blocker, not permission to merge/register another trigger.
 Never run the coordinator on the laptop, including as a substitute for cloud tests.
 
 ## Runtime and boundaries
@@ -195,6 +230,16 @@ Probe limits use native process creation/exit times, not a new 30-second allowan
 when the coordinator eventually collects a result. Trace-retention errors remain
 visible and fail acceptance without preventing subsequent cleanup attempts.
 
+After resource cleanup, final journal, cleanup JSON and observation JSON writes
+have independent error boundaries. Each retention error is appended to the
+in-memory journal and cleanup errors and emitted as a warning without replacing
+the original coordinator error. Available cleanup/observation reports retain
+earlier errors; if observation retention itself fails, its error remains in the
+logs and the report is missing. Cleanup assertions require successfully written
+and hashed cleanup evidence; missing proof makes them fail, not pass.
+Any journal/cleanup error or forced termination keeps the coordinator's nonzero
+exit. Missing reports still fail the unchanged workflow's final acceptance gate.
+
 Order: tests and live capture -> cleanup assertions -> JSON/JUnit validation ->
 immutable evidence upload -> final index -> index upload -> final workflow gate.
 Fixture, evidence and index uploads require valid artifact ID/digest receipts.
@@ -212,7 +257,14 @@ dependency installation.
 python -m pip install --require-hashes --only-binary=:all: -r scripts\windows_acceptance\requirements.lock
 python -m pip install --no-deps --no-build-isolation .
 python -m pip check
-python -m pytest tests\test_authority.py tests\test_authority_windows.py tests\test_component_lifecycle.py tests\test_diagrams.py tests\windows_acceptance\test_acceptance_assertions.py
+$inheritedModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Process')
+try {
+    [Environment]::SetEnvironmentVariable('PSModulePath', $null, 'Process')
+    python -m pytest tests\test_authority.py tests\test_authority_windows.py tests\test_component_lifecycle.py tests\test_diagrams.py tests\windows_acceptance\test_acceptance_assertions.py
+    if ($LASTEXITCODE -ne 0) { throw 'Focused validation failed' }
+} finally {
+    [Environment]::SetEnvironmentVariable('PSModulePath', $inheritedModulePath, 'Process')
+}
 actionlint .github\workflows\ci.yml .github\workflows\windows-deployment-acceptance.yml
 $tokens = $null; $errors = $null
 [System.Management.Automation.Language.Parser]::ParseFile(
@@ -222,6 +274,41 @@ if ($errors.Count) { throw ($errors.Message -join '; ') }
 Invoke-ScriptAnalyzer -Path scripts\windows_acceptance\Invoke-UacpWindowsAcceptance.ps1
 git diff --check
 ```
+
+The PowerShell regressions launch `powershell` and `pwsh` when discoverable on
+Windows; unavailable runtimes are explicitly skipped. They parse the coordinator
+and load only its selected writer/finalization function definitions and final
+exit guard. They never execute or dot-source its top-level provisioning code,
+compile its native launcher, invoke provisioning APIs or change permissions.
+All writes and fault injections are confined to pytest-owned temporary files.
+Cases cover first creation, repeated atomic replacement, spaced paths, valid
+JSON, unchanged owner/group/DACL rules and protection (excluding automatic
+inheritance bookkeeping), locked-file failure cleanup, and independent
+journal/cleanup/observation retention including preserved errors and nonzero exit.
+Successful synthetic finalization remains contract evidence, not native evidence.
+
+To run only these harmless helper cases:
+
+```powershell
+python -m pytest tests\windows_acceptance\test_acceptance_assertions.py -k powershell
+```
+
+Local validation used Windows PowerShell 5.1 and an already accessible bundled
+PowerShell 7.7.0. A bundled executable may be made discoverable by adding its
+directory to the current validation process's `PATH` only; do not install, copy,
+take ownership or change WindowsApps permissions to obtain access. This does not
+claim that the failed runner used that exact PowerShell patch version.
+
+Independent verification initially produced 176 passes and two Windows PowerShell
+5.1 standard-module loading failures with an inherited mixed PowerShell 7/5.1
+`PSModulePath`. Removing that inherited variable for the test process only yielded
+**178 passed in 39.64 seconds**, including both runtimes. This is a test-launch
+environment consideration, not a corrected-writer failure. The full-suite command
+above clears the variable only in the invoking validation process and its test
+children, then restores its previous value. Use the same process-local reset for
+helper-only tests when needed. Do not change machine/user settings or suppress
+module-loading failures; record any remaining errors and the actual runtimes used.
+This local verification still establishes no native deployment boundary.
 
 These commands do not run the coordinator or provision anything. Local fixture
 passes do not settle any of the native gates. If the disposable harness exposes a

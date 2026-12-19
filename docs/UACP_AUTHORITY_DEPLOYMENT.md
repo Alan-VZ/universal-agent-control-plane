@@ -4,8 +4,12 @@
 
 Step 2 provides development code for a Windows Authority service, a separate
 Validator service, strict request/evidence schemas, service-owned records and
-a reviewer client. **No services or accounts have been provisioned, and native
-deployment acceptance has not been established.** A VM is optional, not required.
+a reviewer client. **Native deployment acceptance has not been established.**
+One separately authorized disposable run failed in the harness journal writer
+before protected Python, services or accounts were provisioned. Cleanup evidence
+was not finalized. No laptop provisioning occurred. See the
+[acceptance guide](UACP_WINDOWS_ACCEPTANCE.md) for the exact run and limitations.
+A VM is optional, not required.
 
 All positive generated approval, publication and execution paths remain disabled,
 including the new Authority service. An authenticated `Reject` or `RequestChanges`
@@ -92,7 +96,7 @@ are not downgraded to peer disconnects or size errors.
 These are fixture-tested development behaviors, not real Windows service
 acceptance. Native separate-account testing must additionally demonstrate that
 all service channels remain available after peer failures. See the
-[GitHub Actions testing guide](GITHUB_ACTIONS_TESTING.md) for the proposed
+[GitHub Actions testing guide](GITHUB_ACTIONS_TESTING.md) for the
 disposable cloud acceptance stage.
 The [acceptance infrastructure guide](UACP_WINDOWS_ACCEPTANCE.md) now documents
 the implemented, locally validated harness; independent review and native
@@ -237,8 +241,11 @@ Passing fixture tests or native API name checks cannot replace deployment tests.
 
 ## Remaining milestones
 
-The manually selected disposable acceptance infrastructure is available for
-independent review, not yet authorized for dispatch/provisioning. Its native
+The published disposable acceptance infrastructure passed ordinary CI, but its
+first authorized native run failed before deployment checks. The bounded
+journal/finalization correction does not establish native acceptance; another
+native dispatch or provisioning run requires separate authorization after review.
+Its native
 coordinator, dependency lock and evidence/cleanup contract are outside package
 installation and ordinary CI. See [Windows acceptance](UACP_WINDOWS_ACCEPTANCE.md).
 

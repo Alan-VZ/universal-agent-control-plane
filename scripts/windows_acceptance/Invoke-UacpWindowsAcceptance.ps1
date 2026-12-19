@@ -280,13 +280,20 @@ function Write-UacpJson {
     param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][object]$Value)
     if ($PSCmdlet.ShouldProcess($Path, 'Write JSON')) {
         $temporary = $Path + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
-        [System.IO.File]::WriteAllText($temporary, ($Value | ConvertTo-Json -Depth 30), (New-Object System.Text.UTF8Encoding($false)))
-        if (Test-Path -LiteralPath $Path) { [System.IO.File]::Replace($temporary, $Path, $null) }
-        else { [System.IO.File]::Move($temporary, $Path) }
-        if ($Path.StartsWith($Script:InstallRoot + '\') -or $Path.StartsWith($Script:StateRoot + '\')) {
-            $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
-            $acl.SetOwner([System.Security.Principal.SecurityIdentifier]'S-1-5-32-544')
-            Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+        try {
+            [System.IO.File]::WriteAllText($temporary, ($Value | ConvertTo-Json -Depth 30), (New-Object System.Text.UTF8Encoding($false)))
+            if (Test-Path -LiteralPath $Path) { [System.IO.File]::Replace($temporary, $Path, [NullString]::Value) }
+            else { [System.IO.File]::Move($temporary, $Path) }
+            if ($Path.StartsWith($Script:InstallRoot + '\') -or $Path.StartsWith($Script:StateRoot + '\')) {
+                $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+                $acl.SetOwner([System.Security.Principal.SecurityIdentifier]'S-1-5-32-544')
+                Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+            }
+        } catch {
+            $failure = $_
+            try { [System.IO.File]::Delete($temporary) }
+            catch { Write-Warning -Message ('Temporary JSON cleanup failed: ' + $_.Exception.Message) -WarningAction Continue }
+            throw $failure
         }
     }
 }
@@ -296,6 +303,55 @@ function Save-UacpJournal {
     [CmdletBinding(SupportsShouldProcess)]
     param()
     Write-UacpJson -Path (Join-Path $EvidenceRoot 'creation-journal.json') -Value $Script:Journal
+}
+
+function Save-UacpFinalEvidence {
+    <#.SYNOPSIS Independently retains final evidence without masking earlier failures. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Cleanup,
+        [Parameter(Mandatory = $true)][string]$EvidenceRoot,
+        [Parameter(Mandatory = $true)][string]$ReviewedSha
+    )
+    if (-not $PSCmdlet.ShouldProcess($EvidenceRoot, 'Retain final administrative evidence')) { return }
+    try { Save-UacpJournal }
+    catch {
+        $message = 'Final journal retention failed: ' + $_.Exception.Message
+        $Script:Journal.errors += $message; $Cleanup.errors += $message
+        Write-Warning -Message $message -WarningAction Continue
+    }
+    $cleanupProof = $null
+    try {
+        Write-UacpJson -Path (Join-Path $EvidenceRoot 'cleanup.json') -Value $Cleanup
+        $cleanupProof = @{ kind = 'cleanup'; path = 'cleanup.json';
+            sha256 = (Get-FileHash -LiteralPath (Join-Path $EvidenceRoot 'cleanup.json') -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() }
+    } catch {
+        $message = 'Cleanup evidence retention failed: ' + $_.Exception.Message
+        $Script:Journal.errors += $message; $Cleanup.errors += $message
+        Write-Warning -Message $message -WarningAction Continue
+    }
+    foreach ($id in @('C01-services', 'C02-processes', 'C03-resources')) {
+        if ($Script:Rows.ContainsKey($id)) {
+            $row = $Script:Rows[$id]; $row.expected_sid = $Script:Identities['coordinator']; $row.observed_sid = $row.expected_sid
+            $clean = if ($id -eq 'C01-services') { $Cleanup.service_errors.Count -eq 0 }
+                     elseif ($id -eq 'C02-processes') { $Cleanup.process_errors.Count -eq 0 -and -not $Script:ForcedTermination }
+                     else { $Cleanup.resource_errors.Count -eq 0 }
+            $row.outcome = if ($clean -and $null -ne $cleanupProof) { 'pass' } else { 'fail' }
+            $row.evidence = @()
+            if ($null -ne $cleanupProof) { $row.evidence = @($cleanupProof) }
+        }
+    }
+    try {
+        Write-UacpJson -Path (Join-Path $EvidenceRoot 'observations.json') -Value @{
+            sha = $ReviewedSha; baseline = '45e7d67ccd60909dc8bac25924b90845fb152c86'; execution_kind = 'native';
+            fixture_result = $FixtureResult; identities = $Script:Identities; assertions = @($Script:Rows.Values);
+            production_checkpoint_passed = $Script:ProductionPassed; journal_errors = $Script:Journal.errors
+        }
+    } catch {
+        $message = 'Observation evidence retention failed: ' + $_.Exception.Message
+        $Script:Journal.errors += $message; $Cleanup.errors += $message
+        Write-Warning -Message $message -WarningAction Continue
+    }
 }
 
 function Invoke-UacpPython {
@@ -927,23 +983,7 @@ finally {
         }
     }
     if (Test-Path -LiteralPath $EvidenceRoot) {
-        Save-UacpJournal
-        Write-UacpJson -Path (Join-Path $EvidenceRoot 'cleanup.json') -Value $cleanup
-        foreach ($id in @('C01-services', 'C02-processes', 'C03-resources')) {
-            if ($Script:Rows.ContainsKey($id)) {
-                $row = $Script:Rows[$id]; $row.expected_sid = $Script:Identities['coordinator']; $row.observed_sid = $row.expected_sid
-                $clean = if ($id -eq 'C01-services') { $cleanup.service_errors.Count -eq 0 }
-                         elseif ($id -eq 'C02-processes') { $cleanup.process_errors.Count -eq 0 -and -not $Script:ForcedTermination }
-                         else { $cleanup.resource_errors.Count -eq 0 }
-                $row.outcome = if ($clean) { 'pass' } else { 'fail' }
-                $row.evidence = @(@{ kind = 'cleanup'; path = 'cleanup.json'; sha256 = (Get-FileHash -LiteralPath (Join-Path $EvidenceRoot 'cleanup.json') -Algorithm SHA256).Hash.ToLowerInvariant() })
-            }
-        }
-        Write-UacpJson -Path (Join-Path $EvidenceRoot 'observations.json') -Value @{
-            sha = $ReviewedSha; baseline = '45e7d67ccd60909dc8bac25924b90845fb152c86'; execution_kind = 'native';
-            fixture_result = $FixtureResult; identities = $Script:Identities; assertions = @($Script:Rows.Values);
-            production_checkpoint_passed = $Script:ProductionPassed; journal_errors = $Script:Journal.errors
-        }
+        Save-UacpFinalEvidence -Cleanup $cleanup -EvidenceRoot $EvidenceRoot -ReviewedSha $ReviewedSha
     }
 }
 if ($Script:Journal.errors.Count -gt 0 -or $cleanup.errors.Count -gt 0 -or $Script:ForcedTermination) { exit 1 }

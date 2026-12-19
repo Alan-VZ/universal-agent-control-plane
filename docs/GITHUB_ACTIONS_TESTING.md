@@ -142,13 +142,29 @@ on a remote branch and run that branch; merely editing files on the laptop does
 not change a GitHub job. Do not bundle unrelated working-tree changes into a test
 commit. The Pages deployment workflow is separate from CI and is not needed here.
 
-## Next UACP cloud test: infrastructure implemented, not dispatched
+## UACP native acceptance: failed attempt, deployment blocked
 
 Use ordinary CI for regressions. The [Windows acceptance guide](UACP_WINDOWS_ACCEPTANCE.md)
 documents the implemented same-commit reusable workflow, real-account coordinator,
 native probes, test-only SCM hosts, hashed dependency lock and report contract.
-It is ready for local independent review only; dispatch/provisioning require
-separate authorization. Ordinary push/PR/manual-default runs never provision.
+At `48726bbd10df81208e2a2aee7e4c4f45a82881ca`,
+[ordinary run 50513517850](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50513517850)
+passed all six matrix jobs.
+[Native run 50514202658](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50514202658)
+was separately authorized and failed at that exact SHA. Its 166 fixtures passed,
+but journal replacement failed before protected Python, accounts/services and
+native checks. Repeated failure during finalization prevented retained cleanup
+and observation reports; cleanup is unverified. Failure artifacts uploaded and
+the final gate refused acceptance. This is a harness defect, not evidence about
+production authorization. See the acceptance guide for artifact references.
+
+The null-string and independent-finalization correction requires ordinary CI
+against its exact committed snapshot. Another native dispatch/provisioning run
+requires separate authorization after independent review; do not rerun the
+unchanged failed commit. Ordinary
+push/PR/manual-default runs never provision.
+
+For a separately authorized future run, retain these unchanged requirements:
 
 1. Check out the exact reviewed implementation commit and record the image,
    Python, dependency and toolchain versions. Prefer an explicit supported

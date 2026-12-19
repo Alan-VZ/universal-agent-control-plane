@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -19,6 +21,168 @@ import native_probe as probe
 from universal_agent_control_plane import authority_windows as production
 
 SHA = "1" * 40
+
+POWERSHELL_HELPERS = r"""
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$tokens = $null; $parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile(
+    $env:UACP_TEST_COORDINATOR, [ref]$tokens, [ref]$parseErrors)
+if ($parseErrors.Count) { throw ($parseErrors.Message -join '; ') }
+foreach ($name in $env:UACP_TEST_FUNCTIONS.Split(',')) {
+    $definitions = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+    }, $true))
+    if ($definitions.Count -ne 1) { throw "Expected one actual helper definition: $name" }
+    . ([scriptblock]::Create($definitions[0].Extent.Text))
+}
+$EvidenceRoot = $env:UACP_TEST_ROOT
+$Script:InstallRoot = Join-Path $EvidenceRoot 'unused protected installation'
+$Script:StateRoot = Join-Path $EvidenceRoot 'unused protected state'
+"""
+
+
+@pytest.fixture(params=("powershell", "pwsh"))
+def powershell_runtime(request: pytest.FixtureRequest) -> str:
+    executable = shutil.which(request.param)
+    if os.name != "nt" or executable is None:
+        pytest.skip(f"Windows {request.param} runtime is unavailable")
+    return executable
+
+
+def run_powershell_helpers(
+    executable: str, root: Path, command: str, *, finalization: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    functions = "Write-UacpJson"
+    if finalization:
+        functions += ",Save-UacpJournal,Save-UacpFinalEvidence"
+    environment = {
+        **os.environ, "UACP_TEST_ROOT": str(root), "UACP_TEST_FUNCTIONS": functions,
+        "UACP_TEST_COORDINATOR": str(Path(__file__).resolve().parents[2] /
+                                   "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"),
+    }
+    encoded = base64.b64encode((POWERSHELL_HELPERS + command).encode("utf-16-le")).decode("ascii")
+    return subprocess.run(
+        [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        env=environment, capture_output=True, text=True, timeout=30, check=False,
+    )
+
+
+def test_powershell_actual_json_writer_creates_and_replaces_spaced_paths(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    root = tmp_path / "helper evidence with spaces"
+    root.mkdir()
+    result = run_powershell_helpers(powershell_runtime, root, r"""
+$path = Join-Path $EvidenceRoot 'journal with spaces.json'
+Write-UacpJson -Path $path -Value @{ generation = 0; values = @(1, 2); text = 'first creation' }
+$first = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+if ($first.generation -ne 0 -or $first.values.Count -ne 2) { throw 'First JSON creation failed' }
+$descriptor = (Get-Acl -LiteralPath $path -ErrorAction Stop).Sddl
+foreach ($generation in 1..3) {
+    Write-UacpJson -Path $path -Value @{ generation = $generation; values = @(3, 4); text = 'replacement' }
+    $json = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    if ($json.generation -ne $generation -or $json.values.Count -ne 2) { throw 'JSON replacement failed' }
+}
+$before = New-Object System.Security.AccessControl.RawSecurityDescriptor($descriptor)
+$after = New-Object System.Security.AccessControl.RawSecurityDescriptor((Get-Acl -LiteralPath $path -ErrorAction Stop).Sddl)
+# ReplaceFile can mark identical inherited rules auto-inherited; retain all other descriptor checks.
+foreach ($acl in @($before, $after)) {
+    $acl.SetFlags($acl.ControlFlags -band (-bnot [System.Security.AccessControl.ControlFlags]::DiscretionaryAclAutoInherited))
+}
+if ($before.GetSddlForm('All') -ne $after.GetSddlForm('All')) { throw 'Replacement changed existing permissions' }
+if (@(Get-ChildItem -LiteralPath $EvidenceRoot -Filter '*.tmp').Count) { throw 'Successful write left temporary files' }
+""")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads((root / "journal with spaces.json").read_text()) == {
+        "generation": 3, "values": [3, 4], "text": "replacement",
+    }
+
+
+def test_powershell_actual_json_writer_preserves_locked_destination_and_removes_temporary(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    result = run_powershell_helpers(powershell_runtime, tmp_path, r"""
+$path = Join-Path $EvidenceRoot 'locked journal.json'
+Write-UacpJson -Path $path -Value @{ unchanged = $true }
+$lock = [System.IO.File]::Open($path, [System.IO.FileMode]::Open,
+    [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+$failure = $null
+try { Write-UacpJson -Path $path -Value @{ unchanged = $false } }
+catch { $failure = $_ }
+finally { $lock.Dispose() }
+if ($null -eq $failure) { throw 'Locked replacement unexpectedly succeeded' }
+if ($failure.Exception.Message -notmatch 'Replace') { throw 'Original replacement exception was not preserved' }
+if (@(Get-ChildItem -LiteralPath $EvidenceRoot -Filter '*.tmp').Count) { throw 'Failed write left temporary files' }
+""")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads((tmp_path / "locked journal.json").read_text()) == {"unchanged": True}
+
+
+@pytest.mark.parametrize("failed_file", ("none", "creation-journal.json", "cleanup.json", "observations.json"))
+def test_powershell_finalization_independently_retains_evidence_and_preserves_outcomes(
+    powershell_runtime: str, contract_fixture: tuple[dict, Path], failed_file: str,
+) -> None:
+    raw, root = contract_fixture
+    (root / "initial.json").write_text(json.dumps(raw), encoding="utf-8")
+    result = run_powershell_helpers(powershell_runtime, root, r"""
+$initial = Get-Content -LiteralPath (Join-Path $EvidenceRoot 'initial.json') -Raw | ConvertFrom-Json
+$Script:Rows = @{}
+foreach ($row in $initial.assertions) { $Script:Rows[$row.id] = $row }
+$Script:Identities = @{}
+foreach ($property in $initial.identities.PSObject.Properties) { $Script:Identities[$property.Name] = $property.Value }
+$Script:Journal = @{ roots = @(); users = @(); services = @(); errors = @() }
+if ('FAILED_FILE' -ne 'none') { $Script:Journal.errors += 'Original coordinator failure' }
+$Script:ProductionPassed = $true
+$Script:ForcedTermination = $false
+$FixtureResult = 'success'
+$cleanup = @{ services = @(); processes = @(); resources = @(); errors = @();
+    service_errors = @(); process_errors = @(); resource_errors = @() }
+$Script:Attempts = @()
+$Script:ActualWriter = (Get-Command Write-UacpJson).ScriptBlock
+function Write-UacpJson {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([string]$Path, [object]$Value)
+    $name = [System.IO.Path]::GetFileName($Path)
+    $Script:Attempts += $name
+    if ($name -eq 'FAILED_FILE') { throw "Injected $name retention failure" }
+    & $Script:ActualWriter -Path $Path -Value $Value
+}
+Save-UacpFinalEvidence -Cleanup $cleanup -EvidenceRoot $EvidenceRoot -ReviewedSha $initial.sha
+@{ attempts = $Script:Attempts; journal_errors = $Script:Journal.errors; cleanup_errors = $cleanup.errors } |
+    ConvertTo-Json -Depth 10 |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'test-receipt.json') -Encoding UTF8
+$exitGuard = $ast.EndBlock.Statements[-1]
+if ($exitGuard -isnot [System.Management.Automation.Language.IfStatementAst]) { throw 'Actual exit guard missing' }
+& ([scriptblock]::Create($exitGuard.Extent.Text))
+""".replace("FAILED_FILE", failed_file), finalization=True)
+    assert (root / "test-receipt.json").exists(), result.stdout + result.stderr
+    receipt = json.loads((root / "test-receipt.json").read_text(encoding="utf-8-sig"))
+    assert receipt["attempts"] == ["creation-journal.json", "cleanup.json", "observations.json"]
+    if failed_file == "none":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert receipt["journal_errors"] == receipt["cleanup_errors"] == []
+        retained = json.loads((root / "observations.json").read_text())
+        assert assertions.validate_report(retained, root, SHA)["eligible_for_acceptance"]
+        return
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert receipt["journal_errors"][0] == "Original coordinator failure"
+    assert any(f"Injected {failed_file} retention failure" in error for error in receipt["journal_errors"])
+    assert any(f"Injected {failed_file} retention failure" in error for error in receipt["cleanup_errors"])
+    assert not (root / failed_file).exists()
+    for name in ("creation-journal.json", "cleanup.json", "observations.json"):
+        if name != failed_file:
+            json.loads((root / name).read_text())
+    if failed_file != "observations.json":
+        retained = json.loads((root / "observations.json").read_text())
+        assert retained["journal_errors"][0] == "Original coordinator failure"
+        assert any(f"Injected {failed_file} retention failure" in error for error in retained["journal_errors"])
+        assert not assertions.validate_report(retained, root, SHA)["eligible_for_acceptance"]
+        if failed_file == "cleanup.json":
+            cleanup_rows = [row for row in retained["assertions"] if row["host"] == "cleanup"]
+            assert len(cleanup_rows) == 3
+            assert all(row["outcome"] == "fail" and row["evidence"] == [] for row in cleanup_rows)
 
 
 @pytest.mark.parametrize("connect_error,read_error", (

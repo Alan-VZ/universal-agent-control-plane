@@ -130,13 +130,16 @@ parses inventory/Python syntax only; scanner, behavior and runtime checks remain
 unperformed. See the [authority development and explicit provisioning plan](docs/UACP_AUTHORITY_DEPLOYMENT.md)
 for identity assumptions, protocol limits and separate-account acceptance gates.
 
-### Windows acceptance infrastructure (local review only)
+### Windows acceptance infrastructure (deployment blocked)
 
 The [disposable Windows acceptance guide](docs/UACP_WINDOWS_ACCEPTANCE.md)
 describes a same-commit reusable workflow, real-account provisioning coordinator,
 native probes, controlled test-only SCM hosts, hashed dependency lock and mandatory
 evidence validator. Ordinary CI remains the default and never provisions services.
-The infrastructure has not been dispatched or deployment-accepted. Launcher
+The published infrastructure passed ordinary CI, but its one separately authorized
+native run failed during journal persistence before deployment checks. The guide
+records that exact run and its limitations. The bounded correction changes harness
+reliability only; further native dispatch requires separate authorization. Launcher
 privileges, protected roots and query-only cross-account authentication remain
 explicit native gates. Production Authority and containment code are unchanged;
 generated operations stay disabled. Provisioning requires separate cloud-run
