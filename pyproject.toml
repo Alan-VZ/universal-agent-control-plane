@@ -46,12 +46,17 @@ Issues = "https://github.com/Alan-VZ/universal-agent-control-plane/issues"
 Source = "https://github.com/Alan-VZ/universal-agent-control-plane"
 
 [project.optional-dependencies]
+windows-service = [
+  "pywin32>=306; sys_platform == 'win32'",
+]
 dev = [
   "httpx>=0.28,<1",
   "pytest>=8.3,<9",
 ]
 
 [project.scripts]
+uacp-authority = "universal_agent_control_plane.authority_windows:main"
+uacp-review = "universal_agent_control_plane.authority_windows:reviewer_main"
 uacp = "universal_agent_control_plane.cli:main"
 universal-agent-control-plane = "universal_agent_control_plane.server:main"
 universal-agent-control-plane-api = "universal_agent_control_plane.api:main"

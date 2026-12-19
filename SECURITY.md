@@ -50,12 +50,14 @@ retained for inspection; they do not establish a protected authority or immutabl
 storage boundary. This does not stop workers already launched by older code,
 undo their effects, or secure the unchanged allow-listed runner paths.
 
-The authority record/validation core is service-internal development code.
-Synthetic SID fixtures exercise ownership, exact-content evidence, single-use
-jobs and reviewer challenges; they do not authenticate a real Windows caller or
-protect storage. Static parsing is not scanner execution or runtime attestation.
-Positive approval remains disabled. Native transport and protected service
-deployment are still required before treating these records as a trust boundary.
+Native authority development code adds a separate service-owned record store and
+Windows-token-authenticated submission, reviewer and validator pipes. Its
+protection depends on explicitly provisioned service/account/code/storage ACLs;
+that deployment has not been performed or accepted. Synthetic SID tests do not
+establish native security. The service never imports generated runners and still
+refuses positive approval. Static inventory/syntax evidence is not a scanner,
+runtime attestation or execution permission. See the
+[explicit deployment plan](docs/UACP_AUTHORITY_DEPLOYMENT.md).
 
 ToolGateway handlers are host-registered code. Callers select allowed tools and
 credentials, and host implementations remain responsible for permissions. Gateway

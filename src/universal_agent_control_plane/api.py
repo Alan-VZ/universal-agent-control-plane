@@ -17,6 +17,9 @@ from .orchestration import AgentTarget
 from .registry import RegistryError
 from .server import DATA_DIR, executor, hooks, lifecycle, mcp, orchestrator, registry, state
 from .component_lifecycle import LifecycleError
+from .authority import AuthorityError
+from .authority_models import AuthorityModel, CandidateBundle
+from .authority_windows import submission_request
 
 logger = logging.getLogger(__name__)
 mcp_app = mcp.streamable_http_app(
@@ -78,6 +81,10 @@ class LifecycleCandidateActionRequest(BaseModel):
 class LifecycleExecuteRequest(BaseModel):
     candidate_id: str = Field(min_length=1)
     payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class AuthorityCandidateActionRequest(AuthorityModel):
+    candidate_id: str = Field(min_length=1, max_length=64)
 
 
 def _bad_request(exc: Exception) -> HTTPException:
@@ -214,6 +221,33 @@ def lifecycle_revoke(request: LifecycleCandidateActionRequest) -> dict[str, Any]
     try:
         return lifecycle.revoke(request.candidate_id)
     except LifecycleError as exc:
+        raise _bad_request(exc) from exc
+
+
+@app.post("/authority/candidates")
+def authority_submit(candidate: CandidateBundle) -> dict[str, Any]:
+    """Submit bytes to the protected service; no privileged source-path reads."""
+    try:
+        return submission_request({"operation": "submit", "candidate": candidate.model_dump(mode="json")})
+    except (AuthorityError, ValueError, OSError) as exc:
+        raise _bad_request(exc) from exc
+
+
+@app.post("/authority/validate")
+def authority_validate(request: AuthorityCandidateActionRequest) -> dict[str, Any]:
+    """Request authoritative static validation, not caller-supplied evidence."""
+    try:
+        return submission_request({"operation": "validate", "candidate_id": request.candidate_id})
+    except (AuthorityError, ValueError, OSError) as exc:
+        raise _bad_request(exc) from exc
+
+
+@app.get("/authority/candidates/{candidate_id}")
+def authority_status(candidate_id: str) -> dict[str, Any]:
+    """Read evidence through the fixed service endpoint without a local approval database."""
+    try:
+        return submission_request({"operation": "status", "candidate_id": candidate_id})
+    except (AuthorityError, ValueError, OSError) as exc:
         raise _bad_request(exc) from exc
 
 

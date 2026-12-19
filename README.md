@@ -29,9 +29,9 @@ host's supported mechanism without pretending every host has identical semantics
 - [Open the full-size SVG](docs/universal-agent-control-plane.svg)
 - [View the HTML source](docs/universal-agent-control-plane.html)
 
-The architecture page distinguishes implemented surfaces from the planned
-lifecycle. The SVG remains a static GitHub-renderable overview. GitHub Pages
-publication remains separate and pending.
+The architecture page distinguishes implemented surfaces, authority development
+and the planned lifecycle. The SVG remains a static GitHub-renderable overview.
+GitHub Pages publication remains separate and pending.
 
 The design uses two complementary delivery paths:
 
@@ -97,16 +97,38 @@ boundaries and the independent-consumer lifecycle are implemented and verified.
 It does not provision accounts, ACLs or firewall rules. Pages publication remains
 independent and pending.
 
-### Authority record core (development)
+### Step 2 authority development
 
-The authority record and static-validation core is available for development
-fixtures. Strict schemas bind candidate bytes, declared environments, policy and
-toolchain identity to single-use jobs and exact-report reviewer challenges.
-Combined environment/capability metadata is limited to 16 KiB of ASCII-escaped
-UTF-8 JSON. Inventory/Python syntax checks do not execute candidates; missing
-scanner, behavior and runtime checks remain incomplete. Positive approval and
-activation remain disabled. Native service authentication, transport and protected
-deployment are not provided by this core snapshot.
+Native Authority/Validator service code, strict schemas, content-bound static
+evidence and an authenticated reviewer-client path are available for development.
+**No native deployment has been provisioned or accepted.** Positive generated
+approval, publication and execution remain disabled. Reviewer rejection/change
+requests are separate records, never activation authorization.
+
+The optional `windows-service` extra declares pywin32. Use a dedicated project
+environment if needed; no dependency, account or service provisioning occurs at
+startup. Windows CI explicitly installs `[dev,windows-service]`; native
+impersonation fixtures fail rather than skip if pywin32 is missing on Windows.
+Read-only preflight is available through
+`python -m universal_agent_control_plane.authority_windows preflight` and refuses
+unprovisioned installations.
+
+Authority/administrative preflight inspects private state; Validator startup
+checks its identity and protected installation without enumerating authority
+records, and authenticates Authority over IPC. Combined environment/capability
+metadata is limited to 16 KiB of ASCII-escaped UTF-8 JSON. Complete responses
+must fit the 1 MiB frame; oversized responses return a bounded error without
+stopping the listener. Expected peer disconnects and connection deadlines close
+only that connection, including during fallback delivery. Operations and partial
+responses are not retried; completed records are not rolled back. Identity cleanup
+and unexpected service-integrity failures remain fatal.
+
+Service-backed MCP `authority_*` tools and `/authority/...` REST routes submit
+bytes/request validation/read status through the fixed native endpoint. Ordinary
+`lifecycle-*` records remain an untrusted inspection surface. Local validation
+parses inventory/Python syntax only; scanner, behavior and runtime checks remain
+unperformed. See the [authority development and explicit provisioning plan](docs/UACP_AUTHORITY_DEPLOYMENT.md)
+for identity assumptions, protocol limits and separate-account acceptance gates.
 
 ## Repository map
 
@@ -132,8 +154,10 @@ universal-agent-control-plane/
 ├── docs/
 │   ├── external-mcp-servers.md
 │   ├── tool-gateway.md
+│   ├── GITHUB_ACTIONS_TESTING.md
 │   ├── UACP_UMBILICAL.md
 │   ├── UACP_COMPONENT_LIFECYCLE.md
+│   ├── UACP_AUTHORITY_DEPLOYMENT.md
 │   ├── universal-agent-control-plane.html
 │   └── universal-agent-control-plane.svg
 ├── registry/
@@ -150,6 +174,7 @@ universal-agent-control-plane/
 │       ├── api.py
 │       ├── authority.py
 │       ├── authority_models.py
+│       ├── authority_windows.py
 │       ├── cli.py
 │       ├── component_lifecycle.py
 │       ├── component_models.py
@@ -172,6 +197,7 @@ universal-agent-control-plane/
 └── tests/
     ├── test_api.py
     ├── test_authority.py
+    ├── test_authority_windows.py
     ├── test_component_lifecycle.py
     ├── test_execution.py
     ├── test_global_install.py
@@ -189,7 +215,7 @@ skill and prompt, SQLite-backed shared state, VS Code configuration, and focused
 
 | Component | Responsibility |
 | --- | --- |
-| Authority record core (development) | Service-internal inventory, validation and review records; fixture-tested, not a protected deployment |
+| Native authority (development) | Separate Windows identity/IPC and service-owned evidence/review records; unprovisioned, with positive approval and activation disabled |
 | Static validator (development) | Content-bound inventory/Python syntax checks without candidate execution; scanner, behavior and runtime checks remain unperformed |
 | Canonical registry | Versioned source for instructions, skills, prompt templates, manifests, and compatibility metadata |
 | Registry resolver | Loads manifests and profiles, validates instruction/skill/prompt paths, and resolves the default profile; host-native project precedence remains outside UACP |
@@ -641,6 +667,8 @@ before reporting a vulnerability.
   for reproducible bugs and focused feature requests.
 - Use pull requests for reviewed changes; the CI workflow runs the supported Python
   3.10, 3.12, and 3.13 test matrix on both Ubuntu and Windows automatically.
+- See [GitHub Actions testing](docs/GITHUB_ACTIONS_TESTING.md) for verified cloud
+  access, manual runs, authorization, and the separate Windows deployment-test plan.
 - See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## Definition of done for the first release

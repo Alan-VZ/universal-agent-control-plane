@@ -175,15 +175,19 @@ hooks, MCP declarations, and plugin or instruction files can all affect behavior
 
 ## Automated Scan Gate
 
-### UACP parser development status
+### UACP adapter development status
 
-A bounded CLI report parser checks the success/completeness/mode/risk/`issues`
-fields below. Parser success does not establish evidence provenance. The
-development validation core performs inventory/Python syntax checks without
-executing candidates. Required scanner, behavioral and runtime checks remain
-`Not run`, so default aggregate validation is `Incomplete`. No real scanner or
-hosted analysis is invoked. Native service authentication and evidence transport
-are not implemented by this core snapshot.
+The native authority development slice includes a bounded CLI report parser for
+the success/completeness/mode/risk/`issues` fields described below. Parser success
+does not establish evidence provenance. Ordinary clients cannot import a passing
+scanner report into the service's authoritative evidence channel.
+
+The current local Validator runs inventory and Python syntax checks only.
+SkillSpector execution, offline/network restrictions and behavioral/runtime checks
+have not been accepted; their status stays `Not run` and default aggregate
+validation remains `Incomplete`. No real scanner or hosted analysis is invoked
+by startup, preflight or fixture tests. See the
+[native authority development/provisioning plan](docs/UACP_AUTHORITY_DEPLOYMENT.md).
 
 On Windows, omit `--output` and capture the fresh JSON stdout from one invocation.
 PowerShell 5.1 and 7 handle native output differently, so the integrating program

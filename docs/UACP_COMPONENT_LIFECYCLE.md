@@ -46,17 +46,25 @@ The reported Windows long-temporary-path worker failure remains unresolved;
 refusal tests use default pytest temporary paths without a short-path workaround
 and do not establish restricted launch support at those paths.
 
-### Authority record and static-validation core
+### Step 2 development, not deployment acceptance
 
-Strict candidate/evidence schemas and a separate service-internal
-`authority.sqlite3` store are available for development fixtures. Bounded inventory
-bytes, declared environment, policy and toolchain digests bind single-use jobs
-and exact-report review challenges. Local inventory/Python syntax checks never
-import candidates; required scanner, behavioral and runtime checks remain
-incomplete. Rejection/change-request records never grant positive approval.
-The core supplies no native transport or verified storage protection; synthetic
-identities do not establish deployment acceptance. Generated operations remain
-disabled.
+The [native authority deployment plan](UACP_AUTHORITY_DEPLOYMENT.md) describes the
+new strict schemas, service-internal `authority.sqlite3` records, bounded native
+IPC, Windows client-token checks, exact-inventory/evidence bindings and
+read-only preflight. This store is separate from the earlier inspection database.
+No accounts, services, ACLs or firewall settings have been provisioned.
+
+A separate Validator identity supplies local inventory/Python syntax evidence
+without importing candidate code. Missing scanner, behavioral and runtime checks
+remain incomplete. The recorded environment is declared, not observed/verified.
+Authenticated rejection/change requests bind a five-minute exact-report
+challenge; they do not grant capabilities or activate anything. Positive approval,
+publication and execution remain disabled even through the new service.
+
+Fixture tests cover role decisions and bindings, not real Windows deployment
+acceptance. Native account/ACL/pipe acceptance and interrupted-job recovery remain
+pending. The sections below define future lifecycle requirements, not implemented
+guarantees.
 
 ## Supported Scope
 

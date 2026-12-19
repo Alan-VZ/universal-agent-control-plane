@@ -36,6 +36,34 @@ Active/Approved labels for dispatch. MCP/REST activation and execution return
 errors; CLI approval/publication/execution exit nonzero. Record-only revocation
 does not cancel older running workers or undo their effects.
 
+### Step 2 service-backed development bindings
+
+The native authority development path uses explicit, separate service and
+reviewer identities and strict version-1 schemas. MCP exposes
+`authority_submit_candidate`, `authority_request_validation` and `authority_status`.
+REST exposes `POST /authority/candidates`, `POST /authority/validate` and
+`GET /authority/candidates/{candidate_id}`. These use the fixed submission pipe
+and no consumer-owned approval database. Existing `lifecycle_*` bindings remain
+the earlier, separate inspection/containment surface.
+
+The installed `uacp-authority request submission` client supports the same
+operations. A separate `uacp-review` client prepares exact-report challenges and
+submits authenticated rejection/change requests. Reviewer decisions are not
+activation eligibility; positive approval still refuses. These clients are
+development code, not proof of completed transport conformance.
+
+Windows identity is established from the named-pipe client token. For MCP/REST
+proxies that is the server process account, not an independent HTTP caller.
+Caller JSON cannot assign a role or import authoritative passing evidence.
+Inventory/syntax evidence is local static validation only, with unknown runtime
+identity and missing required checks. See the
+[authority provisioning plan](UACP_AUTHORITY_DEPLOYMENT.md) for the fixed endpoints,
+frame limits, account assumptions and read-only preflight.
+
+The worker protocol, recovery and conformance sections below define future
+requirements. Native service deployment, restricted Windows launch and complete
+independent CLI/MCP lifecycle acceptance remain pending.
+
 ## Authority Model
 
 The contract recognizes separate roles:

@@ -19,6 +19,8 @@ from .component_lifecycle import (
     ComponentLifecycleStore,
     LifecycleError,
 )
+from .authority_models import CandidateBundle
+from .authority_windows import submission_request
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_ROOT = Path(os.environ.get("UACP_REGISTRY_ROOT", PROJECT_ROOT / "registry"))
@@ -733,6 +735,24 @@ def lifecycle_revoke(
 ) -> dict[str, Any]:
     """Revoke an active lifecycle candidate."""
     return lifecycle.revoke(candidate_id)
+
+
+@mcp.tool()
+def authority_submit_candidate(candidate: CandidateBundle) -> dict[str, Any]:
+    """Submit bounded file bytes to the separately installed authority service."""
+    return submission_request({"operation": "submit", "candidate": candidate.model_dump(mode="json")})
+
+
+@mcp.tool()
+def authority_request_validation(candidate_id: str) -> dict[str, Any]:
+    """Request service-generated static evidence; does not accept caller passing claims."""
+    return submission_request({"operation": "validate", "candidate_id": candidate_id})
+
+
+@mcp.tool()
+def authority_status(candidate_id: str) -> dict[str, Any]:
+    """Inspect service-owned evidence; never creates approval or activation authority."""
+    return submission_request({"operation": "status", "candidate_id": candidate_id})
 
 
 def main() -> None:
