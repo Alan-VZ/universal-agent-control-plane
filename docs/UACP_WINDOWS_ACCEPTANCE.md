@@ -7,8 +7,11 @@ Acceptance infrastructure was published at
 [ordinary CI 50513517850](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50513517850),
 and received one separately authorized disposable native run. **That run failed;
 no native deployment is accepted.** The journal/finalization correction described
-below must pass ordinary CI at its exact commit before any separately authorized
-native run.
+below was published at `5300ccdfa27e210df5814b9f96360969a2095688`, but
+[ordinary CI 50527639543](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50527639543)
+failed all three Windows jobs. Native acceptance remains blocked. The child-module
+environment correction and additional ACL diagnostics are local, unpublished
+changes awaiting review; no additional workflow run is authorized.
 Local tests
 validate the harness contract and production fixtures, not separate-account
 security, launcher privileges, protected roots or cross-account authentication.
@@ -48,6 +51,78 @@ temporary file and preserve the original exception. Final journal, cleanup and
 observation retention are attempted independently; retention failures remain
 visible and fail acceptance. These local changes do not establish deployment
 acceptance or authorize another native cloud run.
+
+## Failed ordinary CI after the journal correction
+
+[Run 50527639543](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50527639543)
+tested exactly `5300ccdfa27e210df5814b9f96360969a2095688`.
+
+| Platform | Actual Python | Passed | Failed | Skipped |
+| --- | --- | --- | --- | --- |
+| Windows | 3.10.11 | 233 | 3 | 0 |
+| Windows | 3.12.10 | 233 | 3 | 0 |
+| Windows | 3.13.17 | 233 | 3 | 0 |
+| Ubuntu | 3.10.22 | 220 | 0 | 16 |
+| Ubuntu | 3.12.16 | 220 | 0 | 16 |
+| Ubuntu | 3.13.18 | 220 | 0 | 16 |
+
+Each Ubuntu job skipped four existing Windows-only tests and twelve Windows helper
+cases. Each 3.10 job reported one warning; each 3.13 job reported 117 deprecation
+warnings. `validate_dispatch` passed; `windows_acceptance` was skipped.
+
+All Windows jobs failed the same three helper cases:
+
+- Windows PowerShell 5.1 creation/replacement could not load the standard
+  `Get-Acl` module.
+- Windows PowerShell 5.1 successful-finalization fixture could not find
+  `Get-FileHash`.
+- PowerShell 7 creation/replacement failed the existing descriptor-preservation
+  comparison. Before/after descriptors were not retained, so the cause is unknown.
+
+The first two failures are consistent with the independently reproduced inherited
+mixed-version `PSModulePath` problem. The third is distinct: do not infer harmless
+bookkeeping, an effective permission change or a product defect without evidence.
+This cloud result supersedes any recommendation to proceed from local passes
+directly to native acceptance.
+
+The local helper launcher now removes inherited `PSModulePath` case-insensitively
+from each child environment, letting that runtime initialize its default module
+paths. It checks the standard commands used by the helpers before any writer
+runs. Existing user/machine configuration is not repaired or overwritten; an
+unavailable required command fails the test rather than becoming a skip.
+Contaminated-parent regressions verify real writes and standard commands while
+leaving the parent environment unchanged.
+
+ACL diagnostics emit a sanitized `UACP_ACL_DIAGNOSTICS=` JSON record before
+descriptor comparison can abort: initial creation and all three replacement
+snapshots, raw SDDL/binary descriptors, owner/group SIDs, DACL protection/control
+flags and ordered ACE types, masks, SIDs and inheritance flags. Owner/group/DACL
+sections are queried; SACL is explicitly not requested. PowerShell, CLR/.NET,
+reported OS/kernel-file and filesystem/driver versions accompany the records.
+Read-only NTFS format-version queries have a five-second limit; denied or
+unavailable queries retain their status/error and never trigger elevation.
+No account names, environment dumps or volume serial numbers are emitted.
+Capture errors retain partial diagnostics and fail the test.
+
+The existing auto-inheritance-bookkeeping normalization is unchanged; no
+additional descriptor differences are ignored. Comparison now checks each
+replacement against the initial descriptor. Synthetic comparison faults verify
+that owner, group, access-mask and DACL-protection changes still fail after all
+four actual snapshots have been captured. Synthetic inputs are labelled and do
+not change filesystem permissions.
+
+Local checks on PowerShell 5.1 and bundled 7.7.0 did not reproduce the cloud-only
+comparison failure: owner, group, DACL entries and protection stayed unchanged
+after each replacement; only the already-understood auto-inherited bookkeeping
+changed. NTFS driver version was available, but the on-disk format-version query
+returned error 5 (access denied). Neither that missing version nor local passes
+establish native deployment acceptance or explain the cloud difference.
+
+Diagnostics are included in failure output, not retained as detailed GitHub
+artifact files. Adding file-artifact retention would require an explicitly
+reviewed workflow change. Review this local diagnostic patch before authorizing
+publication and another ordinary-CI run; do not modify the writer or weaken its
+permission assertion without evidence of the actual difference.
 
 ## Files and responsibilities
 
@@ -257,14 +332,8 @@ dependency installation.
 python -m pip install --require-hashes --only-binary=:all: -r scripts\windows_acceptance\requirements.lock
 python -m pip install --no-deps --no-build-isolation .
 python -m pip check
-$inheritedModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Process')
-try {
-    [Environment]::SetEnvironmentVariable('PSModulePath', $null, 'Process')
-    python -m pytest tests\test_authority.py tests\test_authority_windows.py tests\test_component_lifecycle.py tests\test_diagrams.py tests\windows_acceptance\test_acceptance_assertions.py
-    if ($LASTEXITCODE -ne 0) { throw 'Focused validation failed' }
-} finally {
-    [Environment]::SetEnvironmentVariable('PSModulePath', $inheritedModulePath, 'Process')
-}
+python -m pytest tests\test_authority.py tests\test_authority_windows.py tests\test_component_lifecycle.py tests\test_diagrams.py tests\windows_acceptance\test_acceptance_assertions.py
+if ($LASTEXITCODE -ne 0) { throw 'Focused validation failed' }
 actionlint .github\workflows\ci.yml .github\workflows\windows-deployment-acceptance.yml
 $tokens = $null; $errors = $null
 [System.Management.Automation.Language.Parser]::ParseFile(
@@ -281,7 +350,8 @@ and load only its selected writer/finalization function definitions and final
 exit guard. They never execute or dot-source its top-level provisioning code,
 compile its native launcher, invoke provisioning APIs or change permissions.
 All writes and fault injections are confined to pytest-owned temporary files.
-Cases cover first creation, repeated atomic replacement, spaced paths, valid
+Cases cover contaminated-parent launch, required-command failures, first creation,
+repeated atomic replacement, spaced paths, valid
 JSON, unchanged owner/group/DACL rules and protection (excluding automatic
 inheritance bookkeeping), locked-file failure cleanup, and independent
 journal/cleanup/observation retention including preserved errors and nonzero exit.
@@ -302,12 +372,11 @@ claim that the failed runner used that exact PowerShell patch version.
 Independent verification initially produced 176 passes and two Windows PowerShell
 5.1 standard-module loading failures with an inherited mixed PowerShell 7/5.1
 `PSModulePath`. Removing that inherited variable for the test process only yielded
-**178 passed in 39.64 seconds**, including both runtimes. This is a test-launch
-environment consideration, not a corrected-writer failure. The full-suite command
-above clears the variable only in the invoking validation process and its test
-children, then restores its previous value. Use the same process-local reset for
-helper-only tests when needed. Do not change machine/user settings or suppress
-module-loading failures; record any remaining errors and the actual runtimes used.
+**178 passed in 39.64 seconds**, including both runtimes. This historical workaround
+did not fix GitHub's test launcher, as the failed ordinary run above demonstrates.
+The local launcher correction now resets only each PowerShell child, not the
+parent validation process. Do not change machine/user settings or suppress
+module-loading failures; record remaining errors and the actual runtimes used.
 This local verification still establishes no native deployment boundary.
 
 These commands do not run the coordinator or provision anything. Local fixture

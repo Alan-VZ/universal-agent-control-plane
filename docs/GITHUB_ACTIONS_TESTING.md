@@ -158,8 +158,27 @@ and observation reports; cleanup is unverified. Failure artifacts uploaded and
 the final gate refused acceptance. This is a harness defect, not evidence about
 production authorization. See the acceptance guide for artifact references.
 
-The null-string and independent-finalization correction requires ordinary CI
-against its exact committed snapshot. Another native dispatch/provisioning run
+The null-string and independent-finalization correction was published at
+`5300ccdfa27e210df5814b9f96360969a2095688`.
+[Ordinary run 50527639543](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50527639543)
+failed every Windows job (233 passed, three failed each) and passed every Ubuntu
+job (220 passed, 16 Windows-only skips each). `validate_dispatch` passed and
+`windows_acceptance` was skipped. Each 3.10 job reported one warning; each 3.13 job
+reported 117 deprecation warnings.
+
+Two Windows PowerShell 5.1 cases failed standard-command loading (`Get-Acl` and
+`Get-FileHash`); the inherited mixed-version module environment was independently
+reproduced. A distinct PowerShell 7 descriptor-preservation failure did not retain
+before/after ACL evidence and remains unexplained. Local passes under a clean
+environment do not override these cloud failures.
+
+The local, unpublished helper-launcher correction establishes runtime-default
+child module paths and explicitly checks required commands. Per-replacement raw
+ACL/runtime/filesystem diagnostics preserve the existing permission assertion;
+no new differences are ignored. The cloud ACL failure has not been reproduced
+locally. See the acceptance guide for diagnostic fields and retention limits.
+Review this patch before authorizing publication or another ordinary-CI run.
+Another native dispatch/provisioning run
 requires separate authorization after independent review; do not rerun the
 unchanged failed commit. Ordinary
 push/PR/manual-default runs never provision.

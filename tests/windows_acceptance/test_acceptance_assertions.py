@@ -25,6 +25,11 @@ SHA = "1" * 40
 POWERSHELL_HELPERS = r"""
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+foreach ($commandName in @('Get-Acl', 'Get-FileHash', 'Get-Content', 'Set-Content',
+    'ConvertTo-Json', 'ConvertFrom-Json', 'Get-ChildItem', 'Join-Path', 'New-Object',
+    'Select-Object', 'Where-Object', 'Write-Output', 'Stop-Process')) {
+    Get-Command -Name $commandName -ErrorAction Stop | Out-Null
+}
 $tokens = $null; $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     $env:UACP_TEST_COORDINATOR, [ref]$tokens, [ref]$parseErrors)
@@ -40,6 +45,125 @@ foreach ($name in $env:UACP_TEST_FUNCTIONS.Split(',')) {
 $EvidenceRoot = $env:UACP_TEST_ROOT
 $Script:InstallRoot = Join-Path $EvidenceRoot 'unused protected installation'
 $Script:StateRoot = Join-Path $EvidenceRoot 'unused protected state'
+"""
+
+POWERSHELL_REPLACEMENTS = r"""
+function Get-UacpAclSnapshot {
+    <#.SYNOPSIS Captures queried owner, group and DACL evidence without changing permissions. #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([string]$Path, [int]$Generation)
+    $security = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    $descriptor = New-Object System.Security.AccessControl.RawSecurityDescriptor($security.Sddl)
+    $entries = @()
+    foreach ($ace in $descriptor.DiscretionaryAcl) {
+        $entry = @{ index = $entries.Count; type = $ace.AceType.ToString(); flags = $ace.AceFlags.ToString();
+            flags_value = [int]$ace.AceFlags; inherited = $ace.IsInherited;
+            container_inherit = ([int]$ace.AceFlags -band [int][System.Security.AccessControl.AceFlags]::ContainerInherit) -ne 0;
+            object_inherit = ([int]$ace.AceFlags -band [int][System.Security.AccessControl.AceFlags]::ObjectInherit) -ne 0;
+            inherit_only = ([int]$ace.AceFlags -band [int][System.Security.AccessControl.AceFlags]::InheritOnly) -ne 0;
+            no_propagate = ([int]$ace.AceFlags -band [int][System.Security.AccessControl.AceFlags]::NoPropagateInherit) -ne 0;
+            access_mask = $null; access_mask_hex = $null; sid = $null }
+        if ($ace -is [System.Security.AccessControl.KnownAce]) {
+            $entry.access_mask = $ace.AccessMask
+            $entry.access_mask_hex = '0x{0:X8}' -f $ace.AccessMask
+            $entry.sid = $ace.SecurityIdentifier.Value
+        }
+        $bytes = New-Object byte[] $ace.BinaryLength
+        $ace.GetBinaryForm($bytes, 0)
+        $entry.binary_base64 = [Convert]::ToBase64String($bytes)
+        $entries += $entry
+    }
+    return @{ generation = $Generation; sections = 'Owner,Group,Access; SACL not requested';
+        raw_sddl = $security.Sddl;
+        binary_base64 = [Convert]::ToBase64String($security.GetSecurityDescriptorBinaryForm());
+        owner_sid = $descriptor.Owner.Value; group_sid = $descriptor.Group.Value;
+        control_flags = $descriptor.ControlFlags.ToString(); control_flags_value = [int]$descriptor.ControlFlags;
+        dacl_protected = $security.AreAccessRulesProtected; dacl_canonical = $security.AreAccessRulesCanonical;
+        dacl_auto_inherited = ([int]$descriptor.ControlFlags -band [int][System.Security.AccessControl.ControlFlags]::DiscretionaryAclAutoInherited) -ne 0;
+        dacl_auto_inherit_required = ([int]$descriptor.ControlFlags -band [int][System.Security.AccessControl.ControlFlags]::DiscretionaryAclAutoInheritRequired) -ne 0;
+        dacl_entries = @($entries) }
+}
+
+function Get-UacpRuntimeSnapshot {
+    <#.SYNOPSIS Captures runtime and filesystem versions; unavailable privileged queries stay explicit. #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([string]$Path)
+    $drive = New-Object System.IO.DriveInfo([System.IO.Path]::GetPathRoot($Path))
+    $result = @{ powershell = $PSVersionTable.PSVersion.ToString(); edition = $PSVersionTable.PSEdition;
+        clr = [Environment]::Version.ToString();
+        framework = [System.Runtime.InteropServices.RuntimeInformation]::FrameworkDescription;
+        os_version = [Environment]::OSVersion.Version.ToString();
+        os_kernel_file_version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo(
+            (Join-Path $env:SystemRoot 'System32\ntoskrnl.exe')).FileVersion;
+        filesystem = $drive.DriveFormat; drive_type = $drive.DriveType.ToString();
+        filesystem_driver_version = $null; filesystem_version_query = @{ status = 'not applicable' } }
+    if ($drive.DriveFormat -eq 'NTFS') {
+        $result.filesystem_driver_version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo(
+            (Join-Path $env:SystemRoot 'System32\drivers\ntfs.sys')).FileVersion
+        $query = @{ status = 'unavailable'; exit_code = $null; versions = @(); error = $null }
+        $process = New-Object System.Diagnostics.Process
+        try {
+            $start = New-Object System.Diagnostics.ProcessStartInfo
+            $start.FileName = Join-Path $env:SystemRoot 'System32\fsutil.exe'
+            $start.Arguments = 'fsinfo ntfsinfo ' + $drive.Name.TrimEnd('\')
+            $start.UseShellExecute = $false; $start.CreateNoWindow = $true
+            $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
+            $process.StartInfo = $start
+            if (-not $process.Start()) { throw 'Read-only filesystem query did not start' }
+            if (-not $process.WaitForExit(5000)) {
+                Stop-Process -Id $process.Id -ErrorAction Stop
+                throw 'Read-only filesystem query exceeded five seconds'
+            }
+            $lines = ($process.StandardOutput.ReadToEnd() + $process.StandardError.ReadToEnd()) -split '\r?\n'
+            $query.exit_code = $process.ExitCode
+            $query.versions = @($lines | Where-Object { $_ -match '(?i)\b(?:NTFS|LFS)\s+Version\b' })
+            if ($process.ExitCode -eq 0 -and $query.versions.Count -gt 0) { $query.status = 'captured' }
+            else {
+                $query.error = (@($lines | Where-Object { $_ -match '(?i)error|denied|cannot|failed' }) -join '; ')
+                if (-not $query.error) { $query.error = 'Filesystem format version not captured; exit=' + $process.ExitCode }
+            }
+        } catch { $query.error = $_.Exception.Message }
+        finally { $process.Dispose() }
+        $result.filesystem_version_query = $query
+    }
+    return $result
+}
+
+$path = Join-Path $EvidenceRoot 'journal with spaces.json'
+$diagnostics = @{ evidence_class = 'local_helper'; snapshots = @(); capture_errors = @(); runtime = $null }
+try {
+    $diagnostics.runtime = Get-UacpRuntimeSnapshot -Path $path
+    Write-UacpJson -Path $path -Value @{ generation = 0; values = @(1, 2); text = 'first creation' }
+    $diagnostics.snapshots += (Get-UacpAclSnapshot -Path $path -Generation 0)
+    $first = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    if ($first.generation -ne 0 -or $first.values.Count -ne 2) { throw 'First JSON creation failed' }
+    foreach ($generation in 1..3) {
+        Write-UacpJson -Path $path -Value @{ generation = $generation; values = @(3, 4); text = 'replacement' }
+        $diagnostics.snapshots += (Get-UacpAclSnapshot -Path $path -Generation $generation)
+        $json = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        if ($json.generation -ne $generation -or $json.values.Count -ne 2) { throw 'JSON replacement failed' }
+    }
+} catch {
+    $diagnostics.capture_errors += @{ message = $_.Exception.Message; stack = $_.ScriptStackTrace }
+    throw
+} finally {
+    Write-Output ('UACP_ACL_DIAGNOSTICS=' + ($diagnostics | ConvertTo-Json -Depth 12 -Compress))
+}
+foreach ($snapshot in @($diagnostics.snapshots | Select-Object -Skip 1)) {
+    $before = New-Object System.Security.AccessControl.RawSecurityDescriptor($diagnostics.snapshots[0].raw_sddl)
+    $after = New-Object System.Security.AccessControl.RawSecurityDescriptor($snapshot.raw_sddl)
+    # Synthetic comparison fault, when requested by a regression; captured descriptors remain actual.
+    # ReplaceFile can mark identical inherited rules auto-inherited; retain all other descriptor checks.
+    foreach ($acl in @($before, $after)) {
+        $acl.SetFlags($acl.ControlFlags -band (-bnot [System.Security.AccessControl.ControlFlags]::DiscretionaryAclAutoInherited))
+    }
+    if ($before.GetSddlForm('All') -ne $after.GetSddlForm('All')) {
+        throw ('Replacement changed existing permissions at generation ' + $snapshot.generation)
+    }
+}
+if (@(Get-ChildItem -LiteralPath $EvidenceRoot -Filter '*.tmp').Count) { throw 'Successful write left temporary files' }
 """
 
 
@@ -58,7 +182,8 @@ def run_powershell_helpers(
     if finalization:
         functions += ",Save-UacpJournal,Save-UacpFinalEvidence"
     environment = {
-        **os.environ, "UACP_TEST_ROOT": str(root), "UACP_TEST_FUNCTIONS": functions,
+        **{key: value for key, value in os.environ.items() if key.casefold() != "psmodulepath"},
+        "UACP_TEST_ROOT": str(root), "UACP_TEST_FUNCTIONS": functions,
         "UACP_TEST_COORDINATOR": str(Path(__file__).resolve().parents[2] /
                                    "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"),
     }
@@ -69,35 +194,111 @@ def run_powershell_helpers(
     )
 
 
+def test_powershell_contaminated_parent_does_not_affect_child_standard_modules(
+    powershell_runtime: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    contaminated = tmp_path / "contaminated parent modules"
+    contaminated.mkdir()
+    wrong_runtime = shutil.which("pwsh") or powershell_runtime
+    parent_path = f"{contaminated};{Path(wrong_runtime).parent / 'Modules'}"
+    monkeypatch.setenv("PSModulePath", parent_path)
+    result = run_powershell_helpers(powershell_runtime, tmp_path, r"""
+if ($env:PSModulePath.Contains('contaminated parent modules')) { throw 'Contaminated parent module path inherited' }
+Get-Command Get-Acl, Get-FileHash -ErrorAction Stop | Out-Null
+$path = Join-Path $EvidenceRoot 'child standard modules.json'
+Write-UacpJson -Path $path -Value @{ generation = 0 }
+Write-UacpJson -Path $path -Value @{ generation = 1 }
+Get-Acl -LiteralPath $path -ErrorAction Stop | Out-Null
+Get-FileHash -LiteralPath $path -ErrorAction Stop | Out-Null
+""")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert os.environ["PSModulePath"] == parent_path
+    assert json.loads((tmp_path / "child standard modules.json").read_text()) == {"generation": 1}
+
+
+def test_powershell_missing_required_standard_commands_fail_before_writes(
+    powershell_runtime: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        sys.modules[__name__], "POWERSHELL_HELPERS",
+        "$PSModuleAutoLoadingPreference = 'None'\n" + POWERSHELL_HELPERS,
+    )
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, "throw 'Required-command validation did not stop execution'",
+    )
+    assert result.returncode != 0
+    assert "Get-Acl" in result.stdout + result.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_powershell_actual_json_writer_creates_and_replaces_spaced_paths(
     powershell_runtime: str, tmp_path: Path,
 ) -> None:
     root = tmp_path / "helper evidence with spaces"
     root.mkdir()
-    result = run_powershell_helpers(powershell_runtime, root, r"""
-$path = Join-Path $EvidenceRoot 'journal with spaces.json'
-Write-UacpJson -Path $path -Value @{ generation = 0; values = @(1, 2); text = 'first creation' }
-$first = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
-if ($first.generation -ne 0 -or $first.values.Count -ne 2) { throw 'First JSON creation failed' }
-$descriptor = (Get-Acl -LiteralPath $path -ErrorAction Stop).Sddl
-foreach ($generation in 1..3) {
-    Write-UacpJson -Path $path -Value @{ generation = $generation; values = @(3, 4); text = 'replacement' }
-    $json = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
-    if ($json.generation -ne $generation -or $json.values.Count -ne 2) { throw 'JSON replacement failed' }
-}
-$before = New-Object System.Security.AccessControl.RawSecurityDescriptor($descriptor)
-$after = New-Object System.Security.AccessControl.RawSecurityDescriptor((Get-Acl -LiteralPath $path -ErrorAction Stop).Sddl)
-# ReplaceFile can mark identical inherited rules auto-inherited; retain all other descriptor checks.
-foreach ($acl in @($before, $after)) {
-    $acl.SetFlags($acl.ControlFlags -band (-bnot [System.Security.AccessControl.ControlFlags]::DiscretionaryAclAutoInherited))
-}
-if ($before.GetSddlForm('All') -ne $after.GetSddlForm('All')) { throw 'Replacement changed existing permissions' }
-if (@(Get-ChildItem -LiteralPath $EvidenceRoot -Filter '*.tmp').Count) { throw 'Successful write left temporary files' }
-""")
+    result = run_powershell_helpers(powershell_runtime, root, POWERSHELL_REPLACEMENTS)
     assert result.returncode == 0, result.stdout + result.stderr
+    diagnostic = replacement_diagnostics(result)
+    assert [snapshot["generation"] for snapshot in diagnostic["snapshots"]] == [0, 1, 2, 3]
+    assert diagnostic["capture_errors"] == []
+    assert diagnostic["runtime"]["powershell"]
+    assert diagnostic["runtime"]["framework"]
+    assert diagnostic["runtime"]["os_kernel_file_version"]
+    assert diagnostic["runtime"]["filesystem"]
+    query = diagnostic["runtime"]["filesystem_version_query"]
+    if diagnostic["runtime"]["filesystem"] == "NTFS":
+        assert diagnostic["runtime"]["filesystem_driver_version"]
+        assert query["status"] in {"captured", "unavailable"}
+        if query["status"] == "unavailable":
+            assert query["error"]
+    for snapshot in diagnostic["snapshots"]:
+        assert snapshot["raw_sddl"]
+        assert base64.b64decode(snapshot["binary_base64"], validate=True)
+        assert assertions.SID.fullmatch(snapshot["owner_sid"])
+        assert assertions.SID.fullmatch(snapshot["group_sid"])
+        assert isinstance(snapshot["dacl_protected"], bool)
+        assert isinstance(snapshot["control_flags_value"], int)
+        assert snapshot["dacl_entries"]
+        assert all(isinstance(ace["access_mask"], int) and ace["sid"] for ace in snapshot["dacl_entries"])
     assert json.loads((root / "journal with spaces.json").read_text()) == {
         "generation": 3, "values": [3, 4], "text": "replacement",
     }
+
+
+def replacement_diagnostics(result: subprocess.CompletedProcess[str]) -> dict[str, Any]:
+    prefix = "UACP_ACL_DIAGNOSTICS="
+    records = [line.removeprefix(prefix) for line in result.stdout.splitlines() if line.startswith(prefix)]
+    assert len(records) == 1, result.stdout + result.stderr
+    return json.loads(records[0])
+
+
+@pytest.mark.parametrize("change", ("owner", "group", "dacl-mask", "dacl-protection"))
+def test_powershell_acl_diagnostics_survive_rejected_comparison_changes(
+    powershell_runtime: str, tmp_path: Path, change: str,
+) -> None:
+    mutations = {
+        "owner": "$after.Owner = [System.Security.Principal.SecurityIdentifier]'S-1-0-0'",
+        "group": "$after.Group = [System.Security.Principal.SecurityIdentifier]'S-1-0-0'",
+        "dacl-mask": "$after.DiscretionaryAcl[0].AccessMask = $after.DiscretionaryAcl[0].AccessMask -bxor 1",
+        "dacl-protection": (
+            "$after.SetFlags($after.ControlFlags -bxor "
+            "[System.Security.AccessControl.ControlFlags]::DiscretionaryAclProtected)"
+        ),
+    }
+    command = POWERSHELL_REPLACEMENTS.replace(
+        "evidence_class = 'local_helper'", f"evidence_class = 'synthetic_comparison_fault'; injected_change = '{change}'",
+    ).replace(
+        "# Synthetic comparison fault, when requested by a regression; captured descriptors remain actual.",
+        mutations[change],
+    )
+    result = run_powershell_helpers(powershell_runtime, tmp_path, command)
+    diagnostic = replacement_diagnostics(result)
+    assert result.returncode != 0
+    assert "Replacement changed existing permissions at generation 1" in result.stdout + result.stderr
+    assert diagnostic["evidence_class"] == "synthetic_comparison_fault"
+    assert diagnostic["injected_change"] == change
+    assert [snapshot["generation"] for snapshot in diagnostic["snapshots"]] == [0, 1, 2, 3]
+    assert diagnostic["capture_errors"] == []
 
 
 def test_powershell_actual_json_writer_preserves_locked_destination_and_removes_temporary(
