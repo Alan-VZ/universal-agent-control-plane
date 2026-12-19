@@ -172,12 +172,49 @@ reproduced. A distinct PowerShell 7 descriptor-preservation failure did not reta
 before/after ACL evidence and remains unexplained. Local passes under a clean
 environment do not override these cloud failures.
 
-The local, unpublished helper-launcher correction establishes runtime-default
-child module paths and explicitly checks required commands. Per-replacement raw
-ACL/runtime/filesystem diagnostics preserve the existing permission assertion;
-no new differences are ignored. The cloud ACL failure has not been reproduced
-locally. See the acceptance guide for diagnostic fields and retention limits.
-Review this patch before authorizing publication or another ordinary-CI run.
+The helper-launcher correction and ACL diagnostics were published at
+`78297caa5a5e3f67b524e16079e8ef1e6a595e2e`.
+[Ordinary run 50532282966](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50532282966)
+passed every Ubuntu job (220 passed, 28 skips each) but failed every Windows job
+(246 passed, two failed each). Each 3.10 job reported one warning; each 3.13 job
+reported 117 warnings. Dispatch validation passed; native acceptance was skipped.
+The module-loading failures were resolved. Both PowerShell runtimes failed the
+unchanged permission assertion, with complete four-generation descriptors.
+Generation 1 added explicit allow ACEs alongside the original inherited ACEs;
+owner/group/protection stayed unchanged. This is not merely the already-normalized
+auto-inherited metadata and does not establish unauthorized access.
+
+The diagnostic lifecycle extension exercises ordinary inherited files,
+protected parents with inheriting files, and explicitly protected files. Direct
+replacement, the actual uninstrumented writer and the AST-instrumented copy are
+labelled separately. Original executable tokens and operation/argument order
+must match; hashes alone are insufficient. Captures precede strict comparisons,
+and owner-write errors or missing evidence remain failures.
+Synthetic-SID parent-grant removal reports ACE persistence, not token-based
+effective access. Cleanup touches only confirmed pytest-owned case directories;
+no elevation, unrelated ACL changes, descriptor repair or acceptance relaxation
+is permitted. See the acceptance guide for phase captures, limitations and the
+local command that retains successful diagnostics. Independent review accepted
+publication and one ordinary-CI investigation run, not a passing correction.
+Review that run's evidence before any repair or additional dispatch.
+Copilot's local focused validation produced **198 passes and six explicit failures**, with
+no skips: the 190 prior cases and eight new negative regressions passed. Direct
+replacement completed every layout/generation on both runtimes, with no ACE
+duplication or synthetic-grant persistence. Both writer controls failed at the
+unchanged owner-persistence write; later generations remained blocked.
+Administrators ownership was refused for inheriting files; protected files
+reported missing `SeSecurityPrivilege`. All 18 normal owned cleanups succeeded.
+These are local privilege limits and bounded filesystem observations, not a
+resolution of the cloud failure or successful protected deployment acceptance.
+Independent review separately reported **eight passed, six failed, 93 deselected**
+for the new cases only, not a full-suite rerun. Its retained inherited-layout
+`diagnostic.json` was inspected: direct replacement and both writer variants
+completed all three generations without a recorded operation exception, but the
+owner remained the original user and failed the Administrators postcondition.
+This differs from Copilot's generation-1 exceptions and blocked later generations.
+Retain the two observations separately; neither establishes a single cause or
+justifies changing ownership behavior. Successful command return is not sufficient
+evidence of a successful descriptor postcondition.
 Another native dispatch/provisioning run
 requires separate authorization after independent review; do not rerun the
 unchanged failed commit. Ordinary

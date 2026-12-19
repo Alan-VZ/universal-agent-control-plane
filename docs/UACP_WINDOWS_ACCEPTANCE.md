@@ -9,9 +9,13 @@ and received one separately authorized disposable native run. **That run failed;
 no native deployment is accepted.** The journal/finalization correction described
 below was published at `5300ccdfa27e210df5814b9f96360969a2095688`, but
 [ordinary CI 50527639543](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50527639543)
-failed all three Windows jobs. Native acceptance remains blocked. The child-module
-environment correction and additional ACL diagnostics are local, unpublished
-changes awaiting review; no additional workflow run is authorized.
+failed all three Windows jobs. The child-module correction and ACL diagnostics
+were then published at `78297caa5a5e3f67b524e16079e8ef1e6a595e2e`;
+[ordinary CI 50532282966](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50532282966)
+resolved the module-loading failures but failed the permission comparison under
+both PowerShell runtimes. The filesystem-lifecycle diagnostic extension below is
+approved for publication and one ordinary-CI investigation run, not as a passing
+correction. Native acceptance remains blocked; no native workflow run is authorized.
 Local tests
 validate the harness contract and production fixtures, not separate-account
 security, launcher privileges, protected roots or cross-account authentication.
@@ -120,9 +124,141 @@ establish native deployment acceptance or explain the cloud difference.
 
 Diagnostics are included in failure output, not retained as detailed GitHub
 artifact files. Adding file-artifact retention would require an explicitly
-reviewed workflow change. Review this local diagnostic patch before authorizing
-publication and another ordinary-CI run; do not modify the writer or weaken its
-permission assertion without evidence of the actual difference.
+reviewed workflow change. The publication and subsequent ordinary-CI results are
+recorded below; do not modify the writer or weaken its permission assertion.
+
+## Ordinary CI with complete ACL diagnostics
+
+[Run 50532282966](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50532282966)
+tested exactly `78297caa5a5e3f67b524e16079e8ef1e6a595e2e`.
+
+| Platform | Actual Python | Passed | Failed | Skipped |
+| --- | --- | --- | --- | --- |
+| Windows | 3.10.11 | 246 | 2 | 0 |
+| Windows | 3.12.10 | 246 | 2 | 0 |
+| Windows | 3.13.17 | 246 | 2 | 0 |
+| Ubuntu | 3.10.22 | 220 | 0 | 28 |
+| Ubuntu | 3.12.16 | 220 | 0 | 28 |
+| Ubuntu | 3.13.18 | 220 | 0 | 28 |
+
+The Ubuntu skips were four existing Windows-only cases and 24 helper cases.
+Each 3.10 job reported one warning; each 3.13 job reported 117 warnings.
+Dispatch validation passed; native acceptance was skipped.
+
+Windows PowerShell 5.1.26100.34029 and PowerShell 7.6.11 both reached the unchanged
+replacement assertion. Six complete records captured initial creation and all
+three replacements. Generation 1 added three explicit full-access allow entries
+alongside the three inherited entries, with the same principal/mask sets.
+Owner, group, DACL protection and canonical status stayed unchanged.
+Auto-inherited metadata changed as well, but that existing normalization does
+not ignore the added entries. Generations 2 and 3 retained the six-entry pattern.
+This is an ACL-structure change, not evidence that an unauthorized identity
+received access. These ordinary inherited temporary files are not the harness's
+protected deployment paths.
+
+## Local filesystem-lifecycle investigation
+
+The additional tests use only newly created pytest-owned directories and files:
+
+| Layout | Parent | Destination |
+| --- | --- | --- |
+| `inherited` | Ordinary inherited ACL | Inheriting file |
+| `protected_parent` | Inheritance disabled; existing grants retained explicitly | Inheriting file |
+| `protected_file` | Protected parent | Explicitly protected file created before the synthetic parent grant |
+
+The protected layouts reproduce protection/inheritance structure, not exact
+production ownership or account identities. Existing runner cleanup rights are
+retained, not broadened. Intentional fixture setup changes only DACL sections
+through the runtime's .NET filesystem ACL API; it does not request SACL or owner
+writes, elevate, or repair the writer's output.
+
+Each layout has three distinct controls: direct `File.Replace`, the actual
+uninstrumented writer, and an AST-instrumented test-only copy. Instrumentation
+adds four observation statements around replacement and the owner's `Set-Acl`
+write. Original command/member-call order, arguments and remaining executable
+tokens must match before any fixture runs; argument changes and reordered owner
+operations are rejected. Source hashes supplement, not replace, these checks.
+Uninstrumented controls have no internal temporary-file or phase observations.
+
+Direct and instrumented controls capture parent, destination and replacement
+temporary-file descriptors immediately before replacement, then the resulting
+file. Instrumented controls also capture before/after owner persistence. All
+available generations, errors and cleanup results are retained before strict
+comparisons. An operation failure explicitly blocks later generations; it is
+not retried or converted into success.
+
+A synthetic SID receives an inheritable parent grant. After replacement, only
+that grant is removed and the parent/child descriptors are captured. Remaining
+explicit and inherited ACEs are reported separately. The protected-file control
+must initially exclude the parent-only SID. No token exists for the synthetic
+SID: these are **ACE-persistence observations, not effective-access tests**.
+Persisting grants, descriptor differences, missing captures and cleanup errors
+fail the tests. The original replacement assertion and normalization are unchanged.
+
+Cleanup deletes only confirmed case-owned directories, without restoring or
+broadening ACLs. Regressions require refusal to delete a pre-existing directory
+and explicit failure when owned cleanup is fault-injected.
+
+To retain successful local captures as well as failures:
+
+```powershell
+python -m pytest tests\windows_acceptance\test_acceptance_assertions.py -k "acl_lifecycle or acl_instrumentation" -s
+```
+
+Records use `UACP_ACL_LIFECYCLE=` and remain ordinary helper evidence, never native
+deployment evidence. Independent review accepted this extension for publication
+and one ordinary-CI investigation run. That run may remain red; its evidence
+requires review before any further run, repair or acceptance decision.
+
+### Local results and limits
+
+Copilot's local focused suite completed with **198 passed and six failed in 70.70 seconds**,
+with no skips. The pre-existing 190 focused cases and all eight new negative
+instrumentation/ownership-cleanup cases passed. The six new layout cases failed
+explicitly under Windows PowerShell 5.1.26100.9818 and bundled PowerShell 7.7.0:
+
+| Observation | Local result |
+| --- | --- |
+| Direct replacement | All three generations completed in all three layouts under both runtimes |
+| Inheriting-file ACEs | Four entries before and after each replacement; no duplication |
+| Protected-file ACEs | Three entries before and after each replacement; parent-only SID absent |
+| Synthetic grant removal | No explicit or inherited synthetic-SID ACE remained in any of the 18 child results |
+| Uninstrumented/instrumented writers | Both reached generation-1 replacement, then failed the unchanged owner-persistence operation |
+| Inheriting-file writer error | `The security identifier is not allowed to be the owner of this object.` |
+| Protected-file writer error | Missing `SeSecurityPrivilege` at the owner's `Set-Acl` write |
+| Later writer generations | Generations 2 and 3 explicitly blocked; no retry or owner substitution |
+| Cleanup | All 18 normal case-owned directories removed; injected cleanup failure remained a failing result |
+
+Instrumentation operation/token checks passed on both runtimes. Every captured
+direct/instrumented replacement preserved the existing normalized descriptor;
+the missing after-owner capture remained an explicit comparison failure.
+Parent removal was observed independently even after an owner-write failure.
+These results do not establish successful owner-setting equivalence or reproduce
+the hosted duplication, and no token-based synthetic-SID access was tested.
+Reported OS/kernel and NTFS driver versions are retained in the records; the
+read-only on-disk NTFS-version query returned access denied without elevation.
+No writer, production, workflow, acceptance requirement or machine setting changed.
+
+### Separate independent local observation
+
+Independent review ran only the new lifecycle/instrumentation cases:
+**eight passed, six failed, 93 deselected**. This was not a repetition of the
+full focused suite. Its additional inherited-layout probe, retained separately
+in `diagnostic.json`, ran under Windows PowerShell 5.1.26100.9818:
+
+- Direct replacement completed all three generations.
+- Both writer variants completed all three generations, with no recorded
+  operation exception and no blocked later generations.
+- The resulting owner remained the original user rather than Administrators.
+  The instrumented owner postcondition failed at generations 1, 2 and 3.
+
+The supplied record was inspected and confirms those observations. They differ
+from Copilot's exceptions and blocked generations above; do not combine them into
+one established cause. A command returning without exception is not proof that
+the owner postcondition succeeded. Neither record establishes the cause of the
+hosted ACL duplication, successful ownership behavior, or token-based access.
+Keep both evidence sets and the existing assertions; no ownership fallback,
+descriptor repair, elevation or native dispatch is authorized.
 
 ## Files and responsibilities
 

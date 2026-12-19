@@ -27,7 +27,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 foreach ($commandName in @('Get-Acl', 'Get-FileHash', 'Get-Content', 'Set-Content',
     'ConvertTo-Json', 'ConvertFrom-Json', 'Get-ChildItem', 'Join-Path', 'New-Object',
-    'Select-Object', 'Where-Object', 'Write-Output', 'Stop-Process')) {
+    'Select-Object', 'Where-Object', 'Write-Output', 'Stop-Process', 'Set-Acl',
+    'Sort-Object', 'ForEach-Object')) {
     Get-Command -Name $commandName -ErrorAction Stop | Out-Null
 }
 $tokens = $null; $parseErrors = $null
@@ -47,7 +48,7 @@ $Script:InstallRoot = Join-Path $EvidenceRoot 'unused protected installation'
 $Script:StateRoot = Join-Path $EvidenceRoot 'unused protected state'
 """
 
-POWERSHELL_REPLACEMENTS = r"""
+POWERSHELL_ACL_HELPERS = r"""
 function Get-UacpAclSnapshot {
     <#.SYNOPSIS Captures queried owner, group and DACL evidence without changing permissions. #>
     [CmdletBinding()]
@@ -130,7 +131,9 @@ function Get-UacpRuntimeSnapshot {
     }
     return $result
 }
+"""
 
+POWERSHELL_REPLACEMENTS = POWERSHELL_ACL_HELPERS + r"""
 $path = Join-Path $EvidenceRoot 'journal with spaces.json'
 $diagnostics = @{ evidence_class = 'local_helper'; snapshots = @(); capture_errors = @(); runtime = $null }
 try {
@@ -166,6 +169,310 @@ foreach ($snapshot in @($diagnostics.snapshots | Select-Object -Skip 1)) {
 if (@(Get-ChildItem -LiteralPath $EvidenceRoot -Filter '*.tmp').Count) { throw 'Successful write left temporary files' }
 """
 
+POWERSHELL_ACL_LIFECYCLE = POWERSHELL_ACL_HELPERS + r"""
+function Get-UacpLifecycleSnapshot {
+    <#.SYNOPSIS Adds the existing comparison normalization to raw diagnostic evidence. #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([string]$Path)
+    $snapshot = Get-UacpAclSnapshot -Path $Path -Generation $Script:LifecycleGeneration
+    $descriptor = New-Object System.Security.AccessControl.RawSecurityDescriptor($snapshot.raw_sddl)
+    $descriptor.SetFlags($descriptor.ControlFlags -band
+        (-bnot [System.Security.AccessControl.ControlFlags]::DiscretionaryAclAutoInherited))
+    $snapshot.normalized_sddl = $descriptor.GetSddlForm('All')
+    $descriptor.Owner = [System.Security.Principal.SecurityIdentifier]'S-1-5-32-544'
+    $snapshot.expected_writer_sddl = $descriptor.GetSddlForm('All')
+    return $snapshot
+}
+
+function Save-UacpAclPhase {
+    <#.SYNOPSIS Observes only the current task-owned case; never modifies descriptors. #>
+    [CmdletBinding()]
+    param([string]$Phase, [string]$Temporary)
+    $record = @{ phase = $Phase; generation = $Script:LifecycleGeneration;
+        parent = Get-UacpLifecycleSnapshot -Path $Script:LifecycleParent;
+        destination = Get-UacpLifecycleSnapshot -Path $Script:LifecyclePath; temporary = $null }
+    if ($Temporary) { $record.temporary = Get-UacpLifecycleSnapshot -Path $Temporary }
+    $Script:LifecycleCase.phases += $record
+}
+
+function Get-UacpLifecycleDacl {
+    <#.SYNOPSIS Loads only the DACL for intentional fixture setup; owner, group and SACL are untouched. #>
+    [CmdletBinding()]
+    [OutputType([System.Security.AccessControl.FileSystemSecurity])]
+    param([string]$Path)
+    $source = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    $access = New-Object -TypeName $source.GetType().FullName
+    $section = [System.Security.AccessControl.AccessControlSections]::Access
+    $access.SetSecurityDescriptorSddlForm($source.GetSecurityDescriptorSddlForm($section), $section)
+    return $access
+}
+
+function Set-UacpLifecycleDacl {
+    <#.SYNOPSIS Applies only intentional fixture DACL changes; never requests owner or SACL writes. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([string]$Path, [System.Security.AccessControl.FileSystemSecurity]$Acl)
+    if ($PSCmdlet.ShouldProcess($Path, 'Set task-owned fixture DACL')) {
+        if ($Acl -is [System.Security.AccessControl.DirectorySecurity]) {
+            $item = New-Object System.IO.DirectoryInfo($Path)
+        } else { $item = New-Object System.IO.FileInfo($Path) }
+        if ($PSVersionTable.PSEdition -eq 'Desktop') { $item.SetAccessControl($Acl) }
+        else { [System.IO.FileSystemAclExtensions]::SetAccessControl($item, $Acl) }
+    }
+}
+
+function Get-UacpTracedWriter {
+    <#.SYNOPSIS Verifies a test-only traced copy against original operations and executable tokens. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    $definition = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -eq 'Write-UacpJson'
+    }, $true))[0]
+    $original = $definition.Extent.Text
+    $replacement = @($definition.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+            $node.Member.Value -eq 'Replace'
+    }, $true))
+    $ownerWrite = @($definition.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.CommandAst] -and
+            $node.GetCommandName() -eq 'Set-Acl'
+    }, $true))
+    if ($replacement.Count -ne 1 -or $ownerWrite.Count -ne 1) { throw 'Unexpected writer statement sequence' }
+    $insertions = @(
+        [pscustomobject]@{ offset = $replacement[0].Extent.StartOffset; text = "Save-UacpAclPhase -Phase before_replace -Temporary `$temporary; " },
+        [pscustomobject]@{ offset = $replacement[0].Extent.EndOffset; text = "; Save-UacpAclPhase -Phase after_replace" },
+        [pscustomobject]@{ offset = $ownerWrite[0].Extent.StartOffset; text = "Save-UacpAclPhase -Phase before_owner; " },
+        [pscustomobject]@{ offset = $ownerWrite[0].Extent.EndOffset; text = "; Save-UacpAclPhase -Phase after_owner" }
+    )
+    $traced = $original
+    foreach ($insertion in @($insertions | Sort-Object -Property offset -Descending)) {
+        $traced = $traced.Insert($insertion.offset - $definition.Extent.StartOffset, $insertion.text)
+    }
+    if ($env:UACP_TEST_TRACE_FAULT -eq 'argument') {
+        $traced = $traced.Replace('[NullString]::Value', '$null')
+    } elseif ($env:UACP_TEST_TRACE_FAULT -eq 'sequence') {
+        $ownerExpression = @($definition.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+                $node.Member.Value -eq 'SetOwner'
+        }, $true))
+        if ($ownerExpression.Count -ne 1) { throw 'Unexpected owner-setting statement sequence' }
+        $traced = $traced.Replace($ownerExpression[0].Extent.Text, '__UACP_OWNER__').Replace(
+            $ownerWrite[0].Extent.Text, $ownerExpression[0].Extent.Text).Replace(
+            '__UACP_OWNER__', $ownerWrite[0].Extent.Text)
+    }
+    $originalTokens = $null; $originalErrors = $null
+    $originalAst = [System.Management.Automation.Language.Parser]::ParseInput(
+        $original, [ref]$originalTokens, [ref]$originalErrors)
+    $tracedTokens = $null; $tracedErrors = $null
+    $tracedAst = [System.Management.Automation.Language.Parser]::ParseInput(
+        $traced, [ref]$tracedTokens, [ref]$tracedErrors)
+    if ($originalErrors.Count -or $tracedErrors.Count) {
+        throw ('Writer instrumentation parse failure: ' + (@($originalErrors) + @($tracedErrors) |
+            ForEach-Object { $_.Message + ' at ' + $_.Extent.Text }) -join '; ')
+    }
+    $traceCommands = @($tracedAst.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.CommandAst] -and
+            $node.GetCommandName() -eq 'Save-UacpAclPhase'
+    }, $true))
+    if ($traceCommands.Count -ne 4) { throw 'Expected exactly four observation statements' }
+    $originalSequence = @($originalAst.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.CommandAst] -or
+            $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst]
+    }, $true) | ForEach-Object { $_.Extent.Text })
+    $tracedSequence = @($tracedAst.FindAll({
+        param($node)
+        ($node -is [System.Management.Automation.Language.CommandAst] -and
+            $node.GetCommandName() -ne 'Save-UacpAclPhase') -or
+            $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst]
+    }, $true) | ForEach-Object { $_.Extent.Text })
+    $originalExecutable = @($originalTokens | Where-Object {
+        $_.Kind.ToString() -notin @('NewLine', 'Semi', 'Comment', 'EndOfInput')
+    } | ForEach-Object { $_.Kind.ToString() + ':' + $_.Text })
+    $tracedExecutable = @(
+        foreach ($token in $tracedTokens) {
+            $observation = @($traceCommands | Where-Object {
+                $token.Extent.StartOffset -ge $_.Extent.StartOffset -and
+                    $token.Extent.EndOffset -le $_.Extent.EndOffset
+            }).Count -gt 0
+            if (-not $observation -and $token.Kind.ToString() -notin @('NewLine', 'Semi', 'Comment', 'EndOfInput')) {
+                $token.Kind.ToString() + ':' + $token.Text
+            }
+        }
+    )
+    if (($originalSequence -join "`n") -cne ($tracedSequence -join "`n") -or
+        ($originalExecutable -join "`n") -cne ($tracedExecutable -join "`n")) {
+        throw 'Instrumentation changed writer operations, arguments or executable token sequence'
+    }
+    $hash = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $diagnostics.instrumentation = @{ operation_sequence_verified = $true; executable_tokens_verified = $true;
+            original_operations = $originalSequence; observation_count = $traceCommands.Count;
+            original_sha256 = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($original))).Replace('-', '').ToLowerInvariant();
+            traced_sha256 = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($traced))).Replace('-', '').ToLowerInvariant() }
+    } finally { $hash.Dispose() }
+    return $traced
+}
+
+$diagnostics = @{ evidence_class = 'filesystem_acl_investigation'; layout = $env:UACP_TEST_ACL_LAYOUT;
+    synthetic_sid = $env:UACP_TEST_ACL_SID; claim = 'ACE persistence only; no synthetic SID token or effective-access test';
+    cases = @(); failures = @(); comparison_failures = @(); instrumentation = @{}; runtime = $null }
+$Script:LifecycleGeneration = 0
+try {
+    $tracedWriter = Get-UacpTracedWriter
+    $diagnostics.runtime = Get-UacpRuntimeSnapshot -Path $EvidenceRoot
+    $sid = New-Object System.Security.Principal.SecurityIdentifier($env:UACP_TEST_ACL_SID)
+    foreach ($mode in @('direct_replace', 'writer_uninstrumented', 'writer_instrumented')) {
+        $Script:LifecycleParent = Join-Path $EvidenceRoot $mode
+        $Script:LifecyclePath = Join-Path $Script:LifecycleParent 'synthetic journal with spaces.json'
+        $Script:LifecycleCase = @{ mode = $mode; phases = @(); generations = @(); errors = @();
+            blocked_generations = @(); owned = $false;
+            cleanup = @{ attempted = $false; removed = $false; error = $null }; persistence = $null }
+        $diagnostics.cases += $Script:LifecycleCase
+        $Script:LifecycleGeneration = 0
+        try {
+            if (Test-Path -LiteralPath $Script:LifecycleParent) { throw 'Refusing a pre-existing case directory' }
+            [System.IO.Directory]::CreateDirectory($Script:LifecycleParent) | Out-Null
+            $Script:LifecycleCase.owned = $true
+            $parentAcl = Get-UacpLifecycleDacl -Path $Script:LifecycleParent
+            if ($diagnostics.layout -ne 'inherited') {
+                $parentAcl.SetAccessRuleProtection($true, $true)
+                Set-UacpLifecycleDacl -Path $Script:LifecycleParent -Acl $parentAcl -ErrorAction Stop
+            }
+            $Script:LifecycleCase.parent_before_grant = Get-UacpLifecycleSnapshot -Path $Script:LifecycleParent
+            if ($diagnostics.layout -eq 'protected_file') {
+                [System.IO.File]::WriteAllText($Script:LifecyclePath, '{"generation":0}')
+                $fileAcl = Get-UacpLifecycleDacl -Path $Script:LifecyclePath
+                $fileAcl.SetAccessRuleProtection($true, $true)
+                Set-UacpLifecycleDacl -Path $Script:LifecyclePath -Acl $fileAcl -ErrorAction Stop
+            }
+            $parentAcl = Get-UacpLifecycleDacl -Path $Script:LifecycleParent
+            $grant = New-Object System.Security.AccessControl.FileSystemAccessRule(
+                $sid, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
+                [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit',
+                [System.Security.AccessControl.PropagationFlags]::None,
+                [System.Security.AccessControl.AccessControlType]::Allow)
+            $parentAcl.AddAccessRule($grant)
+            Set-UacpLifecycleDacl -Path $Script:LifecycleParent -Acl $parentAcl -ErrorAction Stop
+            $Script:LifecycleCase.parent_with_grant = Get-UacpLifecycleSnapshot -Path $Script:LifecycleParent
+            if ($diagnostics.layout -ne 'protected_file') {
+                [System.IO.File]::WriteAllText($Script:LifecyclePath, '{"generation":0}')
+            }
+            $Script:LifecycleCase.initial = Get-UacpLifecycleSnapshot -Path $Script:LifecyclePath
+            $Script:InstallRoot = $Script:LifecycleParent
+            foreach ($generation in 1..3) {
+                $Script:LifecycleGeneration = $generation
+                $before = Get-UacpLifecycleSnapshot -Path $Script:LifecyclePath
+                $operationError = $null
+                try {
+                    if ($mode -eq 'direct_replace') {
+                        $temporary = $Script:LifecyclePath + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+                        try {
+                            [System.IO.File]::WriteAllText($temporary, ('{"generation":' + $generation + '}'))
+                            Save-UacpAclPhase -Phase before_replace -Temporary $temporary
+                            [System.IO.File]::Replace($temporary, $Script:LifecyclePath, [NullString]::Value)
+                            Save-UacpAclPhase -Phase after_replace
+                        } finally {
+                            try {
+                                if (Test-Path -LiteralPath $temporary) { [System.IO.File]::Delete($temporary) }
+                            } catch {
+                                $Script:LifecycleCase.errors += @{ generation = $generation;
+                                    phase = 'temporary_cleanup'; message = $_.Exception.Message;
+                                    stack = $_.ScriptStackTrace }
+                            }
+                        }
+                    } elseif ($mode -eq 'writer_uninstrumented') {
+                        Write-UacpJson -Path $Script:LifecyclePath -Value @{ generation = $generation }
+                    } else {
+                        & ([scriptblock]::Create($tracedWriter + "`nWrite-UacpJson -Path `$Script:LifecyclePath -Value @{ generation = $generation }"))
+                    }
+                } catch {
+                    $operationError = $_.Exception.Message
+                    $Script:LifecycleCase.errors += @{ generation = $generation; phase = 'operation';
+                        message = $operationError; stack = $_.ScriptStackTrace }
+                }
+                $after = Get-UacpLifecycleSnapshot -Path $Script:LifecyclePath
+                $Script:LifecycleCase.generations += @{ generation = $generation; before = $before; after = $after;
+                    operation_error = $operationError;
+                    json_generation = (Get-Content -LiteralPath $Script:LifecyclePath -Raw | ConvertFrom-Json).generation }
+                if ($operationError) {
+                    if ($generation -lt 3) { $Script:LifecycleCase.blocked_generations = @(($generation + 1)..3) }
+                    break
+                }
+            }
+            $parentAcl = Get-UacpLifecycleDacl -Path $Script:LifecycleParent
+            $parentAcl.RemoveAccessRuleSpecific($grant)
+            Set-UacpLifecycleDacl -Path $Script:LifecycleParent -Acl $parentAcl -ErrorAction Stop
+            $parentAfter = Get-UacpLifecycleSnapshot -Path $Script:LifecycleParent
+            $childAfter = Get-UacpLifecycleSnapshot -Path $Script:LifecyclePath
+            $remaining = @($childAfter.dacl_entries | Where-Object { $_.sid -eq $sid.Value })
+            $Script:LifecycleCase.persistence = @{ parent_after_removal = $parentAfter;
+                child_after_removal = $childAfter;
+                explicit = @($remaining | Where-Object { -not $_.inherited });
+                inherited = @($remaining | Where-Object { $_.inherited }) }
+        } catch {
+            $Script:LifecycleCase.errors += @{ generation = $Script:LifecycleGeneration; phase = 'capture_or_setup';
+                message = $_.Exception.Message; stack = $_.ScriptStackTrace }
+        } finally {
+            $Script:LifecycleCase.cleanup.attempted = $Script:LifecycleCase.owned
+            try {
+                if ($Script:LifecycleCase.owned -and (Test-Path -LiteralPath $Script:LifecycleParent)) {
+                    if ($env:UACP_TEST_CLEANUP_FAULT -eq $mode) { throw 'Injected owned-directory cleanup failure' }
+                    [System.IO.Directory]::Delete($Script:LifecycleParent, $true)
+                }
+                $Script:LifecycleCase.cleanup.removed = -not (Test-Path -LiteralPath $Script:LifecycleParent)
+            } catch {
+                $Script:LifecycleCase.cleanup.error = $_.Exception.Message
+                $Script:LifecycleCase.errors += @{ phase = 'cleanup'; message = $_.Exception.Message }
+            }
+        }
+    }
+} catch {
+    $diagnostics.failures += @{ phase = 'instrumentation_or_runtime'; message = $_.Exception.Message;
+        stack = $_.ScriptStackTrace }
+} finally {
+    foreach ($case in $diagnostics.cases) {
+        foreach ($phase in @($case.phases | Where-Object { $_.phase -eq 'before_replace' })) {
+            $after = @($case.phases | Where-Object {
+                $_.phase -eq 'after_replace' -and $_.generation -eq $phase.generation
+            })
+            if ($after.Count -ne 1 -or
+                $phase.destination.normalized_sddl -cne $after[0].destination.normalized_sddl) {
+                $diagnostics.comparison_failures += @{ mode = $case.mode; generation = $phase.generation;
+                    phase = 'replacement'; message = 'Replacement descriptor was missing or changed' }
+            }
+        }
+        foreach ($phase in @($case.phases | Where-Object { $_.phase -eq 'before_owner' })) {
+            $after = @($case.phases | Where-Object {
+                $_.phase -eq 'after_owner' -and $_.generation -eq $phase.generation
+            })
+            if ($after.Count -ne 1 -or
+                $phase.destination.expected_writer_sddl -cne $after[0].destination.normalized_sddl) {
+                $diagnostics.comparison_failures += @{ mode = $case.mode; generation = $phase.generation;
+                    phase = 'owner_write'; message = 'Owner write was missing or changed more than the intended owner' }
+            }
+        }
+        if ($null -ne $case.persistence -and
+            ($case.persistence.explicit.Count -or $case.persistence.inherited.Count)) {
+            $diagnostics.comparison_failures += @{ mode = $case.mode; phase = 'parent_grant_removal';
+                message = 'Synthetic child ACE persisted after parent-grant removal' }
+        }
+    }
+    Write-Output ('UACP_ACL_LIFECYCLE=' + ($diagnostics | ConvertTo-Json -Depth 20 -Compress))
+}
+if ($diagnostics.failures.Count -or $diagnostics.comparison_failures.Count -or
+    @($diagnostics.cases | Where-Object { $_.errors.Count }).Count) {
+    throw 'ACL investigation has explicit operation, capture or cleanup failures'
+}
+"""
+
 
 @pytest.fixture(params=("powershell", "pwsh"))
 def powershell_runtime(request: pytest.FixtureRequest) -> str:
@@ -177,6 +484,7 @@ def powershell_runtime(request: pytest.FixtureRequest) -> str:
 
 def run_powershell_helpers(
     executable: str, root: Path, command: str, *, finalization: bool = False,
+    script_file: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     functions = "Write-UacpJson"
     if finalization:
@@ -187,11 +495,23 @@ def run_powershell_helpers(
         "UACP_TEST_COORDINATOR": str(Path(__file__).resolve().parents[2] /
                                    "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"),
     }
-    encoded = base64.b64encode((POWERSHELL_HELPERS + command).encode("utf-16-le")).decode("ascii")
-    return subprocess.run(
-        [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-        env=environment, capture_output=True, text=True, timeout=30, check=False,
-    )
+    source = POWERSHELL_HELPERS + command
+    script_created = False
+    try:
+        if script_file is not None:
+            with script_file.open("x", encoding="utf-8") as stream:
+                script_created = True
+                stream.write(source)
+            environment["UACP_TEST_SCRIPT"] = str(script_file)
+            source = "& ([scriptblock]::Create([System.IO.File]::ReadAllText($env:UACP_TEST_SCRIPT)))"
+        encoded = base64.b64encode(source.encode("utf-16-le")).decode("ascii")
+        return subprocess.run(
+            [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            env=environment, capture_output=True, text=True, timeout=30, check=False,
+        )
+    finally:
+        if script_file is not None and script_created:
+            script_file.unlink()
 
 
 def test_powershell_contaminated_parent_does_not_affect_child_standard_modules(
@@ -270,6 +590,142 @@ def replacement_diagnostics(result: subprocess.CompletedProcess[str]) -> dict[st
     records = [line.removeprefix(prefix) for line in result.stdout.splitlines() if line.startswith(prefix)]
     assert len(records) == 1, result.stdout + result.stderr
     return json.loads(records[0])
+
+
+@pytest.mark.parametrize("layout", ("inherited", "protected_parent", "protected_file"))
+def test_powershell_acl_lifecycle_captures_controls_and_preserves_permissions(
+    powershell_runtime: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str,
+) -> None:
+    parts = [int.from_bytes(os.urandom(4), "little") for _ in range(3)]
+    sid = "S-1-5-21-" + "-".join(str(part) for part in parts) + "-424242"
+    monkeypatch.setenv("UACP_TEST_ACL_LAYOUT", layout)
+    monkeypatch.setenv("UACP_TEST_ACL_SID", sid)
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, POWERSHELL_ACL_LIFECYCLE,
+        script_file=tmp_path / "lifecycle-helper.ps1",
+    )
+    records = [line.removeprefix("UACP_ACL_LIFECYCLE=") for line in result.stdout.splitlines()
+               if line.startswith("UACP_ACL_LIFECYCLE=")]
+    assert len(records) == 1, result.stdout + result.stderr
+    diagnostic = json.loads(records[0])
+    # Retain captures before any strict comparison can fail, including on successful local runs.
+    print("UACP_ACL_LIFECYCLE=" + json.dumps(diagnostic, separators=(",", ":")))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert diagnostic["failures"] == []
+    assert diagnostic["comparison_failures"] == []
+    assert diagnostic["instrumentation"]["operation_sequence_verified"]
+    assert diagnostic["instrumentation"]["executable_tokens_verified"]
+    assert diagnostic["instrumentation"]["observation_count"] == 4
+    assert [case["mode"] for case in diagnostic["cases"]] == [
+        "direct_replace", "writer_uninstrumented", "writer_instrumented",
+    ]
+    owner_sid = "S-1-5-32-544"
+    for case in diagnostic["cases"]:
+        assert case["errors"] == []
+        assert case["blocked_generations"] == []
+        assert case["cleanup"] == {"attempted": True, "removed": True, "error": None}
+        assert [generation["generation"] for generation in case["generations"]] == [1, 2, 3]
+        assert case["parent_with_grant"]["dacl_protected"] == (layout != "inherited")
+        assert case["initial"]["dacl_protected"] == (layout == "protected_file")
+        initial_grants = [ace for ace in case["initial"]["dacl_entries"] if ace["sid"] == sid]
+        if layout == "protected_file":
+            assert initial_grants == []
+        else:
+            assert initial_grants and all(ace["inherited"] for ace in initial_grants)
+        persistence = case["persistence"]
+        assert not [ace for ace in persistence["parent_after_removal"]["dacl_entries"] if ace["sid"] == sid]
+        assert persistence["inherited"] == []
+        assert persistence["explicit"] == [], "Synthetic ACE persisted after parent-grant removal"
+        for generation in case["generations"]:
+            assert generation["operation_error"] is None
+            assert generation["json_generation"] == generation["generation"]
+            before = generation["before"]["normalized_sddl"]
+            if case["mode"] != "direct_replace":
+                before = generation["before"]["expected_writer_sddl"]
+                assert generation["after"]["owner_sid"] == owner_sid
+            assert before == generation["after"]["normalized_sddl"], (
+                f"{case['mode']} changed permissions at generation {generation['generation']}"
+            )
+        if case["mode"] == "writer_uninstrumented":
+            assert case["phases"] == []
+        else:
+            phases = ["before_replace", "after_replace"]
+            if case["mode"] == "writer_instrumented":
+                phases += ["before_owner", "after_owner"]
+            assert [(phase["generation"], phase["phase"]) for phase in case["phases"]] == [
+                (generation, phase) for generation in range(1, 4) for phase in phases
+            ]
+            for phase in case["phases"]:
+                if phase["phase"] == "before_replace":
+                    assert phase["temporary"]["raw_sddl"]
+                    after = next(item for item in case["phases"]
+                                 if item["generation"] == phase["generation"] and
+                                 item["phase"] == "after_replace")
+                    assert phase["destination"]["normalized_sddl"] == after["destination"]["normalized_sddl"]
+                if phase["phase"] == "before_owner":
+                    after = next(item for item in case["phases"]
+                                 if item["generation"] == phase["generation"] and
+                                 item["phase"] == "after_owner")
+                    assert phase["destination"]["expected_writer_sddl"] == after["destination"]["normalized_sddl"]
+    controls = diagnostic["cases"][1:]
+    assert [generation["after"]["normalized_sddl"] for generation in controls[0]["generations"]] == [
+        generation["after"]["normalized_sddl"] for generation in controls[1]["generations"]
+    ], "Instrumented and uninstrumented writer outcomes differ"
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("fault", ("argument", "sequence"))
+def test_powershell_acl_instrumentation_rejects_changed_writer_operations(
+    powershell_runtime: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str,
+) -> None:
+    monkeypatch.setenv("UACP_TEST_TRACE_FAULT", fault)
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, POWERSHELL_ACL_LIFECYCLE,
+        script_file=tmp_path / "lifecycle-helper.ps1",
+    )
+    assert result.returncode != 0
+    assert "Instrumentation changed writer operations" in result.stdout + result.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("failure", ("preexisting", "cleanup"))
+def test_powershell_acl_lifecycle_retains_failures_and_respects_owned_paths(
+    powershell_runtime: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    monkeypatch.setenv("UACP_TEST_ACL_LAYOUT", "protected_file")
+    monkeypatch.setenv("UACP_TEST_ACL_SID", "S-1-5-21-123456789-234567890-345678901-424242")
+    directory = tmp_path / "direct_replace"
+    sentinel = directory / "unrelated.txt"
+    if failure == "preexisting":
+        directory.mkdir()
+        sentinel.write_text("preserve", encoding="utf-8")
+    else:
+        monkeypatch.setenv("UACP_TEST_CLEANUP_FAULT", "direct_replace")
+    try:
+        result = run_powershell_helpers(
+            powershell_runtime, tmp_path, POWERSHELL_ACL_LIFECYCLE,
+            script_file=tmp_path / "lifecycle-helper.ps1",
+        )
+        assert result.returncode != 0
+        records = [line.removeprefix("UACP_ACL_LIFECYCLE=") for line in result.stdout.splitlines()
+                   if line.startswith("UACP_ACL_LIFECYCLE=")]
+        assert len(records) == 1, result.stdout + result.stderr
+        diagnostic = json.loads(records[0])
+        case = diagnostic["cases"][0]
+        assert directory.exists()
+        assert not case["cleanup"]["removed"]
+        if failure == "preexisting":
+            assert sentinel.read_text(encoding="utf-8") == "preserve"
+            assert not case["owned"] and not case["cleanup"]["attempted"]
+            assert "Refusing a pre-existing case directory" in case["errors"][0]["message"]
+        else:
+            assert case["owned"] and case["cleanup"]["attempted"]
+            assert case["cleanup"]["error"] == "Injected owned-directory cleanup failure"
+            assert case["persistence"] is not None
+        assert all(item["cleanup"]["removed"] for item in diagnostic["cases"][1:])
+    finally:
+        if directory.exists():
+            shutil.rmtree(directory)
 
 
 @pytest.mark.parametrize("change", ("owner", "group", "dacl-mask", "dacl-protection"))
