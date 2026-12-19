@@ -1,0 +1,177 @@
+from __future__ import annotations
+
+import argparse
+import ast
+import inspect
+import json
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+from types import FrameType
+from typing import Any, Callable
+
+from universal_agent_control_plane import authority_windows as production
+
+
+def remaining_line(function: Callable[..., Any]) -> int:
+    source, first = inspect.getsourcelines(function)
+    tree = ast.parse("".join(source))
+    lines = [node.lineno for node in ast.walk(tree)
+             if isinstance(node, ast.Assign)
+             and any(isinstance(target, ast.Name) and target.id == "remaining" for target in node.targets)]
+    if len(lines) != 1:
+        raise ValueError("Unchanged write_frame remaining assignment must be identifiable")
+    return first + lines[0] - 1
+
+
+def wait_budget(deadline: float | None, now: float) -> float:
+    return 2.0 if deadline is None else max(0.0, min(2.0, deadline - now - 0.250))
+
+
+class Observer:
+    def __init__(self, control: Path, output: Path) -> None:
+        self.control = control
+        self.output = output
+        self.write_code = production.write_frame.__code__
+        self.references = [
+            (production.write_frame, production.write_frame.__code__),
+            (production._listen_native, production._listen_native.__code__),
+            (production.WindowsSecurity.verify_server, production.WindowsSecurity.verify_server.__code__),
+            (production.WindowsSecurity.finish_io, production.WindowsSecurity.finish_io.__code__),
+            (production.WindowsSecurity.read, production.WindowsSecurity.read.__code__),
+            (production.WindowsSecurity.write, production.WindowsSecurity.write.__code__),
+        ]
+        self.line = remaining_line(production.write_frame)
+        self.lock = threading.Lock()
+        self.fired: set[str] = set()
+        self.native = production.WindowsSecurity()
+
+    def record(self, event: str, **fields: Any) -> None:
+        case_id = fields.pop("case_id", "")
+        line = json.dumps({"event": event, "case_id": case_id, "time": time.monotonic(), "pid": os.getpid(),
+                           "thread": threading.get_ident(), **fields}) + "\n"
+        with self.lock:
+            with self.output.open("a", encoding="utf-8") as stream:
+                stream.write(line)
+
+    def plan(self) -> dict[str, Any]:
+        return json.loads(self.control.read_text(encoding="utf-8-sig"))
+
+    def trace(self, frame: FrameType, event: str, argument: Any) -> Any:
+        if frame.f_code.co_filename != production.__file__:
+            return None
+        plan = self.plan()
+        case = plan.get("case_id", "")
+        if event == "exception":
+            exc = argument[1]
+            self.record("python_exception", case_id=case, function=frame.f_code.co_name,
+                        error=type(exc).__name__, winerror=getattr(exc, "winerror", None))
+        if frame.f_code.co_name == "finish_io" and event == "line" and frame.f_locals.get("wait") == 258:
+            self.record("deadline_wait", case_id=case, wait=258)
+        if frame.f_code is self.write_code and case and case not in self.fired:
+            parent = frame.f_back
+            request = parent.f_locals.get("request") if parent else None
+            candidate = getattr(request, "candidate_id", None)
+            mode = plan.get("mode")
+            response = frame.f_locals.get("result", {})
+            matched = candidate == plan.get("candidate_id")
+            first = mode == "normal" and event == "call"
+            fallback = mode == "fallback" and event == "call" and response.get("code") == "RESPONSE_TOO_LARGE"
+            partial = mode == "partial" and event == "line" and frame.f_lineno == self.line and frame.f_locals.get("offset") == 65536
+            if matched and (first or fallback or partial):
+                self.fired.add(case)
+                deadline = frame.f_locals.get("deadline") if partial else None
+                budget = wait_budget(deadline, time.monotonic())
+                self.record("gate_enter", case_id=case, mode=mode, deadline=deadline, budget=budget)
+                if budget <= 0:
+                    self.record("harness_blocked", case_id=case, reason="No safe remaining production deadline budget")
+                    return self.trace
+                arrival = self.native.event.OpenEvent(2, False, plan["arrival"])
+                release = self.native.event.OpenEvent(0x100000, False, plan["release"])
+                try:
+                    self.native.event.SetEvent(arrival)
+                    wait = self.native.event.WaitForSingleObject(release, max(1, int(budget * 1000)))
+                    self.record("gate_exit", case_id=case, wait=wait, deadline=deadline)
+                    if wait != 0:
+                        self.record("harness_blocked", case_id=case, reason="Gate release timeout")
+                finally:
+                    arrival.Close()
+                    release.Close()
+        return self.trace
+
+    def profile(self, frame: FrameType, event: str, argument: Any) -> None:
+        if frame.f_code.co_filename == production.__file__ and event in {"c_call", "c_return", "c_exception"}:
+            name = getattr(argument, "__name__", "")
+            if name in {"WriteFile", "ReadFile", "WaitForSingleObject", "CancelIo", "GetOverlappedResult", "Close"}:
+                self.record(event, case_id=self.plan().get("case_id", ""), api=name,
+                            function=frame.f_code.co_name)
+                if (event == "c_return" and name == "Close"
+                        and frame.f_code.co_name == "_listen_native"
+                        and getattr(argument, "__self__", None) is frame.f_locals.get("handle")):
+                    current = [production.write_frame, production._listen_native,
+                               production.WindowsSecurity.verify_server, production.WindowsSecurity.finish_io,
+                               production.WindowsSecurity.read, production.WindowsSecurity.write]
+                    unchanged = all(actual is function and actual.__code__ is code
+                                    for actual, (function, code) in zip(current, self.references))
+                    self.record("connection_closed", case_id=self.plan().get("case_id", ""),
+                                code_references_unchanged=unchanged)
+
+    def install(self) -> None:
+        # threading hooks cover newly created production listener threads; sys hooks cover this SCM thread.
+        threading.settrace(self.trace)
+        threading.setprofile(self.profile)
+        sys.settrace(self.trace)
+        sys.setprofile(self.profile)
+        self.record("observer_installed", unchanged_code=production.write_frame.__code__ is self.write_code,
+                    remaining_line=self.line)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Test-only native SCM hosts, never a production replacement")
+    parser.add_argument("role", choices=("authority", "validator"))
+    parser.add_argument("--control", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    if os.name != "nt" or production.INSTALL_ROOT not in Path(__file__).resolve().parents:
+        parser.error("Test hosts require the protected disposable Windows deployment")
+    if args.role == "authority":
+        Observer(args.control, args.output).install()
+        production._service_host("authority")
+        return
+    import servicemanager
+    import win32serviceutil
+    sys.path.insert(0, str(Path(__file__).parent))
+    from native_probe import _token, perform
+
+    class ControlledValidator(win32serviceutil.ServiceFramework):
+        _svc_name_ = "UACPValidator"
+        _svc_display_name_ = "UACPValidator controlled acceptance host"
+
+        def __init__(self, arguments: list[str]) -> None:
+            super().__init__(arguments)
+            self.stop = threading.Event()
+
+        def SvcStop(self) -> None:
+            self.ReportServiceStatus(3)
+            self.stop.set()
+
+        def SvcDoRun(self) -> None:
+            native = production.WindowsSecurity()
+            production.verify_deployment(production.load_config(), native, "validator", require_identity=True)
+            seen: set[str] = set()
+            while not self.stop.wait(0.1):
+                plan = json.loads(args.control.read_text(encoding="utf-8-sig"))
+                if plan.get("action") and plan.get("case_id") not in seen:
+                    seen.add(plan["case_id"])
+                    result = {"token": _token(), "result": perform(plan)}
+                    args.output.write_text(json.dumps(result, indent=2), encoding="utf-8")
+
+    servicemanager.Initialize()
+    servicemanager.PrepareToHostSingle(ControlledValidator)
+    servicemanager.StartServiceCtrlDispatcher()
+
+
+if __name__ == "__main__":
+    main()

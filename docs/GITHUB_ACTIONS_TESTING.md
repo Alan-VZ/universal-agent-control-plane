@@ -31,12 +31,28 @@ First live test:
 - Windows used Server 2025, image `windows-2025-vs2026`, version
   `20261213.340.1`. Ubuntu used image `ubuntu-26.04`, version `20261214.36.1`.
 - Full job logs were retrieved successfully. The artifact API returned zero
-  artifacts: the current workflow does not upload separate test reports.
+  artifacts: that historical workflow did not upload separate test reports.
 
 **This run tests committed code, not the current local working directory.** The
 authority/lifecycle implementation files were still uncommitted locally at
 dispatch. A successful run cannot establish acceptance of those files, service
 provisioning, real-account isolation, or restricted worker execution.
+
+### Published Authority correction: ordinary CI only
+
+[Run 50448789694](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50448789694)
+manually tested `review/lifecycle-authority-containment` at
+`45e7d67ccd60909dc8bac25924b90845fb152c86`.
+
+| Environment | Python | Passed | Failed | Skipped |
+| --- | --- | --- | --- | --- |
+| Windows | 3.10 / 3.12 / 3.13 | 155 each | 0 | 0 |
+| Ubuntu | 3.10 / 3.12 / 3.13 | 151 each | 0 | 4 each |
+
+All six jobs succeeded: 918 passing test executions, no failures and 12 expected
+Windows-only skips. The 3.10 jobs had one warning each; 3.13 had 117 deprecation
+warnings each. This SHA contains the reviewed Authority/containment corrections,
+not the new acceptance infrastructure or separate-account deployment evidence.
 
 ## Authorization
 
@@ -66,11 +82,12 @@ installed the project with `python -m pip install -e ".[dev]"`, and executed
 This exercises source checkout, dependency downloads, package installation and
 test execution on actual hosted machines.
 
-The updated local CI workflow now explicitly installs `.[dev,windows-service]`
+The published review-branch CI explicitly installs `.[dev,windows-service]`
 on Windows and `.[dev]` on other platforms. Windows impersonation fixtures fail,
 rather than silently skip, when pywin32 is missing. Run 50441353511 did not test
-that workflow correction or the new transport implementation; a new run must
-check out the reviewed correction's exact commit before claiming cloud results.
+that workflow correction or the new transport implementation; run 50448789694
+did, at the exact SHA above. Neither ordinary run establishes native deployment
+acceptance or tests the newly implemented acceptance infrastructure.
 
 Additional reviewed workflows can load repository fixtures and scripts, install
 declared dependencies, run PowerShell/Python commands, and upload selected reports
@@ -125,30 +142,41 @@ on a remote branch and run that branch; merely editing files on the laptop does
 not change a GitHub job. Do not bundle unrelated working-tree changes into a test
 commit. The Pages deployment workflow is separate from CI and is not needed here.
 
-## Next UACP cloud test: proposed, not yet executed
+## Next UACP cloud test: infrastructure implemented, not dispatched
 
-Use the existing CI for ordinary regression tests. Add a separate, manually
-triggered Windows deployment test for actual account/service/ACL/IPC acceptance.
-Keep its provisioning entirely within the disposable runner.
+Use ordinary CI for regressions. The [Windows acceptance guide](UACP_WINDOWS_ACCEPTANCE.md)
+documents the implemented same-commit reusable workflow, real-account coordinator,
+native probes, test-only SCM hosts, hashed dependency lock and report contract.
+It is ready for local independent review only; dispatch/provisioning require
+separate authorization. Ordinary push/PR/manual-default runs never provision.
 
 1. Check out the exact reviewed implementation commit and record the image,
    Python, dependency and toolchain versions. Prefer an explicit supported
    Windows image label for repeatable deployment tests.
-2. Install the declared Windows extra (`.[dev,windows-service]`) and fail when
-   required native dependencies are missing. This is already explicit in the
-   local ordinary CI correction, but not in the first live run's committed
-   workflow. Dependency availability alone does not prove service isolation.
-3. Create temporary, separate Authority, Validator, reviewer and unprivileged
-   consumer identities and protected test roots. Follow the
+2. Install the complete hashed Windows/Python 3.12.10 lock and exact project
+   wheel in the protected NuGet runtime, not an editable environment or external
+   base interpreter. Missing native imports/preflight prerequisites block the run.
+   Ordinary CI continues using its existing platform-specific extras.
+3. Create separate Authority/Validator service identities and five temporary
+   standard accounts: two consumers, two authorized reviewers and one identity
+   absent from every application role. Journal all account roles/SIDs and verify
+   their removal during cleanup. Use protected test roots and follow the
    [authority deployment plan](UACP_AUTHORITY_DEPLOYMENT.md), not fixture SIDs.
 4. Exercise real client/server identity authentication, role-specific startup,
    denied private-state access, bounded frames, oversized-response recovery,
    exact evidence binding and rejection of forged or stale claims. Include the
-   connection-failure acceptance checks below.
+   connection-failure acceptance checks below. Before controlled scheduling,
+   require reviewer B's specific rejection of A's exact valid challenge,
+   unchanged decision records/unconsumed challenge, then A's successful use.
+   Independently require native connection denial for the unconfigured account
+   on submission, reviewer and validator channels. These mandatory assertions
+   cannot be replaced by configured wrong-role tests or counted as passed if
+   missing, blocked or unexecuted.
 5. Confirm that generated approval, publication and execution still refuse.
    Do not add a CI-only override or treat incomplete scanning as approval.
-6. Stop temporary services/processes, collect sanitized results even on failure,
-   and let the disposable machine be removed. Bound job and subprocess deadlines.
+6. Capture live evidence, verify cleanup, validate JSON/JUnit, upload immutable
+   evidence and the final index, then evaluate final status. Missing proof, failed
+   cleanup or failed upload cannot yield acceptance. Bound job/probe deadlines.
 
 Windows hosted jobs run as administrators with UAC disabled. Therefore a test
 executed only as the default runner account does **not** prove that an ordinary
@@ -172,9 +200,9 @@ Run these only in the separately authorized disposable Windows deployment job:
 - Record operation IDs, invocation counts and completed state before/after the
   failure. A lost response must not replay or roll back completed record work.
   Do not treat missing delivery as evidence that an operation never committed.
-- Confirm that identity-cleanup failures, unexpected native errors and genuine
-  integrity failures remain fatal. Use controlled fault injection rather than
-  compromising a real identity boundary.
+- Preserve the fatal identity-cleanup/integrity regressions as fixture evidence.
+  Do not inject identity failures or weaken real security boundaries in this
+  native milestone; controlled scheduling is not a production-source replacement.
 - Retain sanitized logs, exact commit/toolchain/image identities and separate
   fixture versus native-account test summaries, including failures and skips.
   Do not label an administrator-only or fixture pass as deployment acceptance.

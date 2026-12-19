@@ -94,6 +94,13 @@ acceptance. Native separate-account testing must additionally demonstrate that
 all service channels remain available after peer failures. See the
 [GitHub Actions testing guide](GITHUB_ACTIONS_TESTING.md) for the proposed
 disposable cloud acceptance stage.
+The [acceptance infrastructure guide](UACP_WINDOWS_ACCEPTANCE.md) now documents
+the implemented, locally validated harness; independent review and native
+acceptance remain pending.
+It retains production-first checkpoints, query-only authentication and launcher
+privileges as unresolved gates. Controlled test-host evidence cannot replace
+production-host evidence, and an incompatible ancestor owner/DACL must stop the
+run without changing preflight or broad machine permissions.
 
 This is the native authority protocol, not the future newline-delimited worker
 protocol. Larger inventories are rejected; no undocumented short-path workaround
@@ -229,6 +236,11 @@ unverifiable protection refuse startup. There is no repair-on-startup behavior.
 Passing fixture tests or native API name checks cannot replace deployment tests.
 
 ## Remaining milestones
+
+The manually selected disposable acceptance infrastructure is available for
+independent review, not yet authorized for dispatch/provisioning. Its native
+coordinator, dependency lock and evidence/cleanup contract are outside package
+installation and ordinary CI. See [Windows acceptance](UACP_WINDOWS_ACCEPTANCE.md).
 
 No restart, running-worker cancellation, publication, rollback or recovery is
 provided by step 2. Pending/running validation jobs are not automatically

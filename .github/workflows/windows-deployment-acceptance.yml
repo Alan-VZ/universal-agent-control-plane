@@ -1,0 +1,169 @@
+name: Windows deployment acceptance
+
+on:
+  workflow_call:
+    inputs:
+      reviewed_sha:
+        required: true
+        type: string
+      authorize_runner_provisioning:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-acceptance-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fixtures:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
+      upload_outcome: ${{ steps.upload.outcome }}
+    env:
+      REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+      AUTHORIZED: ${{ inputs.authorize_runner_provisioning }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.reviewed_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12.10"
+      - name: Verify exact checkout and caller context
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or
+              $env:GITHUB_REPOSITORY -ne 'Alan-VZ/universal-agent-control-plane' -or
+              $env:GITHUB_REF -ne 'refs/heads/review/lifecycle-authority-containment' -or
+              $env:AUTHORIZED -ne 'true' -or
+              $env:REVIEWED_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:REVIEWED_SHA -cne $env:GITHUB_SHA) { throw 'Unreviewed or unauthorized caller' }
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:REVIEWED_SHA) { throw 'Incorrect checkout' }
+          git diff --exit-code 45e7d67ccd60909dc8bac25924b90845fb152c86 -- src
+          if ($LASTEXITCODE -ne 0) { throw 'Production changes are outside this milestone' }
+      - name: Install locked fixture and build dependencies
+        run: >-
+          python -m pip install --require-hashes --only-binary=:all:
+          -r scripts\windows_acceptance\requirements.lock
+      - name: Install exact source without dependency downloads
+        run: python -m pip install --no-deps --no-build-isolation .
+      - name: Run portable and ordinary transport fixtures, not deployment tests
+        run: >-
+          python -m pytest tests\test_authority.py tests\test_authority_windows.py
+          tests\test_component_lifecycle.py tests\test_diagrams.py
+          tests\windows_acceptance\test_acceptance_assertions.py --junitxml=fixture-results.xml
+      - name: Retain fixture evidence
+        id: upload
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-acceptance-fixtures-${{ github.run_id }}-${{ github.run_attempt }}
+          path: fixture-results.xml
+          if-no-files-found: error
+          retention-days: 7
+
+  native_acceptance:
+    needs: fixtures
+    if: always()
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+      AUTHORIZED: ${{ inputs.authorize_runner_provisioning }}
+      FIXTURE_RESULT: ${{ needs.fixtures.result }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.reviewed_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12.10"
+      - name: Explicit disposable-runner provisioning and native checks
+        id: native
+        shell: pwsh
+        run: |
+          & .\scripts\windows_acceptance\Invoke-UacpWindowsAcceptance.ps1 `
+            -ReviewedSha $env:REVIEWED_SHA -FixtureResult $env:FIXTURE_RESULT `
+            -AuthorizeRunnerProvisioning ($env:AUTHORIZED -eq 'true') `
+            -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'uacp-acceptance-evidence')
+          if ($LASTEXITCODE -ne 0) { throw 'Native coordinator did not complete successfully' }
+      - name: Retain explicit failure if collection did not complete
+        if: always()
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'uacp-acceptance-evidence'
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          if (-not (Test-Path (Join-Path $root 'observations.json'))) {
+            @{ sha = $env:REVIEWED_SHA; outcome = 'blocked'; reason = 'Coordinator did not finalize observations' } |
+              ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $root 'collection-failure.json')
+          }
+      - name: Validate mandatory assertions after cleanup
+        id: report
+        if: always()
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'uacp-acceptance-evidence'
+          python .\tests\windows_acceptance\acceptance_assertions.py report `
+            --input (Join-Path $root 'observations.json') --root $root `
+            --sha $env:REVIEWED_SHA --output (Join-Path $root 'report.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Mandatory native acceptance is failed or blocked' }
+      - name: Upload immutable core evidence
+        id: evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-acceptance-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/uacp-acceptance-evidence
+          if-no-files-found: error
+          retention-days: 7
+      - name: Generate final index without a circular self-receipt
+        id: index
+        if: always()
+        shell: pwsh
+        env:
+          FIXTURE_UPLOAD: ${{ needs.fixtures.outputs.upload_outcome }}
+          FIXTURE_ID: ${{ needs.fixtures.outputs.artifact_id }}
+          FIXTURE_DIGEST: ${{ needs.fixtures.outputs.artifact_digest }}
+          EVIDENCE_UPLOAD: ${{ steps.evidence.outcome }}
+          EVIDENCE_ID: ${{ steps.evidence.outputs.artifact-id }}
+          EVIDENCE_DIGEST: ${{ steps.evidence.outputs.artifact-digest }}
+        run: |
+          python .\tests\windows_acceptance\acceptance_assertions.py index `
+            --input (Join-Path $env:RUNNER_TEMP 'uacp-acceptance-evidence\report.json') `
+            --sha $env:REVIEWED_SHA --fixture-result $env:FIXTURE_RESULT `
+            --fixture-outcome "$env:FIXTURE_UPLOAD" --fixture-id "$env:FIXTURE_ID" --fixture-digest "$env:FIXTURE_DIGEST" `
+            --evidence-outcome "$env:EVIDENCE_UPLOAD" --evidence-id "$env:EVIDENCE_ID" --evidence-digest "$env:EVIDENCE_DIGEST" `
+            --output (Join-Path $env:RUNNER_TEMP 'uacp-acceptance-index\index.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Evidence is not eligible for final acceptance' }
+      - name: Upload final result index
+        id: index_upload
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-acceptance-index-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/uacp-acceptance-index/index.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Final gate requires successful uploads, not only passing tests
+        if: always()
+        shell: pwsh
+        env:
+          INDEX_UPLOAD: ${{ steps.index_upload.outcome }}
+          INDEX_ID: ${{ steps.index_upload.outputs.artifact-id }}
+          INDEX_DIGEST: ${{ steps.index_upload.outputs.artifact-digest }}
+        run: |
+          python .\tests\windows_acceptance\acceptance_assertions.py gate `
+            --input (Join-Path $env:RUNNER_TEMP 'uacp-acceptance-index\index.json') --sha $env:REVIEWED_SHA `
+            --index-outcome "$env:INDEX_UPLOAD" --index-id "$env:INDEX_ID" --index-digest "$env:INDEX_DIGEST"
+          if ($LASTEXITCODE -ne 0) { throw 'No Windows deployment acceptance' }

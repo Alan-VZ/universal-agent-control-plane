@@ -130,6 +130,18 @@ parses inventory/Python syntax only; scanner, behavior and runtime checks remain
 unperformed. See the [authority development and explicit provisioning plan](docs/UACP_AUTHORITY_DEPLOYMENT.md)
 for identity assumptions, protocol limits and separate-account acceptance gates.
 
+### Windows acceptance infrastructure (local review only)
+
+The [disposable Windows acceptance guide](docs/UACP_WINDOWS_ACCEPTANCE.md)
+describes a same-commit reusable workflow, real-account provisioning coordinator,
+native probes, controlled test-only SCM hosts, hashed dependency lock and mandatory
+evidence validator. Ordinary CI remains the default and never provisions services.
+The infrastructure has not been dispatched or deployment-accepted. Launcher
+privileges, protected roots and query-only cross-account authentication remain
+explicit native gates. Production Authority and containment code are unchanged;
+generated operations stay disabled. Provisioning requires separate cloud-run
+authorization and must never be performed on the developer's computer.
+
 ## Repository map
 
 ```text
@@ -148,7 +160,8 @@ universal-agent-control-plane/
 ├── .github/
 │   ├── ISSUE_TEMPLATE/
 │   ├── workflows/
-│   │   └── ci.yml
+│   │   ├── ci.yml
+│   │   └── windows-deployment-acceptance.yml
 │   ├── dependabot.yml
 │   └── pull_request_template.md
 ├── docs/
@@ -158,6 +171,7 @@ universal-agent-control-plane/
 │   ├── UACP_UMBILICAL.md
 │   ├── UACP_COMPONENT_LIFECYCLE.md
 │   ├── UACP_AUTHORITY_DEPLOYMENT.md
+│   ├── UACP_WINDOWS_ACCEPTANCE.md
 │   ├── universal-agent-control-plane.html
 │   └── universal-agent-control-plane.svg
 ├── registry/
@@ -194,7 +208,10 @@ universal-agent-control-plane/
 │       └── runners/
 │           ├── greeting.py
 │           └── session_journal.py
+├── scripts/
+│   └── windows_acceptance/
 └── tests/
+    ├── windows_acceptance/
     ├── test_api.py
     ├── test_authority.py
     ├── test_authority_windows.py

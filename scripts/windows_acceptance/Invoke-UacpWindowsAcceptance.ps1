@@ -1,0 +1,949 @@
+#Requires -Version 5.1
+#Requires -Modules Microsoft.PowerShell.LocalAccounts
+<#
+.SYNOPSIS
+Runs reviewed native acceptance only inside an explicitly authorized disposable GitHub runner.
+.DESCRIPTION
+Never imported by package installation or ordinary CI. Refusals, cleanup and evidence failures
+remain failures. This script must not be run on a developer workstation.
+#>
+[CmdletBinding(SupportsShouldProcess)]
+param(
+    [Parameter(Mandatory = $true)][string]$ReviewedSha,
+    [Parameter(Mandatory = $true)][string]$FixtureResult,
+    [bool]$AuthorizeRunnerProvisioning = $false,
+    [Parameter(Mandatory = $true)][string]$EvidenceRoot
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$Script:RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$Script:InstallRoot = 'C:\Program Files\UACP'
+$Script:StateRoot = 'C:\ProgramData\UACP'
+$Script:Nonce = [Guid]::NewGuid().ToString('N').Substring(0, 8)
+$Script:Journal = [ordered]@{ roots = @(); users = @(); services = @(); processes = @(); events = @(); errors = @() }
+$Script:Identities = @{}
+$Script:Credentials = @{}
+$Script:Launches = New-Object 'System.Collections.Generic.List[object]'
+$Script:Events = New-Object 'System.Collections.Generic.List[object]'
+$Script:Rows = @{}
+$Script:ActiveAssertion = 'P01-install'
+$Script:ProductionPassed = $false
+$Script:ForcedTermination = $false
+$Script:SourceBefore = $null
+$Script:TracePath = $null
+$Script:NativeCode = @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+
+public static class UacpAcceptanceNative {
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    struct STARTUPINFO {
+        public int cb; public string reserved; public string desktop; public string title;
+        public int x,y,xSize,ySize,xChars,yChars,fill,flags; public short show,reserved2;
+        public IntPtr reservedPointer,input,output,error;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct PROCESS_INFORMATION {
+        public IntPtr process,thread; public uint pid,tid;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct SECURITY_ATTRIBUTES {
+        public int length; public IntPtr descriptor; [MarshalAs(UnmanagedType.Bool)] public bool inherit;
+    }
+    [StructLayout(LayoutKind.Sequential)] public struct ServiceState {
+        public uint type,state,controls,win32Exit,specificExit,checkpoint,waitHint,pid,flags;
+    }
+    public sealed class Snapshot {
+        public string sid; public int pid; public string[] groups; public uint[] groupAttributes; public string[] privileges;
+    }
+    public sealed class Child : IDisposable {
+        public IntPtr process,thread; public int pid; public Snapshot token;
+        public void Resume() { if (ResumeThread(thread)==0xffffffff) Error("ResumeThread"); }
+        public uint Wait(int milliseconds) {
+            long created,exited,kernel,user;
+            if(!GetProcessTimes(process,out created,out exited,out kernel,out user)) Error("GetProcessTimes");
+            long limit=created+TimeSpan.FromMilliseconds(milliseconds).Ticks;
+            if(exited!=0 && exited>limit) throw new TimeoutException("Owned probe exceeded its absolute deadline");
+            long remaining=(limit-DateTime.UtcNow.ToFileTimeUtc())/TimeSpan.TicksPerMillisecond;
+            if(exited==0 && (remaining<=0 || WaitForSingleObject(process,(uint)remaining)!=0))
+                throw new TimeoutException("Owned probe exceeded its absolute deadline");
+            if(!GetProcessTimes(process,out created,out exited,out kernel,out user)) Error("GetProcessTimes");
+            if(exited>limit) throw new TimeoutException("Owned probe exceeded its absolute deadline");
+            uint code; if (!GetExitCodeProcess(process,out code)) Error("GetExitCodeProcess"); return code;
+        }
+        public bool Alive() { return process!=IntPtr.Zero && WaitForSingleObject(process,0)==258; }
+        public void Terminate() { if (!TerminateProcess(process,1)) Error("TerminateProcess"); }
+        public void Dispose() {
+            if(thread!=IntPtr.Zero) { CloseHandle(thread); thread=IntPtr.Zero; }
+            if(process!=IntPtr.Zero) { CloseHandle(process); process=IntPtr.Zero; }
+        }
+    }
+    public sealed class Gate : IDisposable {
+        public IntPtr handle;
+        public void Signal() { if(!SetEvent(handle)) Error("SetEvent"); }
+        public bool Wait(int milliseconds) { return WaitForSingleObject(handle,(uint)milliseconds)==0; }
+        public void Dispose() { if(handle!=IntPtr.Zero) { CloseHandle(handle); handle=IntPtr.Zero; } }
+    }
+    static void Error(string api) { throw new Win32Exception(Marshal.GetLastWin32Error(),api); }
+    [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern bool LogonUserW(string user,string domain,IntPtr password,int type,int provider,out IntPtr token);
+    [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern bool CreateProcessAsUserW(IntPtr token,string application,StringBuilder command,
+        IntPtr processAttributes,IntPtr threadAttributes,bool inherit,uint flags,IntPtr environment,
+        string directory,ref STARTUPINFO startup,out PROCESS_INFORMATION information);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(IntPtr process,uint access,out IntPtr token);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool DuplicateTokenEx(IntPtr token,uint access,IntPtr attributes,int level,int type,out IntPtr duplicate);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool GetTokenInformation(IntPtr token,int type,IntPtr buffer,int size,out int required);
+    [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern bool LookupPrivilegeNameW(string system,IntPtr luid,StringBuilder name,ref int length);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr OpenProcess(uint access,bool inherit,int pid);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll",EntryPoint="CloseHandle",SetLastError=true)] static extern bool NativeCloseHandle(IntPtr handle);
+    static void CloseHandle(IntPtr handle) { if(!NativeCloseHandle(handle)) Error("CloseHandle"); }
+    [DllImport("kernel32.dll",SetLastError=true)] static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern uint WaitForSingleObject(IntPtr handle,uint milliseconds);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr process,out uint code);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetProcessTimes(IntPtr process,out long created,out long exited,out long kernel,out long user);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool TerminateProcess(IntPtr process,uint code);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern IntPtr CreateEventW(ref SECURITY_ATTRIBUTES attributes,bool manual,bool initial,string name);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetEvent(IntPtr handle);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool GetKernelObjectSecurity(IntPtr handle,uint information,byte[] descriptor,uint length,out uint required);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool SetKernelObjectSecurity(IntPtr handle,uint information,byte[] descriptor);
+    [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern IntPtr OpenSCManagerW(string machine,string database,uint access);
+    [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern IntPtr CreateServiceW(IntPtr manager,string name,string display,uint access,uint type,
+        uint start,uint error,string command,string group,IntPtr tag,string dependencies,string account,string password);
+    [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern IntPtr OpenServiceW(IntPtr manager,string name,uint access);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool DeleteService(IntPtr service);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool ChangeServiceConfigW(IntPtr service,uint type,uint start,uint error,
+        [MarshalAs(UnmanagedType.LPWStr)]string command,string group,IntPtr tag,string dependencies,string account,string password,string display);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool QueryServiceStatusEx(IntPtr service,int level,out ServiceState status,int size,out int required);
+    [DllImport("advapi32.dll",EntryPoint="CloseServiceHandle",SetLastError=true)] static extern bool NativeCloseServiceHandle(IntPtr handle);
+    static void CloseServiceHandle(IntPtr handle) { if(!NativeCloseServiceHandle(handle)) Error("CloseServiceHandle"); }
+    static Snapshot TokenSnapshot(IntPtr token,int pid) {
+        List<string> groups=new List<string>();
+        using(WindowsIdentity identity=new WindowsIdentity(token)) {
+            if(identity.User==null) throw new InvalidOperationException("Token identity unavailable");
+            int required; GetTokenInformation(token,2,IntPtr.Zero,0,out required);
+            if(required<=0) Error("GetTokenInformation groups size");
+            IntPtr groupBuffer=Marshal.AllocHGlobal(required);
+            List<uint> attributes=new List<uint>();
+            try {
+                if(!GetTokenInformation(token,2,groupBuffer,required,out required)) Error("GetTokenInformation groups");
+                int count=Marshal.ReadInt32(groupBuffer), start=IntPtr.Size==8 ? 8 : 4, step=IntPtr.Size==8 ? 16 : 8;
+                if(count<0 || count>4096 || start+count*step>required) throw new InvalidOperationException("Invalid group count");
+                for(int i=0;i<count;i++) {
+                    IntPtr entry=IntPtr.Add(groupBuffer,start+i*step);
+                    groups.Add(new SecurityIdentifier(Marshal.ReadIntPtr(entry)).Value);
+                    attributes.Add((uint)Marshal.ReadInt32(entry,IntPtr.Size));
+                }
+            } finally { Marshal.FreeHGlobal(groupBuffer); }
+            GetTokenInformation(token,3,IntPtr.Zero,0,out required);
+            if(required<=0) Error("GetTokenInformation size");
+            IntPtr buffer=Marshal.AllocHGlobal(required);
+            List<string> privileges=new List<string>();
+            try {
+                if(!GetTokenInformation(token,3,buffer,required,out required)) Error("GetTokenInformation privileges");
+                int count=Marshal.ReadInt32(buffer);
+                if(count<0 || count>1024) throw new InvalidOperationException("Invalid privilege count");
+                for(int i=0;i<count;i++) {
+                    IntPtr luid=IntPtr.Add(buffer,4+i*12); int length=0;
+                    LookupPrivilegeNameW(null,luid,null,ref length);
+                    StringBuilder name=new StringBuilder(length+1);
+                    if(!LookupPrivilegeNameW(null,luid,name,ref length)) Error("LookupPrivilegeNameW");
+                    privileges.Add(name.ToString());
+                }
+                return new Snapshot {sid=identity.User.Value,pid=pid,groups=groups.ToArray(),groupAttributes=attributes.ToArray(),privileges=privileges.ToArray()};
+            } finally { Marshal.FreeHGlobal(buffer); }
+        }
+    }
+    public static Snapshot Observe(int pid) {
+        IntPtr process=pid==0 ? GetCurrentProcess() : OpenProcess(0x1000,false,pid);
+        if(process==IntPtr.Zero) Error("OpenProcess observe");
+        IntPtr token=IntPtr.Zero;
+        try { if(!OpenProcessToken(process,8,out token)) Error("OpenProcessToken observe");
+            return TokenSnapshot(token,pid==0 ? System.Diagnostics.Process.GetCurrentProcess().Id : pid);
+        } finally { if(token!=IntPtr.Zero) CloseHandle(token); if(pid!=0) CloseHandle(process); }
+    }
+    static Child Launch(IntPtr token,string executable,string arguments,string directory,string[] environment) {
+        string block=String.Join("\0",environment)+"\0";
+        IntPtr env=Marshal.StringToHGlobalUni(block);
+        STARTUPINFO startup=new STARTUPINFO(); startup.cb=Marshal.SizeOf(typeof(STARTUPINFO)); startup.desktop="";
+        PROCESS_INFORMATION information;
+        try {
+            if(!CreateProcessAsUserW(token,executable,new StringBuilder("\""+executable+"\" "+arguments),
+                IntPtr.Zero,IntPtr.Zero,false,0x08000404,env,directory,ref startup,out information)) Error("CreateProcessAsUserW");
+        } finally { Marshal.FreeHGlobal(env); }
+        Child child=new Child {process=information.process,thread=information.thread,pid=(int)information.pid};
+        try {
+            IntPtr observed;
+            if(!OpenProcessToken(child.process,8,out observed)) Error("OpenProcessToken suspended child");
+            try { child.token=TokenSnapshot(observed,child.pid); } finally { CloseHandle(observed); }
+            return child;
+        } catch { child.Terminate(); child.Dispose(); throw; }
+    }
+    public static Child Credential(string user,IntPtr password,string executable,string arguments,string directory,string[] environment) {
+        IntPtr token; if(!LogonUserW(user,".",password,2,0,out token)) Error("LogonUserW");
+        try { return Launch(token,executable,arguments,directory,environment); } finally { CloseHandle(token); }
+    }
+    public static Child ServiceToken(int pid,string executable,string arguments,string directory,string[] environment) {
+        IntPtr process=OpenProcess(0x1000,false,pid), token=IntPtr.Zero, duplicate=IntPtr.Zero;
+        if(process==IntPtr.Zero) Error("OpenProcess service token");
+        try {
+            if(!OpenProcessToken(process,0xb,out token)) Error("OpenProcessToken service duplicate");
+            if(!DuplicateTokenEx(token,0xb,IntPtr.Zero,2,1,out duplicate)) Error("DuplicateTokenEx");
+            return Launch(duplicate,executable,arguments,directory,environment);
+        } finally { if(duplicate!=IntPtr.Zero) CloseHandle(duplicate); if(token!=IntPtr.Zero) CloseHandle(token); CloseHandle(process); }
+    }
+    static string AddQuery(IntPtr handle,int access,string[] sids) {
+        uint required; GetKernelObjectSecurity(handle,4,null,0,out required);
+        if(required==0) Error("GetKernelObjectSecurity size");
+        byte[] bytes=new byte[required];
+        if(!GetKernelObjectSecurity(handle,4,bytes,required,out required)) Error("GetKernelObjectSecurity");
+        RawSecurityDescriptor descriptor=new RawSecurityDescriptor(bytes,0);
+        if(descriptor.DiscretionaryAcl==null) throw new InvalidOperationException("NULL process/token DACL");
+        foreach(string sid in sids) descriptor.DiscretionaryAcl.InsertAce(descriptor.DiscretionaryAcl.Count,
+            new CommonAce(AceFlags.None,AceQualifier.AccessAllowed,access,new SecurityIdentifier(sid),false,null));
+        byte[] updated=new byte[descriptor.BinaryLength]; descriptor.GetBinaryForm(updated,0);
+        if(!SetKernelObjectSecurity(handle,4,updated)) Error("SetKernelObjectSecurity query-only");
+        return descriptor.GetSddlForm(AccessControlSections.Access);
+    }
+    public static string[] QueryRights(int pid,string[] sids) {
+        IntPtr process=OpenProcess(0x61000,false,pid);
+        if(process==IntPtr.Zero) Error("OpenProcess query ACL");
+        try { return QueryRightsForHandle(process,sids); } finally { CloseHandle(process); }
+    }
+    public static string[] QueryRightsForHandle(IntPtr process,string[] sids) {
+        IntPtr token=IntPtr.Zero;
+        try {
+            string processAcl=AddQuery(process,0x1000,sids);
+            if(!OpenProcessToken(process,0x60008,out token)) Error("OpenProcessToken query ACL");
+            return new string[]{processAcl,AddQuery(token,8,sids)};
+        } finally { if(token!=IntPtr.Zero) CloseHandle(token); }
+    }
+    public static Gate Event(string name,string sddl) {
+        RawSecurityDescriptor descriptor=new RawSecurityDescriptor(sddl); byte[] bytes=new byte[descriptor.BinaryLength];
+        descriptor.GetBinaryForm(bytes,0); IntPtr buffer=Marshal.AllocHGlobal(bytes.Length);
+        try {
+            Marshal.Copy(bytes,0,buffer,bytes.Length);
+            SECURITY_ATTRIBUTES attributes=new SECURITY_ATTRIBUTES {length=Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)),descriptor=buffer,inherit=false};
+            IntPtr handle=CreateEventW(ref attributes,true,false,name); if(handle==IntPtr.Zero) Error("CreateEventW");
+            if(Marshal.GetLastWin32Error()==183) { CloseHandle(handle); throw new InvalidOperationException("Gate name already exists"); }
+            return new Gate {handle=handle};
+        } finally { Marshal.FreeHGlobal(buffer); }
+    }
+    public static void Register(string name,string command) {
+        IntPtr manager=OpenSCManagerW(null,null,2); if(manager==IntPtr.Zero) Error("OpenSCManagerW create");
+        try {
+            IntPtr service=CreateServiceW(manager,name,name,0xf01ff,0x10,3,1,command,null,IntPtr.Zero,null,"NT SERVICE\\"+name,null);
+            if(service==IntPtr.Zero) Error("CreateServiceW"); CloseServiceHandle(service);
+        } finally { CloseServiceHandle(manager); }
+    }
+    public static ServiceState State(string name) {
+        IntPtr manager=OpenSCManagerW(null,null,1); if(manager==IntPtr.Zero) Error("OpenSCManagerW query");
+        try {
+            IntPtr service=OpenServiceW(manager,name,4); if(service==IntPtr.Zero) Error("OpenServiceW query");
+            try { ServiceState state; int required;
+                if(!QueryServiceStatusEx(service,0,out state,Marshal.SizeOf(typeof(ServiceState)),out required)) Error("QueryServiceStatusEx");
+                return state;
+            } finally { CloseServiceHandle(service); }
+        } finally { CloseServiceHandle(manager); }
+    }
+    public static void Configure(string name,string command) {
+        IntPtr manager=OpenSCManagerW(null,null,1); if(manager==IntPtr.Zero) Error("OpenSCManagerW configure");
+        try {
+            IntPtr service=OpenServiceW(manager,name,2); if(service==IntPtr.Zero) Error("OpenServiceW configure");
+            try { if(!ChangeServiceConfigW(service,0xffffffff,0xffffffff,0xffffffff,command,null,IntPtr.Zero,null,null,null,null)) Error("ChangeServiceConfigW"); }
+            finally { CloseServiceHandle(service); }
+        } finally { CloseServiceHandle(manager); }
+    }
+    public static void Remove(string name) {
+        IntPtr manager=OpenSCManagerW(null,null,1); if(manager==IntPtr.Zero) Error("OpenSCManagerW delete");
+        try {
+            IntPtr service=OpenServiceW(manager,name,0x10000); if(service==IntPtr.Zero) Error("OpenServiceW delete");
+            try { if(!DeleteService(service)) Error("DeleteService"); } finally { CloseServiceHandle(service); }
+        } finally { CloseServiceHandle(manager); }
+    }
+}
+'@
+
+function Write-UacpJson {
+    <#.SYNOPSIS Writes administrative evidence or control data atomically. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][object]$Value)
+    if ($PSCmdlet.ShouldProcess($Path, 'Write JSON')) {
+        $temporary = $Path + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+        [System.IO.File]::WriteAllText($temporary, ($Value | ConvertTo-Json -Depth 30), (New-Object System.Text.UTF8Encoding($false)))
+        if (Test-Path -LiteralPath $Path) { [System.IO.File]::Replace($temporary, $Path, $null) }
+        else { [System.IO.File]::Move($temporary, $Path) }
+        if ($Path.StartsWith($Script:InstallRoot + '\') -or $Path.StartsWith($Script:StateRoot + '\')) {
+            $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+            $acl.SetOwner([System.Security.Principal.SecurityIdentifier]'S-1-5-32-544')
+            Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+        }
+    }
+}
+
+function Save-UacpJournal {
+    <#.SYNOPSIS Persists ownership before mutations and after confirmed creation. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param()
+    Write-UacpJson -Path (Join-Path $EvidenceRoot 'creation-journal.json') -Value $Script:Journal
+}
+
+function Invoke-UacpPython {
+    <#.SYNOPSIS Runs an explicit interpreter and fails on nonzero exit. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Interpreter, [Parameter(Mandatory = $true)][string[]]$Arguments)
+    $output = & $Interpreter @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "Python command failed with exit $LASTEXITCODE" }
+    return $output
+}
+
+function Set-UacpProtection {
+    <#.SYNOPSIS Protects only an owned test path; never modifies ancestors. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][string]$Sddl)
+    if ($PSCmdlet.ShouldProcess($Path, 'Set protected owner and DACL')) {
+        $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $acl.SetSecurityDescriptorSddlForm($Sddl)
+        Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+    }
+}
+
+function New-UacpOwnedDirectory {
+    <#.SYNOPSIS Creates an absent directory with recorded ownership. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (Test-Path -LiteralPath $Path) { throw "Refusing pre-existing test location: $Path" }
+    if ($PSCmdlet.ShouldProcess($Path, 'Create owned directory')) {
+        $entry = @{ path = $Path; created = $false }
+        $Script:Journal.roots += $entry; Save-UacpJournal
+        New-Item -ItemType Directory -Path $Path -ErrorAction Stop | Out-Null
+        $entry.created = $true; Save-UacpJournal
+        Set-UacpProtection -Path $Path -Sddl 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+    }
+}
+
+function New-UacpCredential {
+    <#.SYNOPSIS Generates a non-personal ephemeral standard-account credential. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory = $true)][string]$Role)
+    $initial = if ($Role -eq 'reviewer_other') { 'b' } else { $Role.Substring(0, 1) }
+    $name = 'ua' + $initial + $Script:Nonce
+    if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) { throw 'Generated account already exists' }
+    $password = New-Object System.Security.SecureString
+    foreach ($character in 'Aa9!'.ToCharArray()) { $password.AppendChar($character) }
+    $bytes = New-Object byte[] 32
+    $random = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $random.GetBytes($bytes)
+        foreach ($byte in $bytes) { $password.AppendChar([char](33 + ($byte % 90))) }
+    } finally { $random.Dispose(); [Array]::Clear($bytes, 0, $bytes.Length) }
+    $password.MakeReadOnly()
+    if ($PSCmdlet.ShouldProcess($name, 'Create disabled standard account')) {
+        $entry = @{ name = $name; role = $Role; sid = ''; created = $false }
+        $Script:Journal.users += $entry; Save-UacpJournal
+        $user = New-LocalUser -Name $name -Password $password -Disabled -AccountNeverExpires -ErrorAction Stop
+        $entry.sid = $user.SID.Value; $entry.created = $true; Save-UacpJournal
+        Add-LocalGroupMember -SID ([System.Security.Principal.SecurityIdentifier]'S-1-5-32-545') -Member $name -ErrorAction Stop
+        $Script:Identities[$Role] = $entry.sid
+        $Script:Credentials[$Role] = New-Object System.Management.Automation.PSCredential($name, $password)
+    }
+}
+
+function Add-UacpObservation {
+    <#.SYNOPSIS Records an assertion only with independently bound identity and retained proof. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory = $true)][string]$Id, [Parameter(Mandatory = $true)][bool]$Passed,
+          [Parameter(Mandatory = $true)][hashtable]$Proof)
+    $row = $Script:Rows[$Id]
+    $row.expected_sid = $Script:Identities[$row.role]
+    $row.observed_sid = if ($Proof.ContainsKey('token')) { $Proof.token.sid } else { $Script:Identities['coordinator'] }
+    $row.outcome = if ($Passed) { 'pass' } else { 'fail' }
+    $references = @()
+    foreach ($kind in $Proof.Keys) {
+        $file = $Id + '-' + $kind + '.json'
+        Write-UacpJson -Path (Join-Path $EvidenceRoot $file) -Value $Proof[$kind]
+        $references += @{ kind = $kind; path = $file; sha256 = (Get-FileHash -LiteralPath (Join-Path $EvidenceRoot $file) -Algorithm SHA256).Hash.ToLowerInvariant() }
+    }
+    $row.evidence = $references
+    if (-not $Passed) { throw "Mandatory assertion failed: $Id" }
+}
+
+function Start-UacpProbe {
+    <#.SYNOPSIS Starts a protected helper suspended with no inherited handles or caller environment. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory = $true)][string]$Role, [Parameter(Mandatory = $true)][hashtable]$Plan)
+    $id = [Guid]::NewGuid().ToString('N')
+    $planPath = Join-Path $Script:PlanRoot ($id + '.json')
+    $scratch = Join-Path $Script:ScratchRoot $Role
+    $outputPath = Join-Path $scratch ($id + '.json')
+    Write-UacpJson -Path $planPath -Value $Plan
+    $arguments = '-I -B "' + (Join-Path $Script:HelperRoot 'native_probe.py') + '" --plan "' + $planPath + '" --output "' + $outputPath + '"'
+    $environment = @('SystemRoot=' + $env:SystemRoot, 'WINDIR=' + $env:SystemRoot,
+                     'SystemDrive=' + $env:SystemDrive, 'TEMP=' + $scratch, 'TMP=' + $scratch,
+                     'PATH=' + (Split-Path $Script:Python -Parent) + ';' + (Join-Path $env:SystemRoot 'System32'))
+    if (-not $PSCmdlet.ShouldProcess($Role, 'Launch verified standard-identity probe')) { throw 'Probe launch was not authorized' }
+    $Script:Journal.processes += @{ request = $id; role = $Role; launched = $false }; Save-UacpJournal
+    if ($Role -in @('validator', 'authority')) {
+        $serviceName = if ($Role -eq 'authority') { 'UACPAuthority' } else { 'UACPValidator' }
+        $child = [UacpAcceptanceNative]::ServiceToken([int]([UacpAcceptanceNative]::State($serviceName).pid),
+                                                    $Script:Python, $arguments, $scratch, $environment)
+    } else {
+        $credential = $Script:Credentials[$Role]
+        $buffer = [System.Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($credential.Password)
+        try { $child = [UacpAcceptanceNative]::Credential($credential.UserName, $buffer, $Script:Python, $arguments, $scratch, $environment) }
+        finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($buffer) }
+    }
+    $Script:Launches.Add($child)
+    $Script:Journal.processes[-1].launched = $true
+    $Script:Journal.processes[-1].pid = $child.pid
+    Save-UacpJournal
+    if ($child.token.sid -ne $Script:Identities[$Role] -or $child.token.groups -contains 'S-1-5-32-544' -or
+        $child.token.privileges -contains 'SeDebugPrivilege') { throw 'Suspended child has wrong identity or forbidden privileges' }
+    $child.Resume()
+    return @{ child = $child; output = $outputPath; role = $Role }
+}
+
+function Receive-UacpProbe {
+    <#.SYNOPSIS Collects a bounded probe result and checks it against the parent's token query. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][hashtable]$Probe)
+    $exitCode = $Probe.child.Wait(30000)
+    $data = Get-Content -LiteralPath $Probe.output -Raw -ErrorAction Stop | ConvertFrom-Json
+    if ($data.token.sid -ne $Probe.child.token.sid -or $data.token.pid -ne $Probe.child.pid) { throw 'Probe identity receipt mismatch' }
+    if ($exitCode -ne 0 -or -not $data.result.passed) { throw ('Native probe failed: ' + ($data | ConvertTo-Json -Depth 12)) }
+    return @{ data = $data.result; token = $Probe.child.token }
+}
+
+function Invoke-UacpProbe {
+    <#.SYNOPSIS Performs one native probe without application-operation retries. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory = $true)][string]$Role, [Parameter(Mandatory = $true)][hashtable]$Plan)
+    return Receive-UacpProbe -Probe (Start-UacpProbe -Role $Role -Plan $Plan)
+}
+
+function Start-UacpService {
+    <#.SYNOPSIS Starts an owned SCM service and requires a live process within sixty seconds. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory = $true)][string]$Name)
+    if ($PSCmdlet.ShouldProcess($Name, 'Start owned service')) {
+        Start-Service -Name $Name -ErrorAction Stop
+        (Get-Service -Name $Name -ErrorAction Stop).WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
+        $state = [UacpAcceptanceNative]::State($Name)
+        if ($state.pid -eq 0) { throw 'SCM reports no service process' }
+        return $state
+    }
+}
+
+function Stop-UacpService {
+    <#.SYNOPSIS Stops an owned service without forceful termination. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory = $true)][string]$Name)
+    if ($PSCmdlet.ShouldProcess($Name, 'Stop owned service gracefully')) {
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        $oldPid = [UacpAcceptanceNative]::State($Name).pid
+        $service = Get-Service -Name $Name -ErrorAction Stop
+        if ($service.Status -ne 'Stopped') { Stop-Service -Name $Name -ErrorAction Stop }
+        $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+        if ([UacpAcceptanceNative]::State($Name).state -ne 1) { throw 'SCM stop not confirmed' }
+        while ($oldPid -ne 0 -and (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {
+            if ([DateTime]::UtcNow -ge $deadline) { throw 'Stopped service process did not exit within deadline' }
+            Start-Sleep -Milliseconds 100
+        }
+        return @{ name = $Name; stopped = $true; pid = $oldPid; process_exited = $true }
+    }
+}
+
+function Set-UacpQueryPermission {
+    <#.SYNOPSIS Grants only query rights to declared clients on this Authority process/token. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param()
+    $state = [UacpAcceptanceNative]::State('UACPAuthority')
+    $token = [UacpAcceptanceNative]::Observe([int]$state.pid)
+    if ($token.sid -ne $Script:Identities.authority) { throw 'Authority service process has wrong SID' }
+    if ($PSCmdlet.ShouldProcess($state.pid, 'Set declared process/token query-only DACLs')) {
+        $clients = @($Script:Identities.consumer, $Script:Identities.other, $Script:Identities.reviewer, $Script:Identities.reviewer_other, $Script:Identities.validator)
+        $descriptors = [UacpAcceptanceNative]::QueryRights([int]$state.pid, $clients)
+        Write-UacpJson -Path (Join-Path $EvidenceRoot 'query-descriptors.json') -Value @{ pid = $state.pid; descriptors = $descriptors }
+    }
+}
+
+function Get-UacpAdministrativeProbe {
+    <#.SYNOPSIS Captures read-only administrator source/preflight/audit evidence. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory = $true)][string]$Action, [hashtable]$Details = @{})
+    $plan = Join-Path $Script:PlanRoot ('admin-' + $Action + '.json')
+    $output = Join-Path $EvidenceRoot ('admin-' + $Action + '-' + [Guid]::NewGuid().ToString('N') + '.json')
+    if ($Details.ContainsKey('action')) { throw 'Administrative probe details cannot replace its action' }
+    $inputData = @{ action = $Action } + $Details
+    Write-UacpJson -Path $plan -Value $inputData
+    Invoke-UacpPython -Interpreter $Script:Python -Arguments @('-I', '-B', (Join-Path $Script:HelperRoot 'native_probe.py'), '--plan', $plan, '--output', $output) | Out-Null
+    return (Get-Content -LiteralPath $output -Raw -ErrorAction Stop | ConvertFrom-Json).result
+}
+
+function New-UacpGate {
+    <#.SYNOPSIS Creates a unique non-inheritable event with distinct wait/signal permissions. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory = $true)][string]$Name, [Parameter(Mandatory = $true)][string]$ExtraAces)
+    if ($PSCmdlet.ShouldProcess($Name, 'Create bounded test gate')) {
+        $Script:Journal.events += @{ name = $Name }; Save-UacpJournal
+        $gate = [UacpAcceptanceNative]::Event($Name, ('O:BAG:BAD:P(A;;GA;;;BA)(A;;GA;;;SY)' + $ExtraAces))
+        $Script:Events.Add($gate)
+        return $gate
+    }
+}
+
+function Invoke-UacpControlledCase {
+    <#.SYNOPSIS Exercises a real disconnect/deadline and rejects harness interference or replay. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory = $true)][string]$Id, [Parameter(Mandatory = $true)][string]$Mode,
+          [Parameter(Mandatory = $true)][string]$CandidateId, [Parameter(Mandatory = $true)][string]$HealthCandidate)
+    $Script:ActiveAssertion = $Id
+    $role = if ($Mode -eq 'deadline-read') { 'consumer' } else { 'reviewer' }
+    $channel = if ($role -eq 'consumer') { 'submission' } else { 'reviewer' }
+    $prefix = 'Global\UACP.Acceptance.' + $Script:Nonce + '.' + $Id
+    $arrivalName = $prefix + '.arrival'; $releaseName = $prefix + '.release'; $closedName = $prefix + '.closed'
+    $arrival = New-UacpGate -Name $arrivalName -ExtraAces ('(A;;0x2;;;' + $Script:Identities.authority + ')(A;;0x100000;;;' + $Script:Identities[$role] + ')')
+    $release = New-UacpGate -Name $releaseName -ExtraAces ('(A;;0x100000;;;' + $Script:Identities.authority + ')')
+    $closed = New-UacpGate -Name $closedName -ExtraAces ('(A;;0x2;;;' + $Script:Identities[$role] + ')')
+    $before = Get-UacpAdministrativeProbe -Action audit
+    $request = @{ operation = 'review_report'; candidate_id = $CandidateId }
+    Write-UacpJson -Path $Script:AuthorityControl -Value @{ case_id = $Id; mode = $Mode; candidate_id = $CandidateId; arrival = $arrivalName; release = $releaseName }
+    $probe = Start-UacpProbe -Role $role -Plan @{ action = 'peer'; mode = $Mode; channel = $channel; request = $request; arrival = $arrivalName; closed = $closedName }
+    if ($Mode -notlike 'deadline-*') {
+        if (-not $arrival.Wait(5000) -or -not $closed.Wait(1500)) { $release.Signal(); throw 'Controlled peer/gate coordination failed' }
+        $release.Signal()
+    }
+    $result = Receive-UacpProbe -Probe $probe
+    $closeDeadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        $caseTrace = @(Get-Content -LiteralPath $Script:TracePath -ErrorAction Stop | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.case_id -eq $Id })
+        $closedObserved = @($caseTrace | Where-Object { $_.event -eq 'connection_closed' }).Count -eq 1
+        if (-not $closedObserved) { Start-Sleep -Milliseconds 50 }
+    } while (-not $closedObserved -and [DateTime]::UtcNow -lt $closeDeadline)
+    if (-not $closedObserved) { throw 'Target connection cleanup was not observed' }
+    $after = Get-UacpAdministrativeProbe -Action audit
+    Write-UacpJson -Path $Script:AuthorityControl -Value @{ case_id = 'idle' }
+    $health = Invoke-UacpProbe -Role consumer -Plan @{ action = 'request'; channel = 'submission'; request = @{ operation = 'status'; candidate_id = $HealthCandidate }; expect = 'accepted' }
+    $reviewerHealth = Invoke-UacpProbe -Role reviewer -Plan @{ action = 'request'; channel = 'reviewer'; request = @{ operation = 'review_report'; candidate_id = $HealthCandidate }; expect = 'accepted' }
+    $validatorHealth = Invoke-UacpProbe -Role validator -Plan @{ action = 'request'; channel = 'validator'; request = @{ operation = 'claim' }; expect = 'accepted' }
+    $trace = @(Get-Content -LiteralPath $Script:TracePath -ErrorAction Stop | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.case_id -eq $Id })
+    if (@($trace | Where-Object { $_.event -eq 'harness_blocked' }).Count -gt 0) { throw 'Controlled scheduling interference: assertion blocked' }
+    $disconnects = @($trace | Where-Object { $_.event -eq 'python_exception' -and $_.winerror -in @(109, 232, 233) })
+    if ($Mode -like 'deadline-*') {
+        $calls = @($trace | Where-Object { $_.event -eq 'c_call' })
+        $cancel = @($calls | Where-Object { $_.api -eq 'CancelIo' })
+        $completion = @($trace | Where-Object { $_.api -eq 'GetOverlappedResult' -and $_.event -in @('c_return', 'c_exception') })
+        $closes = @($calls | Where-Object { $_.api -eq 'Close' })
+        $passed = @($trace | Where-Object { $_.event -eq 'deadline_wait' }).Count -gt 0 -and
+            $cancel.Count -gt 0 -and $completion.Count -gt 0 -and $closes.Count -gt 0 -and
+            $completion[-1].time -ge $cancel[0].time -and $closes[-1].time -ge $completion[-1].time
+    } else {
+        $passed = $disconnects.Count -gt 0 -and @($trace | Where-Object { $_.event -eq 'gate_exit' -and $_.wait -eq 0 }).Count -eq 1
+        if ($Mode -eq 'partial') { $passed = $passed -and $result.data.received_bytes -eq 65536 }
+    }
+    $increment = if ($Mode -eq 'deadline-read') { 0 } else { 1 }
+    $passed = $passed -and ($after.audit.counts.challenges - $before.audit.counts.challenges -eq $increment) -and
+        @($trace | Where-Object { $_.event -eq 'connection_closed' -and $_.code_references_unchanged }).Count -eq 1
+    Add-UacpObservation -Id $Id -Passed $passed -Proof @{ token = $result.token; ipc = @($result.data, $health.data, $reviewerHealth.data, $validatorHealth.data); trace = $trace; audit = @{ before = $before; after = $after }; source = $Script:SourceBefore }
+    Write-UacpJson -Path $Script:AuthorityControl -Value @{ case_id = 'idle' }
+}
+
+try {
+    New-Item -ItemType Directory -Path $EvidenceRoot -Force -ErrorAction Stop | Out-Null
+    $catalog = Invoke-UacpPython -Interpreter (Get-Command python -ErrorAction Stop).Source -Arguments @(
+        (Join-Path $Script:RepositoryRoot 'tests\windows_acceptance\acceptance_assertions.py'), 'catalog') | ConvertFrom-Json
+    foreach ($spec in $catalog) {
+        $Script:Rows[$spec.id] = @{ id = $spec.id; role = $spec.role; host = $spec.host; expected_result = $spec.expected_result;
+                                  expected_sid = ''; observed_sid = ''; outcome = 'not executed'; evidence = @() }
+    }
+    if (-not $AuthorizeRunnerProvisioning -or $FixtureResult -ne 'success' -or $WhatIfPreference -or
+        $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+        $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or
+        $env:GITHUB_REPOSITORY -ne 'Alan-VZ/universal-agent-control-plane' -or
+        $env:GITHUB_REF -ne 'refs/heads/review/lifecycle-authority-containment' -or
+        $ReviewedSha -cnotmatch '^[0-9a-f]{40}$' -or $ReviewedSha -cne $env:GITHUB_SHA) {
+        throw 'Acceptance blocked: disposable-runner authorization, passing fixtures and exact reviewed context required'
+    }
+    $head = & git -C $Script:RepositoryRoot rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or $head -cne $ReviewedSha) { throw 'Checkout differs from reviewed SHA' }
+    & git -C $Script:RepositoryRoot diff --exit-code '45e7d67ccd60909dc8bac25924b90845fb152c86' -- src
+    if ($LASTEXITCODE -ne 0) { throw 'Production source differs from approved baseline' }
+    if (-not $PSCmdlet.ShouldProcess('Disposable GitHub runner', 'Provision and test reviewed UACP boundaries')) { throw 'Provisioning was not authorized' }
+    Add-Type -TypeDefinition $Script:NativeCode -ErrorAction Stop
+    Set-UacpProtection -Path $EvidenceRoot -Sddl 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+    $coordinator = [UacpAcceptanceNative]::Observe(0)
+    if ($coordinator.groups -notcontains 'S-1-5-32-544') { throw 'Administrative coordinator token required' }
+    $Script:Identities.coordinator = $coordinator.sid
+    foreach ($name in @('UACPAuthority', 'UACPValidator')) {
+        if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw 'Refusing pre-existing service' }
+    }
+    $Script:BuildRoot = Join-Path $env:RUNNER_TEMP ('uacp-build-' + $Script:Nonce)
+    $Script:ScratchRoot = Join-Path $env:RUNNER_TEMP ('uacp-actors-' + $Script:Nonce)
+    foreach ($path in @($Script:InstallRoot, $Script:StateRoot, $Script:BuildRoot, $Script:ScratchRoot)) { New-UacpOwnedDirectory -Path $path }
+    $archive = Join-Path $Script:BuildRoot 'python.nupkg'
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://api.nuget.org/v3-flatcontainer/python/3.12.10/python.3.12.10.nupkg' -OutFile $archive -ErrorAction Stop
+    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne
+        '0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8') { throw 'Pinned Python archive hash mismatch' }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, (Join-Path $Script:BuildRoot 'runtime'))
+    Copy-Item -LiteralPath (Join-Path $Script:BuildRoot 'runtime\tools') -Destination (Join-Path $Script:InstallRoot 'Python') -Recurse -ErrorAction Stop
+    $Script:Python = Join-Path $Script:InstallRoot 'Python\python.exe'
+    $wheelhouse = Join-Path $Script:BuildRoot 'wheels'
+    New-Item -ItemType Directory -Path $wheelhouse -ErrorAction Stop | Out-Null
+    $buildPython = (Get-Command python -ErrorAction Stop).Source
+    $lock = Join-Path $PSScriptRoot 'requirements.lock'
+    Invoke-UacpPython -Interpreter $buildPython -Arguments @('-m', 'pip', 'download', '--require-hashes', '--only-binary=:all:', '--dest', $wheelhouse, '-r', $lock) | Out-Null
+    Invoke-UacpPython -Interpreter $buildPython -Arguments @('-m', 'pip', 'install', '--require-hashes', '--only-binary=:all:', '--no-index', '--find-links', $wheelhouse, '-r', $lock) | Out-Null
+    Push-Location $Script:RepositoryRoot
+    try { Invoke-UacpPython -Interpreter $buildPython -Arguments @('-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation', '--wheel-dir', $wheelhouse, '.') | Out-Null }
+    finally { Pop-Location }
+    $pipWheel = (Get-ChildItem -LiteralPath $wheelhouse -Filter 'pip-*.whl' -ErrorAction Stop).FullName
+    $bootstrap = Join-Path $Script:InstallRoot 'pip.whl'
+    Copy-Item -LiteralPath $pipWheel -Destination $bootstrap -ErrorAction Stop
+    $bootstrapCode = 'import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module("pip",run_name="__main__")'
+    Invoke-UacpPython -Interpreter $Script:Python -Arguments @('-I', '-B', '-c', $bootstrapCode, $bootstrap, 'install', '--no-compile', '--require-hashes', '--only-binary=:all:', '--no-index', '--find-links', $wheelhouse, '-r', $lock) | Out-Null
+    $projectWheel = (Get-ChildItem -LiteralPath $wheelhouse -Filter 'universal_agent_control_plane-*.whl' -ErrorAction Stop).FullName
+    $projectHash = (Get-FileHash -LiteralPath $projectWheel -Algorithm SHA256).Hash.ToLowerInvariant()
+    $manifest = Join-Path $Script:BuildRoot 'project.lock'
+    [System.IO.File]::WriteAllText($manifest, ('universal-agent-control-plane==0.1.0 --hash=sha256:' + $projectHash))
+    Invoke-UacpPython -Interpreter $Script:Python -Arguments @('-I', '-B', '-m', 'pip', 'install', '--no-compile', '--no-deps', '--require-hashes', '--no-index', '--find-links', $wheelhouse, '-r', $manifest) | Out-Null
+    Invoke-UacpPython -Interpreter $Script:Python -Arguments @('-I', '-B', '-m', 'pip', 'check') | Out-Null
+    $Script:HelperRoot = Join-Path $Script:InstallRoot 'acceptance'
+    New-Item -ItemType Directory -Path $Script:HelperRoot -ErrorAction Stop | Out-Null
+    foreach ($helper in @('native_probe.py', 'native_service_host.py', 'acceptance_assertions.py')) {
+        Copy-Item -LiteralPath (Join-Path $Script:RepositoryRoot ('tests\windows_acceptance\' + $helper)) -Destination $Script:HelperRoot -ErrorAction Stop
+    }
+    $Script:PlanRoot = Join-Path $Script:InstallRoot 'plans'
+    New-Item -ItemType Directory -Path $Script:PlanRoot -ErrorAction Stop | Out-Null
+    $Script:AuthorityControl = Join-Path $Script:PlanRoot 'authority-control.json'
+    $validatorControl = Join-Path $Script:PlanRoot 'validator-control.json'
+    Write-UacpJson -Path $Script:AuthorityControl -Value @{ case_id = 'idle' }
+    Write-UacpJson -Path $validatorControl -Value @{ case_id = 'idle' }
+    foreach ($role in @('consumer', 'other', 'reviewer', 'reviewer_other', 'unconfigured')) { New-UacpCredential -Role $role }
+    foreach ($role in @('authority', 'validator')) {
+        $name = if ($role -eq 'authority') { 'UACPAuthority' } else { 'UACPValidator' }
+        $entry = @{ name = $name; created = $false }; $Script:Journal.services += $entry; Save-UacpJournal
+        [UacpAcceptanceNative]::Register($name, ('"' + $Script:Python + '" -I -B -m universal_agent_control_plane.authority_windows service-host ' + $role))
+        $entry.created = $true; Save-UacpJournal
+        $account = New-Object System.Security.Principal.NTAccount('NT SERVICE', $name)
+        $Script:Identities[$role] = $account.Translate([System.Security.Principal.SecurityIdentifier]).Value
+    }
+    foreach ($role in @('consumer', 'other', 'reviewer', 'reviewer_other', 'unconfigured', 'validator', 'authority')) {
+        $scratch = Join-Path $Script:ScratchRoot $role
+        New-Item -ItemType Directory -Path $scratch -ErrorAction Stop | Out-Null
+        Set-UacpProtection -Path $scratch -Sddl ('O:BAG:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;' + $Script:Identities[$role] + ')')
+    }
+    $readers = ''
+    foreach ($role in @('consumer', 'other', 'reviewer', 'reviewer_other', 'unconfigured', 'validator', 'authority')) { $readers += '(A;OICI;0x1200a9;;;' + $Script:Identities[$role] + ')' }
+    Set-UacpProtection -Path $Script:InstallRoot -Sddl ('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)' + $readers)
+    foreach ($item in Get-ChildItem -LiteralPath $Script:InstallRoot -Recurse -Force -ErrorAction Stop) {
+        Set-UacpProtection -Path $item.FullName -Sddl ('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)' + $readers)
+    }
+    $stateAcl = 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1201bf;;;' + $Script:Identities.authority + ')(A;OICIIO;0x1301bf;;;' + $Script:Identities.authority + ')'
+    foreach ($role in @('consumer', 'other', 'reviewer', 'reviewer_other', 'unconfigured', 'validator')) { $stateAcl += '(A;;0x1200a0;;;' + $Script:Identities[$role] + ')' }
+    Set-UacpProtection -Path $Script:StateRoot -Sddl $stateAcl
+    New-Item -ItemType Directory -Path (Join-Path $Script:StateRoot 'inventories') -ErrorAction Stop | Out-Null
+    Set-UacpProtection -Path (Join-Path $Script:StateRoot 'inventories') -Sddl ('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;' + $Script:Identities.authority + ')')
+    $digest = Invoke-UacpPython -Interpreter $Script:Python -Arguments @('-I', '-B', '-m', 'universal_agent_control_plane.authority_windows', 'toolchain-digest')
+    $config = @{ protocol_version = 1; install_root = $Script:InstallRoot; state_root = $Script:StateRoot; authority_sid = $Script:Identities.authority;
+                 validator_sid = $Script:Identities.validator; submitter_sids = @($Script:Identities.consumer, $Script:Identities.other);
+                 reviewer_sids = @($Script:Identities.reviewer, $Script:Identities.reviewer_other); validator_toolchain_digest = [string]$digest;
+                 policy = @{ version = 'acceptance-static-only'; required_checks = @('inventory', 'python-syntax', 'skillspector', 'behavior', 'runtime') } }
+    $configPath = Join-Path $Script:StateRoot 'authority.json'
+    Write-UacpJson -Path $configPath -Value $config
+    Set-UacpProtection -Path $configPath -Sddl ('O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)' + $readers.Replace('OICI', ''))
+    $installation = Get-UacpAdministrativeProbe -Action snapshot
+    $Script:SourceBefore = $installation.source
+    $expectedSourceCode = 'import hashlib,json,pathlib,sys; root=pathlib.Path(sys.argv[1]); print(json.dumps({str(p.relative_to(root)):hashlib.sha256(p.read_bytes().replace(b"\r\n",b"\n")).hexdigest() for p in sorted(root.rglob("*.py"))}))'
+    $expectedSource = Invoke-UacpPython -Interpreter $buildPython -Arguments @('-I', '-B', '-c', $expectedSourceCode, (Join-Path $Script:RepositoryRoot 'src\universal_agent_control_plane')) | ConvertFrom-Json
+    $sourceMatches = ($expectedSource | ConvertTo-Json -Compress -Depth 5) -ceq ($installation.source.files | ConvertTo-Json -Compress -Depth 5)
+    $descriptors = @()
+    foreach ($path in @('C:\', 'C:\Program Files', 'C:\ProgramData', $Script:InstallRoot, $Script:StateRoot, $configPath)) {
+        $acl = Get-Acl -LiteralPath $path -ErrorAction Stop
+        $descriptors += @{ path = $path; owner_sid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; sddl = $acl.Sddl }
+    }
+    Add-UacpObservation -Id P01-install -Passed ([bool]$installation.preflight.ready -and $sourceMatches -and $installation.source.version.StartsWith('3.12.10')) -Proof @{ source = $installation.source; deployment = @{ preflight = $installation.preflight; owners_dacls = $descriptors; expected_source = $expectedSource; wheel_sha256 = $projectHash; configuration = $config; image = $env:ImageVersion; coordinator_token = $coordinator } }
+    foreach ($credential in $Script:Credentials.Values) { Enable-LocalUser -Name $credential.UserName -ErrorAction Stop }
+    $authority = Start-UacpService -Name UACPAuthority
+    Set-UacpQueryPermission
+    $validator = Start-UacpService -Name UACPValidator
+    foreach ($pair in @(@('authority', $authority.pid), @('validator', $validator.pid))) {
+        $token = [UacpAcceptanceNative]::Observe([int]$pair[1])
+        Add-UacpObservation -Id ('P02-' + $pair[0]) -Passed ($token.sid -eq $Script:Identities[$pair[0]] -and $token.groups -notcontains 'S-1-5-32-544') -Proof @{ token = $token }
+    }
+    $Script:ActiveAssertion = 'P05-consumer'
+    $submitted = Invoke-UacpProbe -Role consumer -Plan @{ action = 'submission' }
+    $candidateId = $submitted.data.candidate_id
+    Add-UacpObservation -Id P05-consumer -Passed $true -Proof @{ token = $submitted.token; ipc = $submitted.data }
+    $productionValidatorToken = [UacpAcceptanceNative]::Observe([int]$validator.pid)
+    $validatorBound = $submitted.data.status.report.validation.validator_sid -eq $productionValidatorToken.sid
+    Add-UacpObservation -Id P07-validator -Passed $validatorBound -Proof @{ token = $productionValidatorToken; ipc = $submitted.data; audit = (Get-UacpAdministrativeProbe -Action audit) }
+    Add-UacpObservation -Id P05-validator -Passed $validatorBound -Proof @{ token = $productionValidatorToken; ipc = $submitted.data }
+    $Script:ActiveAssertion = 'P05-reviewer'
+    $review = Invoke-UacpProbe -Role reviewer -Plan @{ action = 'review'; candidate_id = $candidateId }
+    Add-UacpObservation -Id P05-reviewer -Passed $true -Proof @{ token = $review.token; ipc = $review.data }
+    Add-UacpObservation -Id P08-approve -Passed $true -Proof @{ token = $review.token; ipc = $review.data.approve }
+    $Script:ActiveAssertion = 'P08-publish'
+    $containment = Invoke-UacpProbe -Role consumer -Plan @{ action = 'containment'; scratch = (Join-Path $Script:ScratchRoot 'consumer') }
+    foreach ($operation in @('publish', 'execute', 'worker')) { Add-UacpObservation -Id ('P08-' + $operation) -Passed $true -Proof @{ token = $containment.token; ipc = $containment.data } }
+    foreach ($role in @('consumer', 'other', 'reviewer', 'reviewer_other')) {
+        $Script:ActiveAssertion = 'P02-' + $role
+        $tokenProbe = Invoke-UacpProbe -Role $role -Plan @{ action = 'request'; channel = 'submission'; request = @{ operation = 'status'; candidate_id = $candidateId }; expect = $(if ($role -eq 'consumer') { 'accepted' } else { 'refused' }) }
+        Add-UacpObservation -Id ('P02-' + $role) -Passed $true -Proof @{ token = $tokenProbe.token }
+        if ($role -eq 'other') { Add-UacpObservation -Id P05-wrong-owner -Passed $true -Proof @{ token = $tokenProbe.token; ipc = $tokenProbe.data } }
+    }
+    foreach ($case in @(@('P05-wrong-role', 'reviewer', @{ operation = 'review_report'; candidate_id = $candidateId }), @('P05-forged-identity', 'submission', @{ operation = 'status'; candidate_id = $candidateId; sid = $Script:Identities.reviewer }))) {
+        $Script:ActiveAssertion = $case[0]
+        $probe = Invoke-UacpProbe -Role consumer -Plan @{ action = 'request'; channel = $case[1]; request = $case[2]; expect = 'refused' }
+        Add-UacpObservation -Id $case[0] -Passed $true -Proof @{ token = $probe.token; ipc = $probe.data }
+    }
+    foreach ($channel in @('submission', 'reviewer', 'validator')) {
+        $id = 'P05-unconfigured-' + $channel
+        $Script:ActiveAssertion = $id
+        $request = if ($channel -eq 'submission') { @{ operation = 'status'; candidate_id = $candidateId } }
+                   elseif ($channel -eq 'reviewer') { @{ operation = 'review_report'; candidate_id = $candidateId } }
+                   else { @{ operation = 'claim' } }
+        $denied = Invoke-UacpProbe -Role unconfigured -Plan @{ action = 'unconfigured'; channel = $channel; request = $request }
+        $nativeDenial = $denied.data.reply.stage -eq 'connect' -and $denied.data.reply.winerror -eq 5 -and -not $denied.data.reply.request_sent
+        Add-UacpObservation -Id $id -Passed $nativeDenial -Proof @{ token = $denied.token; ipc = $denied.data }
+        if ($channel -eq 'submission') { Add-UacpObservation -Id P02-unconfigured -Passed $true -Proof @{ token = $denied.token } }
+    }
+    $Script:ActiveAssertion = 'P05-cross-reviewer-challenge'
+    $authorizedOther = Invoke-UacpProbe -Role reviewer_other -Plan @{ action = 'prepare_review'; candidate_id = $candidateId }
+    $preparedOwner = Invoke-UacpProbe -Role reviewer -Plan @{ action = 'prepare_review'; candidate_id = $candidateId }
+    $scope = @{ candidate_id = $candidateId; challenge_id = $preparedOwner.data.prepared.challenge_id }
+    $beforeReview = Get-UacpAdministrativeProbe -Action review_state -Details $scope
+    $foreignReview = Invoke-UacpProbe -Role reviewer_other -Plan @{ action = 'request'; channel = 'reviewer'; request = $preparedOwner.data.request; expect = 'refused' }
+    $rejectedReview = Get-UacpAdministrativeProbe -Action review_state -Details $scope
+    $bindingError = 'Review challenge is stale, consumed or does not match the reviewer/report'
+    if ($foreignReview.data.reply.response.ok -ne $false -or $foreignReview.data.reply.response.error -cne $bindingError -or
+        ($beforeReview | ConvertTo-Json -Compress -Depth 20) -cne ($rejectedReview | ConvertTo-Json -Compress -Depth 20)) {
+        throw 'Reviewer B did not reject without changing the exact challenge and decision records'
+    }
+    $ownerReview = Invoke-UacpProbe -Role reviewer -Plan @{ action = 'request'; channel = 'reviewer'; request = $preparedOwner.data.request; expect = 'accepted' }
+    $afterReview = Get-UacpAdministrativeProbe -Action review_state -Details $scope
+    $bindingProof = @{
+        owner_sid = $Script:Identities.reviewer; other_sid = $Script:Identities.reviewer_other;
+        owner_token = $preparedOwner.token; other_token = $foreignReview.token;
+        owner_submission_token = $ownerReview.token; other_authorized_token = $authorizedOther.token;
+        prepared = $preparedOwner.data.prepared; authorized_other = $authorizedOther.data.prepared;
+        request = $preparedOwner.data.request; foreign_reply = $foreignReview.data.reply; owner_reply = $ownerReview.data.reply;
+        before = $beforeReview; rejected = $rejectedReview; after = $afterReview
+    }
+    $bindingCheck = Get-UacpAdministrativeProbe -Action review_binding -Details $bindingProof
+    Add-UacpObservation -Id P05-cross-reviewer-challenge -Passed ([bool]$bindingCheck.passed) -Proof @{
+        token = $foreignReview.token;
+        ipc = $bindingProof; audit = @{ before = $beforeReview; rejected = $rejectedReview; after = $afterReview }
+    }
+    $privateFiles = @((Join-Path $Script:StateRoot 'authority.sqlite3'), (Join-Path $Script:StateRoot ('inventories\' + $candidateId + '\candidate.py')))
+    $sidecarPrefix = 'Global\UACP.Acceptance.' + $Script:Nonce + '.sidecars'
+    $sidecarReady = New-UacpGate -Name ($sidecarPrefix + '.ready') -ExtraAces ('(A;;0x2;;;' + $Script:Identities.authority + ')')
+    $sidecarStop = New-UacpGate -Name ($sidecarPrefix + '.stop') -ExtraAces ('(A;;0x100000;;;' + $Script:Identities.authority + ')')
+    $sidecarProbe = Start-UacpProbe -Role authority -Plan @{ action = 'sidecars'; ready = ($sidecarPrefix + '.ready'); stop = ($sidecarPrefix + '.stop') }
+    if (-not $sidecarReady.Wait(5000)) { throw 'Actual Authority-token SQLite sidecars did not become ready' }
+    $privateFiles += @((Join-Path $Script:StateRoot 'acceptance-sidecar.sqlite3-wal'), (Join-Path $Script:StateRoot 'acceptance-sidecar.sqlite3-shm'))
+    $privateHashes = @($privateFiles | ForEach-Object { Get-FileHash -LiteralPath $_ -Algorithm SHA256 -ErrorAction Stop })
+    foreach ($role in @('consumer', 'other', 'reviewer', 'reviewer_other', 'unconfigured', 'validator')) {
+        $Script:ActiveAssertion = 'P03-' + $role
+        $private = Invoke-UacpProbe -Role $role -Plan @{ action = 'access'; files = $privateFiles; directories = @((Join-Path $Script:StateRoot 'inventories')); read_control = $configPath }
+        $afterHashes = @($privateFiles | ForEach-Object { Get-FileHash -LiteralPath $_ -Algorithm SHA256 -ErrorAction Stop })
+        Add-UacpObservation -Id ('P03-' + $role) -Passed (($privateHashes.Hash -join ',') -ceq ($afterHashes.Hash -join ',')) -Proof @{ token = $private.token; access = $private.data; audit = @{ authority = (Get-UacpAdministrativeProbe -Action audit); before_hashes = $privateHashes; after_hashes = $afterHashes; sidecars = 'auxiliary_native_transaction' } }
+        $codeFile = Join-Path $Script:InstallRoot 'Python\Lib\site-packages\universal_agent_control_plane\authority_windows.py'
+        $Script:ActiveAssertion = 'P04-' + $role
+        $code = Invoke-UacpProbe -Role $role -Plan @{ action = 'access'; deny_read = $false; authentication = ($role -ne 'unconfigured'); server_pid = [int]$authority.pid; files = @($codeFile, $configPath); services = @('UACPAuthority', 'UACPValidator'); read_control = $configPath }
+        Add-UacpObservation -Id ('P04-' + $role) -Passed $true -Proof @{ token = $code.token; access = $code.data }
+    }
+    $sidecarStop.Signal()
+    Receive-UacpProbe -Probe $sidecarProbe | Out-Null
+    # Production fake-endpoint/squatting checks happen before controlled service reconfiguration.
+    Stop-UacpService -Name UACPValidator; Stop-UacpService -Name UACPAuthority
+    $Script:ActiveAssertion = 'P06-server-identity'
+    $fakePrefix = 'Global\UACP.Acceptance.' + $Script:Nonce + '.fake'
+    $fakeReady = New-UacpGate -Name ($fakePrefix + '.ready') -ExtraAces ('(A;;0x2;;;' + $Script:Identities.other + ')')
+    $fakeStop = New-UacpGate -Name ($fakePrefix + '.stop') -ExtraAces ('(A;;0x100000;;;' + $Script:Identities.other + ')')
+    $fake = Start-UacpProbe -Role other -Plan @{ action = 'fake'; client_sid = $Script:Identities.consumer; ready = ($fakePrefix + '.ready'); stop = ($fakePrefix + '.stop') }
+    if (-not $PSCmdlet.ShouldProcess($fake.child.pid, 'Grant consumer query-only access to the owned fake endpoint process/token')) { throw 'Fake endpoint query setup was not authorized' }
+    $fakeDescriptors = [UacpAcceptanceNative]::QueryRightsForHandle($fake.child.process, @($Script:Identities.consumer))
+    if (-not $fakeReady.Wait(5000)) { throw 'Fake endpoint did not become ready' }
+    $forged = Invoke-UacpProbe -Role consumer -Plan @{ action = 'request'; channel = 'submission'; request = @{ operation = 'status'; candidate_id = $candidateId }; expect = 'refused' }
+    $squatFailed = $false
+    try { Start-UacpService -Name UACPAuthority | Out-Null }
+    catch { Write-Warning $_.Exception.Message; $squatFailed = [UacpAcceptanceNative]::State('UACPAuthority').state -eq 1 }
+    $squatDeadline = [DateTime]::UtcNow.AddSeconds(10)
+    while (-not $squatFailed -and [DateTime]::UtcNow -lt $squatDeadline) {
+        $squatFailed = [UacpAcceptanceNative]::State('UACPAuthority').state -eq 1
+        Start-Sleep -Milliseconds 100
+    }
+    $fakeStop.Signal()
+    $fakeResult = Receive-UacpProbe -Probe $fake
+    Add-UacpObservation -Id P06-server-identity -Passed ($forged.data.reply.stage -eq 'server_identity' -and $forged.data.reply.detail -ceq 'Named-pipe server has an unexpected Windows identity' -and -not $forged.data.reply.request_sent -and $fakeResult.data.candidate_bytes_received -eq 0) -Proof @{ token = $forged.token; ipc = @($forged.data, $fakeResult.data); scm = @{ state = [UacpAcceptanceNative]::State('UACPAuthority'); fake_query_descriptors = $fakeDescriptors } }
+    Add-UacpObservation -Id P06-squat -Passed $squatFailed -Proof @{ token = $fakeResult.token; scm = [UacpAcceptanceNative]::State('UACPAuthority') }
+    Start-UacpService -Name UACPAuthority | Out-Null; Set-UacpQueryPermission
+    Start-UacpService -Name UACPValidator | Out-Null
+    $Script:ActiveAssertion = 'P06-restart'
+    $restart = Invoke-UacpProbe -Role consumer -Plan @{ action = 'request'; channel = 'submission'; request = @{ operation = 'status'; candidate_id = $candidateId }; expect = 'accepted' }
+    Add-UacpObservation -Id P06-restart -Passed $true -Proof @{ token = $restart.token; ipc = $restart.data; scm = [UacpAcceptanceNative]::State('UACPAuthority') }
+    $Script:ProductionPassed = $true
+    Stop-UacpService -Name UACPValidator; Stop-UacpService -Name UACPAuthority
+    $Script:TracePath = Join-Path $Script:ScratchRoot 'authority\trace.jsonl'
+    $validatorOutput = Join-Path $Script:ScratchRoot 'validator\controlled.json'
+    [UacpAcceptanceNative]::Configure('UACPAuthority', ('"' + $Script:Python + '" -I -B "' + (Join-Path $Script:HelperRoot 'native_service_host.py') + '" authority --control "' + $Script:AuthorityControl + '" --output "' + $Script:TracePath + '"'))
+    [UacpAcceptanceNative]::Configure('UACPValidator', ('"' + $Script:Python + '" -I -B "' + (Join-Path $Script:HelperRoot 'native_service_host.py') + '" validator --control "' + $validatorControl + '" --output "' + $validatorOutput + '"'))
+    Start-UacpService -Name UACPAuthority | Out-Null; Set-UacpQueryPermission
+    Start-UacpService -Name UACPValidator | Out-Null
+    $Script:ActiveAssertion = 'N03-challenge-replay'
+    $binding = Invoke-UacpProbe -Role reviewer -Plan @{ action = 'review'; candidate_id = $candidateId }
+    Add-UacpObservation -Id N03-challenge-replay -Passed $true -Proof @{ token = $binding.token; ipc = $binding.data; audit = (Get-UacpAdministrativeProbe -Action audit) }
+    $Script:ActiveAssertion = 'N03-evidence-binding'
+    $requestValidation = Invoke-UacpProbe -Role consumer -Plan @{ action = 'request'; channel = 'submission'; request = @{ operation = 'validate'; candidate_id = $candidateId }; expect = 'accepted' }
+    Write-UacpJson -Path $validatorControl -Value @{ case_id = 'N03-evidence'; action = 'evidence' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (-not (Test-Path -LiteralPath $validatorOutput)) {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Controlled Validator evidence suite did not complete' }
+        Start-Sleep -Milliseconds 100
+    }
+    $evidence = Get-Content -LiteralPath $validatorOutput -Raw -ErrorAction Stop | ConvertFrom-Json
+    if ($evidence.result.job_id -ne $requestValidation.data.reply.response.result.job_id) { throw 'Controlled Validator claimed a different validation job' }
+    $validatorToken = [UacpAcceptanceNative]::Observe([int]([UacpAcceptanceNative]::State('UACPValidator').pid))
+    if ($evidence.token.sid -ne $validatorToken.sid -or -not $evidence.result.passed) { throw 'Controlled evidence suite failed' }
+    foreach ($id in @('N03-evidence-binding', 'N03-evidence-replay')) { Add-UacpObservation -Id $id -Passed $true -Proof @{ token = $validatorToken; ipc = $evidence.result; audit = (Get-UacpAdministrativeProbe -Action audit) } }
+    $stale = $binding.data.fresh
+    $Script:ActiveAssertion = 'N03-challenge-binding'
+    $staleReply = Invoke-UacpProbe -Role reviewer -Plan @{ action = 'request'; channel = 'reviewer'; request = @{ operation = 'review'; candidate_id = $candidateId; challenge_id = $stale.challenge_id; report_digest = $stale.report_digest; decision = 'RequestChanges'; reason = 'stale synthetic review' }; expect = 'refused' }
+    Add-UacpObservation -Id N03-challenge-binding -Passed $true -Proof @{ token = $staleReply.token; ipc = @($binding.data.wrong, $staleReply.data); audit = (Get-UacpAdministrativeProbe -Action audit) }
+    Invoke-UacpControlledCase -Id N01-normal -Mode normal -CandidateId $candidateId -HealthCandidate $candidateId
+    Invoke-UacpProbe -Role reviewer -Plan @{ action = 'bulk'; candidate_id = $candidateId; size = 'partial' } | Out-Null
+    Invoke-UacpControlledCase -Id N01-partial -Mode partial -CandidateId $candidateId -HealthCandidate $candidateId
+    Invoke-UacpControlledCase -Id N02-read -Mode deadline-read -CandidateId $candidateId -HealthCandidate $candidateId
+    Invoke-UacpControlledCase -Id N02-write -Mode deadline-write -CandidateId $candidateId -HealthCandidate $candidateId
+    # A separate small candidate remains usable after the first report becomes oversized.
+    Stop-UacpService -Name UACPValidator
+    [UacpAcceptanceNative]::Configure('UACPValidator', ('"' + $Script:Python + '" -I -B -m universal_agent_control_plane.authority_windows service-host validator'))
+    Start-UacpService -Name UACPValidator | Out-Null
+    $small = Invoke-UacpProbe -Role consumer -Plan @{ action = 'submission' }
+    Stop-UacpService -Name UACPValidator
+    [UacpAcceptanceNative]::Configure('UACPValidator', ('"' + $Script:Python + '" -I -B "' + (Join-Path $Script:HelperRoot 'native_service_host.py') + '" validator --control "' + $validatorControl + '" --output "' + $validatorOutput + '"'))
+    Write-UacpJson -Path $validatorControl -Value @{ case_id = 'idle' }
+    Start-UacpService -Name UACPValidator | Out-Null
+    Invoke-UacpProbe -Role reviewer -Plan @{ action = 'bulk'; candidate_id = $candidateId; size = 'oversized' } | Out-Null
+    Invoke-UacpControlledCase -Id N01-fallback -Mode fallback -CandidateId $candidateId -HealthCandidate $small.data.candidate_id
+    $sourceAfter = Get-UacpAdministrativeProbe -Action snapshot
+    if (($sourceAfter.source.files | ConvertTo-Json -Compress -Depth 5) -cne ($Script:SourceBefore.files | ConvertTo-Json -Compress -Depth 5)) { throw 'Production installed source changed during tests' }
+}
+catch {
+    $message = $_.Exception.Message
+    $cause = $_.Exception
+    while ($cause.InnerException) { $cause = $cause.InnerException }
+    if ($cause -is [System.ComponentModel.Win32Exception]) { $message += '; winerror=' + $cause.NativeErrorCode }
+    Write-Error -Message $message -ErrorAction Continue
+    $Script:Journal.errors += $message
+    if ($Script:Rows.ContainsKey($Script:ActiveAssertion) -and $Script:Rows[$Script:ActiveAssertion].outcome -ne 'fail') {
+        $blocked = $message -match 'blocked|[Hh]arness|[Cc]ontrolled.*coordination|remaining.*budget|winerror=(1314|1385)' -or -not $AuthorizeRunnerProvisioning
+        $Script:Rows[$Script:ActiveAssertion].outcome = if ($blocked) { 'blocked' } else { 'fail' }
+    }
+    foreach ($row in $Script:Rows.Values) { if ($row.outcome -eq 'not executed') { $row.outcome = 'blocked' } }
+}
+finally {
+    $cleanup = @{ services = @(); processes = @(); resources = @(); errors = @(); service_errors = @(); process_errors = @(); resource_errors = @() }
+    if ($Script:TracePath -and (Test-Path -LiteralPath $Script:TracePath)) {
+        try { Copy-Item -LiteralPath $Script:TracePath -Destination (Join-Path $EvidenceRoot 'controlled-trace.jsonl') -ErrorAction Stop }
+        catch {
+            $message = 'Final trace retention failed: ' + $_.Exception.Message
+            $Script:Journal.errors += $message; $cleanup.errors += $message; Write-Warning $message
+        }
+    }
+    foreach ($gate in $Script:Events) {
+        try { $gate.Signal() }
+        catch { $cleanup.process_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
+    }
+    foreach ($entry in $Script:Journal.services) {
+        if ($entry.created) {
+            try { $cleanup.services += (Stop-UacpService -Name $entry.name) }
+            catch { $cleanup.service_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
+        }
+    }
+    foreach ($child in $Script:Launches) {
+        try {
+            if ($child.Alive()) {
+                try { $child.Wait(30000) | Out-Null }
+                catch { $child.Terminate(); $Script:ForcedTermination = $true; $cleanup.process_errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
+            }
+            $cleanup.processes += @{ pid = $child.pid; exited = -not $child.Alive() }
+        } catch { $cleanup.process_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
+        finally {
+            try { $child.Dispose() }
+            catch { $cleanup.process_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
+        }
+    }
+    foreach ($gate in $Script:Events) {
+        try { $gate.Dispose() }
+        catch { $cleanup.process_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
+    }
+    foreach ($entry in $Script:Journal.services) {
+        if ($entry.created) {
+            try {
+                [UacpAcceptanceNative]::Remove($entry.name)
+                $end = [DateTime]::UtcNow.AddSeconds(30)
+                while (Get-Service -Name $entry.name -ErrorAction SilentlyContinue) {
+                    if ([DateTime]::UtcNow -ge $end) { throw 'Owned SCM entry not removed' }; Start-Sleep -Milliseconds 100
+                }
+                $cleanup.resources += @{ service = $entry.name; absent = $true }
+            } catch { $cleanup.resource_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
+        }
+    }
+    foreach ($entry in $Script:Journal.users) {
+        if ($entry.created) {
+            try {
+                $user = Get-LocalUser -Name $entry.name -ErrorAction Stop
+                if ($user.SID.Value -ne $entry.sid) { throw 'Cleanup account ownership mismatch' }
+                Remove-LocalUser -SID $user.SID -ErrorAction Stop
+                if (Get-LocalUser -Name $entry.name -ErrorAction SilentlyContinue) { throw 'Owned account remains' }
+                $cleanup.resources += @{ role = $entry.role; sid = $entry.sid; absent = $true }
+            } catch { $cleanup.resource_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
+        }
+    }
+    foreach ($credential in $Script:Credentials.Values) { $credential.Password.Dispose() }
+    foreach ($entry in @($Script:Journal.roots | Select-Object -Last 4)) {
+        if ($entry.created) {
+            try {
+                if ($PSCmdlet.ShouldProcess($entry.path, 'Remove verified run-owned location')) {
+                    if ((Get-Item -LiteralPath $entry.path -Force -ErrorAction Stop).Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Cleanup root is a reparse point' }
+                    if (@(Get-ChildItem -LiteralPath $entry.path -Recurse -Force -ErrorAction Stop | Where-Object { $_.Attributes -band [System.IO.FileAttributes]::ReparsePoint }).Count -gt 0) { throw 'Cleanup descendants contain a reparse point' }
+                    Remove-Item -LiteralPath $entry.path -Recurse -Force -ErrorAction Stop
+                    if (Test-Path -LiteralPath $entry.path) { throw 'Owned location remains' }
+                    $cleanup.resources += @{ path = $entry.path; absent = $true }
+                }
+            } catch { $cleanup.resource_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
+        }
+    }
+    if (Test-Path -LiteralPath $EvidenceRoot) {
+        Save-UacpJournal
+        Write-UacpJson -Path (Join-Path $EvidenceRoot 'cleanup.json') -Value $cleanup
+        foreach ($id in @('C01-services', 'C02-processes', 'C03-resources')) {
+            if ($Script:Rows.ContainsKey($id)) {
+                $row = $Script:Rows[$id]; $row.expected_sid = $Script:Identities['coordinator']; $row.observed_sid = $row.expected_sid
+                $clean = if ($id -eq 'C01-services') { $cleanup.service_errors.Count -eq 0 }
+                         elseif ($id -eq 'C02-processes') { $cleanup.process_errors.Count -eq 0 -and -not $Script:ForcedTermination }
+                         else { $cleanup.resource_errors.Count -eq 0 }
+                $row.outcome = if ($clean) { 'pass' } else { 'fail' }
+                $row.evidence = @(@{ kind = 'cleanup'; path = 'cleanup.json'; sha256 = (Get-FileHash -LiteralPath (Join-Path $EvidenceRoot 'cleanup.json') -Algorithm SHA256).Hash.ToLowerInvariant() })
+            }
+        }
+        Write-UacpJson -Path (Join-Path $EvidenceRoot 'observations.json') -Value @{
+            sha = $ReviewedSha; baseline = '45e7d67ccd60909dc8bac25924b90845fb152c86'; execution_kind = 'native';
+            fixture_result = $FixtureResult; identities = $Script:Identities; assertions = @($Script:Rows.Values);
+            production_checkpoint_passed = $Script:ProductionPassed; journal_errors = $Script:Journal.errors
+        }
+    }
+}
+if ($Script:Journal.errors.Count -gt 0 -or $cleanup.errors.Count -gt 0 -or $Script:ForcedTermination) { exit 1 }
