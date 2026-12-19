@@ -196,7 +196,7 @@ no elevation, unrelated ACL changes, descriptor repair or acceptance relaxation
 is permitted. See the acceptance guide for phase captures, limitations and the
 local command that retains successful diagnostics. Independent review accepted
 publication and one ordinary-CI investigation run, not a passing correction.
-Review that run's evidence before any repair or additional dispatch.
+That run and its evidence-retention gap are recorded below.
 Copilot's local focused validation produced **198 passes and six explicit failures**, with
 no skips: the 190 prior cases and eight new negative regressions passed. Direct
 replacement completed every layout/generation on both runtimes, with no ACE
@@ -219,6 +219,86 @@ Another native dispatch/provisioning run
 requires separate authorization after independent review; do not rerun the
 unchanged failed commit. Ordinary
 push/PR/manual-default runs never provision.
+
+### Ordinary ACL diagnostic artifacts (not native evidence)
+
+[Run 50539003875](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50539003875)
+tested `c2882e7147e71c13ae7f553ca95ccba6d29b21f2`. Each Windows job reported
+**260 passed, two failed, zero skipped**; each Ubuntu job reported **220 passed,
+zero failed, 42 skipped**. The two Windows failures remained the original
+replacement test, one per PowerShell runtime. All 14 new diagnostic cases passed,
+but normal pytest capture suppressed their successful records and no artifacts
+were retained. The raw original records showed generation-1 duplication; without
+successful lifecycle records, the differing starting conditions remain unknown.
+Dispatch validation passed; native acceptance was skipped.
+
+The approved retention change adds a Windows-only `always()` upload to ordinary
+CI, with `if-no-files-found: error` and three-day retention. Its exact path is
+`runner.temp\uacp-ordinary-diagnostics-<run-id>-<attempt>`; it does not upload
+the wider temporary directory or pytest workspace. Artifact names include
+OS, Python version, run ID and attempt. The normal `python -m pytest` step
+keeps its exit status; uploading diagnostics never converts failed tests to passes.
+
+Raw subprocess JSON is saved unchanged before assertions. Separate metadata and
+`manifest.json` bind records to expected test/runtime/record combinations and
+record/source hashes, detect missing/duplicate/mismatched identities, and distinguish
+complete from partial observations. Malformed diagnostics and retention errors
+remain explicit failures; other valid records survive. A full Windows job expects
+two original records, four untouched controls (direct/instrumented in both runtimes)
+and six lifecycle records (three layouts in both runtimes). Negative/nested fixtures
+cannot substitute for these twelve identities; targeted selections are identified.
+
+The new untouched controls do not set parent ACLs, add synthetic grants or change
+ownership before captures. Their filename, directory shape, initial creation and
+three replacements match the original setup; read-only observations and cleanup
+are documented differences. Existing layouts retain parent snapshots before setup,
+after protection where applicable, and after the synthetic grant. Compare these
+raw inheritance/control flags and ACEs, then the first differing replacement/owner
+phase and generation. Parent-ACL setup is a hypothesis, not a proven cause.
+Synthetic ACE persistence is not demonstrated token-based effective access.
+
+For local evidence, set `UACP_TEST_DIAGNOSTICS_BASE` to a fresh task-owned directory,
+make both PowerShell runtimes available on the process PATH, and run:
+
+```powershell
+python -m pytest tests\windows_acceptance\test_acceptance_assertions.py
+```
+
+Local records use `uacp-ordinary-diagnostics-local-1` beneath that base; by default
+they use a sibling directory under pytest's session temporary root. No `-s` is
+required. Nested pytest regressions use normal capture and verify both passing
+and deliberately failing assertion retention. See the
+[acceptance guide](UACP_WINDOWS_ACCEPTANCE.md#ordinary-ci-evidence-gap-and-durable-retention)
+for the comparison plan and limitations. Local validation did not publish the
+patch; the subsequent publication authorization is recorded below. Native
+acceptance stays blocked, with no writer or production change.
+
+Local validation of the retained-evidence patch produced **217 passed, six failed,
+zero skipped, zero errors** (223 cases; JUnit duration 77.701 seconds).
+All 19 new retention/control cases passed separately. Twelve primary identities
+and sixteen labelled auxiliary records survived normal output capture, with no
+identity/retention errors; six lifecycle records remain partial after explicit
+owner-setting exceptions. Both runtimes' untouched controls preserved their
+three inherited grants across all replacements and completed cleanup. Local
+parent/grant setup changed starting inheritance metadata, but this does not
+explain the hosted duplication. The independent retained-owner/no-exception
+probe remains a separate observation. Parsing/ScriptAnalyzer, actionlint,
+documentation links and whitespace passed. Artifact upload has not been cloud
+validated; no publication or further dispatch is authorized or performed.
+
+Independent retention review subsequently authorized diagnostic publication and
+one ordinary-CI evidence run. Its targeted result was **18 passed, one failed,
+107 deselected**, not a full-suite rerun. PowerShell 7.7.0's instrumented
+untouched-parent control failed at generation-1 `File.Replace` with
+`Unable to remove the file to be replaced.` Initial creation and `before_replace`
+survived in the raw record; the manifest recorded nonzero status and incomplete
+observations with no identity/retention errors, and cleanup succeeded. The supplied
+record and hash were inspected unchanged; see the
+[independent review entry](UACP_WINDOWS_ACCEPTANCE.md#independent-retention-patch-review).
+This unresolved operation failure is separate from ACL duplication and owner-setting
+failures. Do not attribute a cause, skip, repair or weaken assertions. Retrieve
+diagnostic artifacts from every Windows job regardless of test outcome; native
+dispatch, provisioning, merge and generated-operation enablement remain unauthorized.
 
 For a separately authorized future run, retain these unchanged requirements:
 

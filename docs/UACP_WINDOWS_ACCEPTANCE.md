@@ -122,9 +122,9 @@ changed. NTFS driver version was available, but the on-disk format-version query
 returned error 5 (access denied). Neither that missing version nor local passes
 establish native deployment acceptance or explain the cloud difference.
 
-Diagnostics are included in failure output, not retained as detailed GitHub
-artifact files. Adding file-artifact retention would require an explicitly
-reviewed workflow change. The publication and subsequent ordinary-CI results are
+At this stage diagnostics were included only in failure output, not retained as
+detailed GitHub artifact files. The subsequently approved retention change is
+described below. The publication and subsequent ordinary-CI results are
 recorded below; do not modify the writer or weaken its permission assertion.
 
 ## Ordinary CI with complete ACL diagnostics
@@ -199,7 +199,8 @@ Cleanup deletes only confirmed case-owned directories, without restoring or
 broadening ACLs. Regressions require refusal to delete a pre-existing directory
 and explicit failure when owned cleanup is fault-injected.
 
-To retain successful local captures as well as failures:
+The original local investigation required disabling pytest output capture to
+display successful records:
 
 ```powershell
 python -m pytest tests\windows_acceptance\test_acceptance_assertions.py -k "acl_lifecycle or acl_instrumentation" -s
@@ -207,8 +208,8 @@ python -m pytest tests\windows_acceptance\test_acceptance_assertions.py -k "acl_
 
 Records use `UACP_ACL_LIFECYCLE=` and remain ordinary helper evidence, never native
 deployment evidence. Independent review accepted this extension for publication
-and one ordinary-CI investigation run. That run may remain red; its evidence
-requires review before any further run, repair or acceptance decision.
+and one ordinary-CI investigation run. Its result and missing successful records
+are recorded below; review remains mandatory before another run or repair.
 
 ### Local results and limits
 
@@ -259,6 +260,153 @@ the owner postcondition succeeded. Neither record establishes the cause of the
 hosted ACL duplication, successful ownership behavior, or token-based access.
 Keep both evidence sets and the existing assertions; no ownership fallback,
 descriptor repair, elevation or native dispatch is authorized.
+
+## Ordinary-CI evidence gap and durable retention
+
+[Run 50539003875](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50539003875)
+tested exactly `c2882e7147e71c13ae7f553ca95ccba6d29b21f2`.
+Every Windows job had **260 passed, two failed, no skips**; every Ubuntu job
+had **220 passed, 42 skipped, no failures**. Each Python 3.10 job reported one
+warning; each 3.13 job reported 117. Dispatch validation passed and native
+acceptance was skipped.
+
+The unchanged original replacement test failed in both Windows runtimes, again
+showing generation-1 explicit/inherited duplication. All 14 new diagnostic cases
+passed on Windows, including replacement, ownership and synthetic-grant-removal
+assertions. However, normal pytest capture hid their successful JSON output:
+**zero lifecycle records and zero artifacts were retained**. Their starting ACLs
+and operation phases therefore cannot be compared with the failing original.
+These passes do not explain or resolve the original failure.
+
+The approved local retention patch writes each subprocess JSON body unchanged
+before caller assertions, including nonzero subprocess results. Immutable raw
+files and separate per-record metadata live outside filesystem case directories.
+`manifest.json` identifies expected **test/runtime/record** combinations, source
+and record hashes, subprocess exit codes, missing/duplicate/mismatched identities,
+partial observations and retention errors. Valid records survive another record's
+parse or write failure. Retention failures remain pytest failures; uploads cannot
+override pytest's exit status. Collection completeness is not native acceptance.
+
+Windows ordinary CI uploads **only**
+`runner.temp\uacp-ordinary-diagnostics-<run-id>-<attempt>` using an `always()`
+step, unique OS/Python/run/attempt names and **three-day retention**. It never
+uploads the wider temporary directory or pytest workspace. Missing files fail
+upload. These artifacts are separately labelled ordinary diagnostics, not native
+deployment evidence. Successful and failed assertions need no `-s` for retention.
+
+The full Windows matrix expects twelve primary records:
+
+| Record | Runtime combinations | Count |
+| --- | --- | --- |
+| Original uninstrumented replacement test | PowerShell 5.1 and 7 | 2 |
+| Untouched-parent direct/instrumented controls | Two modes in each runtime | 4 |
+| Existing lifecycle layouts | Three layouts in each runtime | 6 |
+
+Negative and nested-retention fixtures cannot substitute for these identities.
+Targeted runs list their selected expected identities separately from the full
+twelve-record catalog. Partial records remain available, but are not represented
+as complete observations.
+
+The untouched controls use the original directory shape, spaced journal filename,
+initial writer creation and three replacement payloads. They perform no parent
+ACL, synthetic-grant or owner setup before initial captures. The writer's unused
+install/state prefixes keep its owner branch inactive, as in the original test.
+The direct control isolates `File.Replace`; the instrumented control preserves
+the existing verified writer operations. Added read-only parent/phase captures,
+instrumentation and owned-directory cleanup are unavoidable differences from
+the untouched original test, which remains the uninstrumented reference.
+Existing layouts additionally capture their parent before setup, after protection
+where applicable, and after synthetic-grant setup.
+
+Compare initial owner/group, raw control/protection/inheritance flags and ordered
+ACE principal/type/mask/inheritance fields first. Then compare parent, destination
+and temporary-file descriptors at `before_replace`, `after_replace` and, for the
+existing instrumented layouts only, owner persistence. Identify the first differing
+generation/phase and reference the unchanged raw files. Parent-ACL setup is a
+**possible influence**, not an established explanation. Synthetic ACE persistence
+remains separate from effective-access claims.
+
+For local retained evidence, choose a fresh task-owned base and make both runtimes
+available on the current process's PATH:
+
+```powershell
+$env:UACP_TEST_DIAGNOSTICS_BASE = Join-Path ([IO.Path]::GetTempPath()) ('uacp-ordinary-review-' + [Guid]::NewGuid().ToString('N'))
+python -m pytest tests\windows_acceptance\test_acceptance_assertions.py
+```
+
+With no GitHub run environment, records are beneath that base in
+`uacp-ordinary-diagnostics-local-1`. Without an explicit base, pytest uses a sibling
+diagnostic directory under its session temporary root, outside individual cases.
+Normal-capture nested pytest regressions verify retention after both passing and
+deliberately failing assertions. No writer change, permission normalization change,
+native dispatch or production change is part of this patch. Native acceptance
+remains blocked; publication and another ordinary run require separate review.
+
+### Retention patch: local validation
+
+The final focused command, with both runtimes available and the isolated worktree's
+`src` on process-local `PYTHONPATH`, was:
+
+```powershell
+$junitReport = Join-Path $env:UACP_TEST_DIAGNOSTICS_BASE 'focused-results.xml'
+python -m pytest tests\test_authority.py tests\test_authority_windows.py tests\test_component_lifecycle.py tests\test_diagrams.py tests\windows_acceptance\test_acceptance_assertions.py --junitxml=$junitReport
+```
+
+JUnit records **217 passed, six failed, zero skipped, zero errors** across 223
+cases, with a suite duration of **77.701 seconds**. The 19 new retention/control
+cases separately passed in **17.80 seconds**. Existing six lifecycle owner cases
+remain failures; no assertion or normalization was weakened.
+
+The manifest retained all **twelve distinct primary identities**, plus sixteen
+separately identified auxiliary records, with no identity or retention errors.
+All primary raw-file hashes were checked. Observation completeness remains false:
+the six lifecycle records preserve generation-1 owner-setting exceptions and
+blocked later writer generations, separately from the independent no-exception/
+retained-original-owner probe recorded earlier.
+
+All four untouched controls completed three replacements and owned cleanup;
+their three inherited grants remained unchanged. Only the previously normalized
+auto-inherited flag changed (`32772` to `33796`). In the existing inherited layout,
+parent setup changed that flag before file creation and added the synthetic grant,
+yielding four initial inherited grants. Protected-file controls started with three
+explicit grants. Existing layouts also create their initial file directly, unlike
+the original writer's initial move; these are observed setup differences, not
+proof of the cloud duplication's cause. Direct replacement preserved normalized
+descriptors in every local layout. All eighteen normal lifecycle cleanups succeeded,
+and no explicit or inherited synthetic SID grant survived parent removal.
+
+The original test/function and normalization were AST-compared with the parent
+snapshot and are unchanged. PowerShell 5.1 parsing/ScriptAnalyzer, actionlint,
+added local documentation links and whitespace checks passed. The five-file patch
+does not change the writer, production, native workflow or acceptance requirements.
+No cloud artifacts/upload have yet been exercised for this patch; the hosted
+duplication remains unreproduced locally. No publication or dispatch occurred.
+
+### Independent retention-patch review
+
+Independent review ran only the 19 new cases: **18 passed, one failed,
+107 deselected**. It did not rerun the full suite; the 217 passes and six
+owner-setting failures above remain Copilot's separate full-suite result.
+
+The PowerShell 7.7.0 instrumented untouched-parent control failed during
+generation-1 `File.Replace`: `Unable to remove the file to be replaced.`
+Its record contains initial creation and `before_replace`, but no completed
+replacement or later generations. This is an operation failure, not an observed
+ACL-comparison failure. Its cause is unresolved; synchronization, antivirus and
+permissions are not established explanations.
+
+The supplied `untouched-pwsh-9241560b85012cde8483061de3c1c83b.json` under the
+independent review's `.data/pt-retention-review/uacp-ordinary-diagnostics-local-1`
+was inspected without modification. Its raw SHA-256 is
+`9fa794db56937d9abaeee0c3e8b252e7d6a4e94f865d2acf9bd3f2011340d88f`.
+The manifest records subprocess exit code 1 and incomplete observations, with
+no identity or retention errors; owned cleanup succeeded.
+
+Independent review accepted this as a diagnostic patch for publication and one
+ordinary-CI evidence run, not a permission correction or native acceptance.
+Keep this operation failure separate from hosted ACL duplication and local
+owner-setting failures. No skip, repair, assertion weakening or automatic rerun
+is justified; native acceptance remains blocked.
 
 ## Files and responsibilities
 

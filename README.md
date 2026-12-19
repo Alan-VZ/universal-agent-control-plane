@@ -136,10 +136,15 @@ The [disposable Windows acceptance guide](docs/UACP_WINDOWS_ACCEPTANCE.md)
 describes a same-commit reusable workflow, real-account provisioning coordinator,
 native probes, controlled test-only SCM hosts, hashed dependency lock and mandatory
 evidence validator. Ordinary CI remains the default and never provisions services.
-The published infrastructure passed ordinary CI, but its one separately authorized
-native run failed during journal persistence before deployment checks. The guide
-records that exact run and its limitations. The bounded correction changes harness
-reliability only; further native dispatch requires separate authorization. Launcher
+The initial published infrastructure passed ordinary CI, but its one separately
+authorized native run failed during journal persistence before deployment checks.
+Later ordinary runs still fail the original inherited-ACL replacement assertion;
+passing diagnostic layouts have not explained that difference. The guide records
+the runs and limitations. Ordinary Windows CI is configured to retain raw ACL diagnostics and
+an identity-checked manifest in separate, three-day artifacts even after test
+failures. Untouched-parent controls preserve the original permission check and
+do not alter the writer. Further publication/dispatch requires review, and native
+acceptance remains blocked. Launcher
 privileges, protected roots and query-only cross-account authentication remain
 explicit native gates. Production Authority and containment code are unchanged;
 generated operations stay disabled. Provisioning requires separate cloud-run

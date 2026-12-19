@@ -5,13 +5,14 @@ import copy
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 from types import FrameType, SimpleNamespace
-from typing import Any
+from typing import Any, Iterator, TypedDict
 
 import pytest
 
@@ -169,7 +170,7 @@ foreach ($snapshot in @($diagnostics.snapshots | Select-Object -Skip 1)) {
 if (@(Get-ChildItem -LiteralPath $EvidenceRoot -Filter '*.tmp').Count) { throw 'Successful write left temporary files' }
 """
 
-POWERSHELL_ACL_LIFECYCLE = POWERSHELL_ACL_HELPERS + r"""
+POWERSHELL_LIFECYCLE_HELPERS = POWERSHELL_ACL_HELPERS + r"""
 function Get-UacpLifecycleSnapshot {
     <#.SYNOPSIS Adds the existing comparison normalization to raw diagnostic evidence. #>
     [CmdletBinding()]
@@ -320,7 +321,9 @@ function Get-UacpTracedWriter {
     } finally { $hash.Dispose() }
     return $traced
 }
+"""
 
+POWERSHELL_ACL_LIFECYCLE = POWERSHELL_LIFECYCLE_HELPERS + r"""
 $diagnostics = @{ evidence_class = 'filesystem_acl_investigation'; layout = $env:UACP_TEST_ACL_LAYOUT;
     synthetic_sid = $env:UACP_TEST_ACL_SID; claim = 'ACE persistence only; no synthetic SID token or effective-access test';
     cases = @(); failures = @(); comparison_failures = @(); instrumentation = @{}; runtime = $null }
@@ -341,10 +344,13 @@ try {
             if (Test-Path -LiteralPath $Script:LifecycleParent) { throw 'Refusing a pre-existing case directory' }
             [System.IO.Directory]::CreateDirectory($Script:LifecycleParent) | Out-Null
             $Script:LifecycleCase.owned = $true
+            $Script:LifecycleCase.parent_before_setup = Get-UacpLifecycleSnapshot -Path $Script:LifecycleParent
+            $Script:LifecycleCase.parent_after_protection = $null
             $parentAcl = Get-UacpLifecycleDacl -Path $Script:LifecycleParent
             if ($diagnostics.layout -ne 'inherited') {
                 $parentAcl.SetAccessRuleProtection($true, $true)
                 Set-UacpLifecycleDacl -Path $Script:LifecycleParent -Acl $parentAcl -ErrorAction Stop
+                $Script:LifecycleCase.parent_after_protection = Get-UacpLifecycleSnapshot -Path $Script:LifecycleParent
             }
             $Script:LifecycleCase.parent_before_grant = Get-UacpLifecycleSnapshot -Path $Script:LifecycleParent
             if ($diagnostics.layout -eq 'protected_file') {
@@ -473,6 +479,300 @@ if ($diagnostics.failures.Count -or $diagnostics.comparison_failures.Count -or
 }
 """
 
+POWERSHELL_ACL_UNTOUCHED = POWERSHELL_LIFECYCLE_HELPERS + r"""
+$diagnostics = @{ evidence_class = 'untouched_parent_control'; mode = $env:UACP_TEST_UNTOUCHED_MODE;
+    runtime = $null; instrumentation = @{}; snapshots = @(); phases = @(); errors = @();
+    cleanup = @{ attempted = $false; removed = $false; error = $null };
+    setup = 'Original directory/filename/payload; no parent ACL, synthetic grant or owner setup' }
+$Script:LifecycleGeneration = 0
+$Script:LifecycleParent = $EvidenceRoot
+$Script:LifecyclePath = Join-Path $EvidenceRoot 'journal with spaces.json'
+$Script:LifecycleCase = $diagnostics
+try {
+    $diagnostics.before_creation = @{ parent = Get-UacpLifecycleSnapshot -Path $EvidenceRoot;
+        destination_absent = -not (Test-Path -LiteralPath $Script:LifecyclePath) }
+    if (-not $diagnostics.before_creation.destination_absent) { throw 'Refusing an existing destination' }
+    $diagnostics.runtime = Get-UacpRuntimeSnapshot -Path $EvidenceRoot
+    if ($diagnostics.mode -eq 'writer_instrumented') { $tracedWriter = Get-UacpTracedWriter }
+    elseif ($diagnostics.mode -ne 'direct_replace') { throw 'Unknown untouched control mode' }
+    Write-UacpJson -Path $Script:LifecyclePath -Value @{ generation = 0; values = @(1, 2); text = 'first creation' }
+    $diagnostics.snapshots += @{ generation = 0; parent = Get-UacpLifecycleSnapshot -Path $EvidenceRoot;
+        destination = Get-UacpLifecycleSnapshot -Path $Script:LifecyclePath }
+    foreach ($generation in 1..3) {
+        $Script:LifecycleGeneration = $generation
+        $value = @{ generation = $generation; values = @(3, 4); text = 'replacement' }
+        if ($diagnostics.mode -eq 'direct_replace') {
+            $temporary = $Script:LifecyclePath + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+            try {
+                [System.IO.File]::WriteAllText($temporary, ($value | ConvertTo-Json -Depth 30),
+                    (New-Object System.Text.UTF8Encoding($false)))
+                Save-UacpAclPhase -Phase before_replace -Temporary $temporary
+                [System.IO.File]::Replace($temporary, $Script:LifecyclePath, [NullString]::Value)
+                Save-UacpAclPhase -Phase after_replace
+            } finally {
+                try { if (Test-Path -LiteralPath $temporary) { [System.IO.File]::Delete($temporary) } }
+                catch { $diagnostics.errors += @{ phase = 'temporary_cleanup'; message = $_.Exception.Message } }
+            }
+        } else {
+            & ([scriptblock]::Create($tracedWriter +
+                "`nWrite-UacpJson -Path `$Script:LifecyclePath -Value `$value"))
+        }
+        $diagnostics.snapshots += @{ generation = $generation;
+            parent = Get-UacpLifecycleSnapshot -Path $EvidenceRoot;
+            destination = Get-UacpLifecycleSnapshot -Path $Script:LifecyclePath;
+            json_generation = (Get-Content -LiteralPath $Script:LifecyclePath -Raw | ConvertFrom-Json).generation }
+    }
+} catch {
+    $diagnostics.errors += @{ phase = 'operation_or_capture'; generation = $Script:LifecycleGeneration;
+        message = $_.Exception.Message; stack = $_.ScriptStackTrace }
+} finally {
+    $diagnostics.cleanup.attempted = $true
+    try {
+        [System.IO.Directory]::Delete($EvidenceRoot, $true)
+        $diagnostics.cleanup.removed = -not (Test-Path -LiteralPath $EvidenceRoot)
+    } catch {
+        $diagnostics.cleanup.error = $_.Exception.Message
+        $diagnostics.errors += @{ phase = 'cleanup'; message = $_.Exception.Message }
+    }
+    Write-Output ('UACP_ACL_UNTOUCHED=' + ($diagnostics | ConvertTo-Json -Depth 20 -Compress))
+}
+if ($diagnostics.errors.Count) { throw 'Untouched control has operation, capture or cleanup failures' }
+foreach ($snapshot in @($diagnostics.snapshots | Select-Object -Skip 1)) {
+    if ($diagnostics.snapshots[0].destination.normalized_sddl -cne $snapshot.destination.normalized_sddl) {
+        throw ('Replacement changed existing permissions at generation ' + $snapshot.generation)
+    }
+}
+"""
+
+
+PRIMARY_DIAGNOSTICS = {
+    "test_powershell_actual_json_writer_creates_and_replaces_spaced_paths": "original",
+    "test_powershell_acl_lifecycle_captures_controls_and_preserves_permissions": "lifecycle",
+    "test_powershell_untouched_parent_preserves_replacement_permissions": "untouched",
+}
+DIAGNOSTIC_MARKERS = {
+    "UACP_ACL_DIAGNOSTICS=": "original",
+    "UACP_ACL_LIFECYCLE=": "lifecycle",
+    "UACP_ACL_UNTOUCHED=": "untouched",
+}
+_diagnostic_directory: Path | None = None
+_retention_errors: list[str] = []
+
+
+class DiagnosticIdentity(TypedDict):
+    test: str
+    runtime: str
+    kind: str
+    layout: str | None
+    mode: str | None
+
+
+def diagnostic_identity(nodeid: str) -> DiagnosticIdentity | None:
+    name = nodeid.split("::")[-1].split("[", 1)[0]
+    if name not in PRIMARY_DIAGNOSTICS:
+        return None
+    parameters = nodeid.split("[", 1)[1].rstrip("]").split("-")
+    runtime = next(value for value in parameters if value in {"powershell", "pwsh"})
+    kind = PRIMARY_DIAGNOSTICS[name]
+    layout = next((value for value in parameters if value in {
+        "inherited", "protected_parent", "protected_file",
+    }), None)
+    mode = next((value for value in parameters if value in {
+        "direct_replace", "writer_instrumented",
+    }), None)
+    return {"test": name, "runtime": runtime, "kind": kind, "layout": layout, "mode": mode}
+
+
+def full_diagnostic_expectation() -> list[DiagnosticIdentity]:
+    result = []
+    for runtime in ("powershell", "pwsh"):
+        for name, kind in PRIMARY_DIAGNOSTICS.items():
+            parameters = [runtime]
+            variants = ("inherited", "protected_parent", "protected_file") if kind == "lifecycle" else (
+                ("direct_replace", "writer_instrumented") if kind == "untouched" else ("",)
+            )
+            for variant in variants:
+                identity = diagnostic_identity(name + "[" + "-".join(parameters + [variant]) + "]")
+                assert identity is not None
+                result.append(identity)
+    return result
+
+
+def diagnostic_directory_name() -> str:
+    run = os.environ.get("GITHUB_RUN_ID", "local")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", run) or not re.fullmatch(r"[0-9]+", attempt):
+        raise ValueError("Invalid diagnostic run identity")
+    return f"uacp-ordinary-diagnostics-{run}-{attempt}"
+
+
+def build_diagnostic_manifest(
+    expected: list[DiagnosticIdentity], entries: list[dict[str, Any]],
+) -> dict[str, Any]:
+    issues = []
+    for identity in expected:
+        matches = [entry for entry in entries if entry["expected_identity"] == identity]
+        if len(matches) != 1:
+            issues.append({"identity": identity, "error": "missing" if not matches else "duplicate"})
+    for entry in entries:
+        if entry["validation_errors"]:
+            issues.append({"file": entry["record_file"], "errors": entry["validation_errors"]})
+        if entry["expected_identity"] is not None and entry["expected_identity"] not in expected:
+            issues.append({"file": entry["record_file"], "error": "unexpected primary identity"})
+    return {"evidence_class": "ordinary_ci_diagnostics_not_native_acceptance",
+            "full_expectation": full_diagnostic_expectation(), "selected_expected": expected,
+            "entries": entries, "identity_issues": issues, "identities_complete": not issues,
+            "observations_complete": not issues and all(
+                entry["observations_complete"] for entry in entries if entry["expected_identity"] is not None
+            )}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def ordinary_diagnostic_retention(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[Path]:
+    global _diagnostic_directory
+    base = Path(os.environ["UACP_TEST_DIAGNOSTICS_BASE"]) if "UACP_TEST_DIAGNOSTICS_BASE" in os.environ else (
+        tmp_path_factory.getbasetemp()
+    )
+    directory = base / diagnostic_directory_name()
+    directory.mkdir(parents=True, exist_ok=False)
+    _diagnostic_directory = directory
+    _retention_errors.clear()
+    expected = []
+    if os.name == "nt":
+        full_module = not request.config.getoption("keyword") and not request.config.getoption("markexpr") and any(
+            "::" not in argument and Path(__file__).resolve().is_relative_to(
+                (request.config.invocation_params.dir / argument).resolve()
+            ) for argument in request.config.args
+        )
+        if full_module:
+            expected = full_diagnostic_expectation()
+        else:
+            for item in request.session.items:
+                identity = diagnostic_identity(item.nodeid)
+                if identity is not None:
+                    expected.append(identity)
+    try:
+        yield directory
+    finally:
+        entries = []
+        try:
+            for path in sorted(directory.glob("*.entry.json")):
+                try:
+                    entries.append(json.loads(path.read_text(encoding="utf-8")))
+                except (OSError, json.JSONDecodeError) as error:
+                    _retention_errors.append(f"Cannot read {path.name}: {error}")
+            manifest = build_diagnostic_manifest(expected, entries)
+            manifest["retention_errors"] = list(_retention_errors)
+            (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+            if _retention_errors or manifest["identity_issues"]:
+                pytest.fail("Diagnostic retention failed: " + json.dumps({
+                    "errors": _retention_errors, "identity_issues": manifest["identity_issues"],
+                }), pytrace=False)
+        finally:
+            _diagnostic_directory = None
+            _retention_errors.clear()
+
+
+def retain_diagnostic_records(
+    executable: str, command: str, stdout: str, returncode: int | None,
+) -> None:
+    nodeid = os.environ.get("PYTEST_CURRENT_TEST", "").split(" (", 1)[0]
+    identity = diagnostic_identity(nodeid)
+    runtime = Path(executable).stem.lower()
+    for line in stdout.splitlines():
+        marker = next((prefix for prefix in DIAGNOSTIC_MARKERS if line.startswith(prefix)), None)
+        if marker is None:
+            continue
+        if _diagnostic_directory is None:
+            raise RuntimeError("Diagnostic retention requires its pytest session fixture")
+        raw = line.removeprefix(marker)
+        kind = DIAGNOSTIC_MARKERS[marker]
+        errors = []
+        record: dict[str, Any] = {}
+        try:
+            value = json.loads(raw)
+            if not isinstance(value, dict):
+                raise ValueError("Diagnostic must be a JSON object")
+            record = value
+        except (json.JSONDecodeError, ValueError) as error:
+            errors.append(f"Malformed diagnostic: {error}")
+        observed_runtime = record.get("runtime")
+        edition = observed_runtime.get("edition") if isinstance(observed_runtime, dict) else None
+        if (edition is not None or identity is not None) and (
+            edition != {"powershell": "Desktop", "pwsh": "Core"}.get(runtime) or edition is None
+        ):
+            errors.append("Record runtime does not match the launched executable")
+        if identity is not None and (
+            not isinstance(observed_runtime, dict) or not isinstance(observed_runtime.get("powershell"), str)
+        ):
+            errors.append("Primary record lacks its PowerShell version")
+        if identity is not None:
+            if identity["runtime"] != runtime or identity["kind"] != kind:
+                errors.append("Record marker or executable mismatches the expected test identity")
+            source = {"original": POWERSHELL_REPLACEMENTS, "lifecycle": POWERSHELL_ACL_LIFECYCLE,
+                      "untouched": POWERSHELL_ACL_UNTOUCHED}[identity["kind"]]
+            if command != source:
+                errors.append("Launched source does not match the expected primary diagnostic")
+            if identity["layout"] is not None and record.get("layout") != identity["layout"]:
+                errors.append("Record layout mismatches the expected test parameter")
+            if identity["mode"] is not None and record.get("mode") != identity["mode"]:
+                errors.append("Record mode mismatches the expected test parameter")
+            expected_class = {"original": "local_helper", "lifecycle": "filesystem_acl_investigation",
+                              "untouched": "untouched_parent_control"}[kind]
+            if record.get("evidence_class") != expected_class:
+                errors.append("Record evidence class mismatches the primary diagnostic")
+        snapshots = record.get("snapshots", [])
+        if "snapshots" in record and not isinstance(snapshots, list):
+            errors.append("Malformed diagnostic snapshots: expected a list")
+        complete = isinstance(snapshots, list) and len(snapshots) == 4 and all(
+            isinstance(snapshot, dict) for snapshot in snapshots
+        ) and [
+            snapshot.get("generation") for snapshot in snapshots
+        ] == [0, 1, 2, 3]
+        if complete:
+            descriptors = [snapshot.get("destination", snapshot) for snapshot in snapshots]
+            complete = all(isinstance(descriptor, dict) and all(
+                isinstance(descriptor.get(field), str) and descriptor[field]
+                for field in ("raw_sddl", "binary_base64", "owner_sid", "group_sid")
+            ) for descriptor in descriptors) and not record.get("capture_errors") and not record.get("errors")
+        if kind == "lifecycle":
+            cases = record.get("cases", [])
+            if not isinstance(cases, list) or any(not isinstance(case, dict) or (
+                "generations" in case and not isinstance(case["generations"], list)
+            ) for case in cases):
+                errors.append("Malformed lifecycle case/generation containers")
+            complete = isinstance(cases, list) and len(cases) == 3 and all(
+                isinstance(case, dict) and not case.get("errors") and isinstance(
+                    case.get("generations", []), list
+                ) and [
+                    generation.get("generation") for generation in case.get("generations", [])
+                    if isinstance(generation, dict)
+                ] == [1, 2, 3] for case in cases
+            )
+            complete = complete and [case.get("mode") for case in cases] == [
+                "direct_replace", "writer_uninstrumented", "writer_instrumented",
+            ] and not record.get("failures")
+        if identity is not None and returncode == 0 and not complete:
+            errors.append("Successful primary subprocess emitted incomplete observations")
+        identifier = os.urandom(16).hex()
+        filename = f"{kind}-{runtime}-{identifier}.json"
+        entry = {"nodeid": nodeid, "expected_identity": identity, "kind": kind, "runtime": runtime,
+                 "record_file": filename, "record_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+                 "command_sha256": hashlib.sha256(command.encode("utf-8")).hexdigest(),
+                 "returncode": returncode, "validation_errors": errors,
+                 "observations_complete": complete and not errors,
+                 "provenance": "pytest test context bound to child launch; raw JSON is unchanged"}
+        try:
+            with (_diagnostic_directory / filename).open("x", encoding="utf-8") as stream:
+                stream.write(raw)
+            with (_diagnostic_directory / f"{identifier}.entry.json").open("x", encoding="utf-8") as stream:
+                json.dump(entry, stream, indent=2)
+        except OSError as error:
+            _retention_errors.append(f"Retention write failed for {filename}: {error}")
+        _retention_errors.extend(f"{filename}: {error}" for error in errors)
+
 
 @pytest.fixture(params=("powershell", "pwsh"))
 def powershell_runtime(request: pytest.FixtureRequest) -> str:
@@ -505,10 +805,16 @@ def run_powershell_helpers(
             environment["UACP_TEST_SCRIPT"] = str(script_file)
             source = "& ([scriptblock]::Create([System.IO.File]::ReadAllText($env:UACP_TEST_SCRIPT)))"
         encoded = base64.b64encode(source.encode("utf-16-le")).decode("ascii")
-        return subprocess.run(
+        result = subprocess.run(
             [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
             env=environment, capture_output=True, text=True, timeout=30, check=False,
         )
+        retain_diagnostic_records(executable, command, result.stdout, result.returncode)
+        return result
+    except subprocess.TimeoutExpired as error:
+        output = error.stdout or b""
+        retain_diagnostic_records(executable, command, output.decode("utf-8") if isinstance(output, bytes) else output, None)
+        raise
     finally:
         if script_file is not None and script_created:
             script_file.unlink()
@@ -590,6 +896,184 @@ def replacement_diagnostics(result: subprocess.CompletedProcess[str]) -> dict[st
     records = [line.removeprefix(prefix) for line in result.stdout.splitlines() if line.startswith(prefix)]
     assert len(records) == 1, result.stdout + result.stderr
     return json.loads(records[0])
+
+
+@pytest.mark.parametrize("mode", ("direct_replace", "writer_instrumented"))
+def test_powershell_untouched_parent_preserves_replacement_permissions(
+    powershell_runtime: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    root = tmp_path / "helper evidence with spaces"
+    root.mkdir()
+    monkeypatch.setenv("UACP_TEST_UNTOUCHED_MODE", mode)
+    result = run_powershell_helpers(
+        powershell_runtime, root, POWERSHELL_ACL_UNTOUCHED,
+        script_file=tmp_path / "untouched-helper.ps1",
+    )
+    records = [line.removeprefix("UACP_ACL_UNTOUCHED=") for line in result.stdout.splitlines()
+               if line.startswith("UACP_ACL_UNTOUCHED=")]
+    assert len(records) == 1, result.stdout + result.stderr
+    diagnostic = json.loads(records[0])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert diagnostic["errors"] == []
+    assert diagnostic["mode"] == mode
+    assert diagnostic["before_creation"]["destination_absent"]
+    assert diagnostic["cleanup"] == {"attempted": True, "removed": True, "error": None}
+    assert [snapshot["generation"] for snapshot in diagnostic["snapshots"]] == [0, 1, 2, 3]
+    assert [(phase["generation"], phase["phase"]) for phase in diagnostic["phases"]] == [
+        (generation, phase) for generation in range(1, 4) for phase in ("before_replace", "after_replace")
+    ]
+    before = diagnostic["snapshots"][0]["destination"]["normalized_sddl"]
+    for snapshot in diagnostic["snapshots"][1:]:
+        assert snapshot["json_generation"] == snapshot["generation"]
+        assert snapshot["destination"]["normalized_sddl"] == before
+    for phase in diagnostic["phases"]:
+        if phase["phase"] == "before_replace":
+            assert phase["temporary"]["raw_sddl"]
+    if mode == "writer_instrumented":
+        assert diagnostic["instrumentation"]["operation_sequence_verified"]
+        assert diagnostic["instrumentation"]["executable_tokens_verified"]
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("problem", ("missing", "duplicate", "mismatch"))
+def test_diagnostic_manifest_checks_identities_not_file_count(problem: str) -> None:
+    expected = full_diagnostic_expectation()
+    entries = [{"expected_identity": identity, "record_file": f"{index}.json",
+                "validation_errors": [], "observations_complete": True}
+               for index, identity in enumerate(expected)]
+    if problem == "missing":
+        entries.pop()
+    elif problem == "duplicate":
+        entries[-1] = copy.deepcopy(entries[0])
+        entries[-1]["record_file"] = "different-file-same-identity.json"
+    else:
+        entries[-1]["validation_errors"] = ["Record runtime mismatches the launched executable"]
+    manifest = build_diagnostic_manifest(expected, entries)
+    assert not manifest["identities_complete"]
+    assert manifest["identity_issues"]
+    assert len(manifest["entries"]) == len(entries)
+
+
+@pytest.mark.parametrize("problem", ("kind", "layout", "mode", "source"))
+def test_diagnostic_retention_rejects_mismatched_test_runtime_record_combinations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str,
+) -> None:
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "_diagnostic_directory", tmp_path)
+    errors: list[str] = []
+    monkeypatch.setattr(module, "_retention_errors", errors)
+    name, kind = next(iter(PRIMARY_DIAGNOSTICS.items()))
+    parameters = "pwsh"
+    record = {"evidence_class": "local_helper", "runtime": {"edition": "Core"}, "snapshots": []}
+    marker = "UACP_ACL_DIAGNOSTICS="
+    command = POWERSHELL_REPLACEMENTS
+    if problem == "kind":
+        marker = "UACP_ACL_LIFECYCLE="
+    elif problem == "layout":
+        name = next(name for name, kind in PRIMARY_DIAGNOSTICS.items() if kind == "lifecycle")
+        parameters += "-inherited"
+        record.update(evidence_class="filesystem_acl_investigation", layout="protected_parent")
+        marker, command = "UACP_ACL_LIFECYCLE=", POWERSHELL_ACL_LIFECYCLE
+    elif problem == "mode":
+        name = next(name for name, kind in PRIMARY_DIAGNOSTICS.items() if kind == "untouched")
+        parameters += "-writer_instrumented"
+        record.update(evidence_class="untouched_parent_control", mode="direct_replace")
+        marker, command = "UACP_ACL_UNTOUCHED=", POWERSHELL_ACL_UNTOUCHED
+    else:
+        command += "\n# different source"
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", f"{name}[{parameters}] (call)")
+    retain_diagnostic_records("pwsh.exe", command, marker + json.dumps(record), 1)
+    assert errors
+    metadata = [json.loads(path.read_text()) for path in tmp_path.glob("*.entry.json")]
+    expected = diagnostic_identity(f"{name}[{parameters}]")
+    assert expected is not None
+    assert not build_diagnostic_manifest([expected], metadata)["identities_complete"]
+    assert json.loads((tmp_path / metadata[0]["record_file"]).read_text()) == record
+
+
+@pytest.mark.parametrize("problem", ("malformed", "structure", "runtime", "write"))
+def test_diagnostic_retention_preserves_valid_records_after_another_record_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str,
+) -> None:
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "_diagnostic_directory", tmp_path)
+    errors: list[str] = []
+    monkeypatch.setattr(module, "_retention_errors", errors)
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "test_retention_fixture (call)")
+    valid = '{"runtime":{"edition":"Core","powershell":"7.7.0"},"snapshots":[]}'
+    invalid = "not JSON" if problem == "malformed" else valid.replace('"Core"', '"Desktop"')
+    if problem == "structure":
+        invalid = valid.replace('"snapshots":[]', '"snapshots":null')
+    if problem == "write":
+        original_open = Path.open
+        attempts = 0
+
+        def fail_first_write(path: Path, *args: Any, **kwargs: Any) -> Any:
+            nonlocal attempts
+            if path.parent == tmp_path and args and args[0] == "x":
+                attempts += 1
+                if attempts == 1:
+                    raise OSError("Injected first-record write failure")
+            return original_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", fail_first_write)
+        invalid = valid
+    retain_diagnostic_records("pwsh.exe", "fixture", "\n".join(
+        "UACP_ACL_DIAGNOSTICS=" + raw for raw in (invalid, valid)
+    ), 1)
+    assert errors
+    metadata = [json.loads(path.read_text()) for path in tmp_path.glob("*.entry.json")]
+    surviving = [entry for entry in metadata if not entry["validation_errors"]]
+    assert surviving
+    assert (tmp_path / surviving[-1]["record_file"]).read_text() == valid
+    assert surviving[-1]["returncode"] == 1
+
+
+@pytest.mark.parametrize("outcome", ("pass", "fail"))
+def test_powershell_records_survive_normally_captured_passing_and_failing_pytest(
+    powershell_runtime: str, tmp_path: Path, outcome: str,
+) -> None:
+    command = POWERSHELL_ACL_HELPERS + r"""
+$path = Join-Path $EvidenceRoot 'retention fixture.json'
+Write-UacpJson -Path $path -Value @{ generation = 0 }
+$record = @{ evidence_class = 'retention_fixture'; runtime = Get-UacpRuntimeSnapshot -Path $path;
+    snapshots = @((Get-UacpAclSnapshot -Path $path -Generation 0)); capture_errors = @() }
+Write-Output ('UACP_ACL_DIAGNOSTICS=' + ($record | ConvertTo-Json -Depth 12 -Compress))
+"""
+    source = (
+        "import os\nfrom pathlib import Path\n"
+        "from test_acceptance_assertions import run_powershell_helpers\n"
+        "pytest_plugins = ['test_acceptance_assertions']\n"
+        "def test_retention_case(tmp_path):\n"
+        f"    result = run_powershell_helpers(os.environ['UACP_RETENTION_RUNTIME'], tmp_path, {command!r})\n"
+        "    print(result.stdout)\n"
+        "    assert result.returncode == 0, result.stdout + result.stderr\n"
+        "    raw = next(line.removeprefix('UACP_ACL_DIAGNOSTICS=') for line in result.stdout.splitlines() if line.startswith('UACP_ACL_DIAGNOSTICS='))\n"
+        "    Path(os.environ['UACP_RETENTION_ORIGINAL']).write_text(raw, encoding='utf-8')\n"
+        f"    assert {outcome == 'pass'!r}, 'deliberate post-capture assertion failure'\n"
+    )
+    test_file = tmp_path / "test_retention_case.py"
+    test_file.write_text(source, encoding="utf-8")
+    environment = {**os.environ, "UACP_RETENTION_RUNTIME": powershell_runtime,
+                   "UACP_RETENTION_ORIGINAL": str(tmp_path / "original-stdout-body.txt"),
+                   "UACP_TEST_DIAGNOSTICS_BASE": str(tmp_path / "retained")}
+    environment["PYTHONPATH"] = str(Path(__file__).parent) + os.pathsep + environment.get("PYTHONPATH", "")
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", str(test_file)], env=environment,
+        capture_output=True, text=True, timeout=45, check=False,
+    )
+    assert result.returncode == (0 if outcome == "pass" else 1), result.stdout + result.stderr
+    if outcome == "pass":
+        assert "UACP_ACL_DIAGNOSTICS=" not in result.stdout
+    directory = tmp_path / "retained" / diagnostic_directory_name()
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["identities_complete"] and manifest["retention_errors"] == []
+    assert len(manifest["entries"]) == 1
+    entry = manifest["entries"][0]
+    raw = (directory / entry["record_file"]).read_bytes()
+    assert raw == (tmp_path / "original-stdout-body.txt").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == entry["record_sha256"]
+    assert json.loads(raw)["snapshots"][0]["generation"] == 0
 
 
 @pytest.mark.parametrize("layout", ("inherited", "protected_parent", "protected_file"))
