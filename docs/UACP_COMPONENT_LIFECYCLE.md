@@ -46,6 +46,18 @@ The reported Windows long-temporary-path worker failure remains unresolved;
 refusal tests use default pytest temporary paths without a short-path workaround
 and do not establish restricted launch support at those paths.
 
+### Authority record and static-validation core
+
+Strict candidate/evidence schemas and a separate service-internal
+`authority.sqlite3` store are available for development fixtures. Bounded inventory
+bytes, declared environment, policy and toolchain digests bind single-use jobs
+and exact-report review challenges. Local inventory/Python syntax checks never
+import candidates; required scanner, behavioral and runtime checks remain
+incomplete. Rejection/change-request records never grant positive approval.
+The core supplies no native transport or verified storage protection; synthetic
+identities do not establish deployment acceptance. Generated operations remain
+disabled.
+
 ## Supported Scope
 
 The first milestone supports one executable skill runner type. It must demonstrate:

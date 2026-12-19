@@ -155,7 +155,7 @@
     </div>
 
     <div class="map-frame" id="current-map">
-    <svg id="architecture-svg" viewBox="0 0 1280 980" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="universal-agent-control-plane-title universal-agent-control-plane-desc">
+    <svg id="architecture-svg" viewBox="0 0 1280 1020" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="universal-agent-control-plane-title universal-agent-control-plane-desc">
       <title id="universal-agent-control-plane-title">Universal Agent Control Plane</title>
       <desc id="universal-agent-control-plane-desc">Implemented architecture showing one canonical registry feeding MCP runtime services and an idempotent global installer that links canonical registry content into user-level agent scopes while project files retain highest precedence. VS Code also connects to five workspace-configured external MCP servers. A localhost-only REST gateway is marked as a trust boundary, and agent host lifecycle hooks return into a shared hook dispatcher that journals session history.</desc>
       <defs>
@@ -346,6 +346,10 @@
 <text x="40" y="935" font-size="12" fill="#4f5d75">Shared interfaces, not identical model decisions. In-process timeouts may leave a handler running; no automatic write retries.</text>
 </g>
 
+<g id="authority-core-development" font-family="sans-serif">
+<text x="40" y="968" font-size="12" fill="#2d3142">Authority core development: bound inventories and service-internal SQLite jobs, evidence and review records.</text>
+<text x="40" y="992" font-size="12" fill="#4f5d75">Native identity/IPC and protected deployment remain planned. All positive generated operations remain disabled.</text>
+</g>
 </svg>
     </div>
 

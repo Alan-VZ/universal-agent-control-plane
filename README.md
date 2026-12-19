@@ -97,6 +97,17 @@ boundaries and the independent-consumer lifecycle are implemented and verified.
 It does not provision accounts, ACLs or firewall rules. Pages publication remains
 independent and pending.
 
+### Authority record core (development)
+
+The authority record and static-validation core is available for development
+fixtures. Strict schemas bind candidate bytes, declared environments, policy and
+toolchain identity to single-use jobs and exact-report reviewer challenges.
+Combined environment/capability metadata is limited to 16 KiB of ASCII-escaped
+UTF-8 JSON. Inventory/Python syntax checks do not execute candidates; missing
+scanner, behavior and runtime checks remain incomplete. Positive approval and
+activation remain disabled. Native service authentication, transport and protected
+deployment are not provided by this core snapshot.
+
 ## Repository map
 
 ```text
@@ -137,9 +148,12 @@ universal-agent-control-plane/
 ├── src/
 │   └── universal_agent_control_plane/
 │       ├── api.py
+│       ├── authority.py
+│       ├── authority_models.py
 │       ├── cli.py
 │       ├── component_lifecycle.py
 │       ├── component_models.py
+│       ├── component_validation.py
 │       ├── component_worker.py
 │       ├── execution.py
 │       ├── global_install.py
@@ -157,6 +171,7 @@ universal-agent-control-plane/
 │           └── session_journal.py
 └── tests/
     ├── test_api.py
+    ├── test_authority.py
     ├── test_component_lifecycle.py
     ├── test_execution.py
     ├── test_global_install.py
@@ -174,6 +189,8 @@ skill and prompt, SQLite-backed shared state, VS Code configuration, and focused
 
 | Component | Responsibility |
 | --- | --- |
+| Authority record core (development) | Service-internal inventory, validation and review records; fixture-tested, not a protected deployment |
+| Static validator (development) | Content-bound inventory/Python syntax checks without candidate execution; scanner, behavior and runtime checks remain unperformed |
 | Canonical registry | Versioned source for instructions, skills, prompt templates, manifests, and compatibility metadata |
 | Registry resolver | Loads manifests and profiles, validates instruction/skill/prompt paths, and resolves the default profile; host-native project precedence remains outside UACP |
 | MCP gateway | Exposes standard MCP tools, prompts, and resources over `stdio` and Streamable HTTP |

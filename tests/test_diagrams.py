@@ -23,7 +23,7 @@ def test_architecture_maps_include_universal_tool_flow():
             assert reference in ids
         text = " ".join(svg.itertext())
         assert "UACP ToolGateway" in text and "safe replay" in text
-        assert svg.attrib["viewBox"] == "0 0 1280 980"
+        assert svg.attrib["viewBox"] == "0 0 1280 1020"
     assert "github.com/Alan-VZ/universal-agent-control-plane/blob/main/docs/tool-gateway.md" in html
 
 

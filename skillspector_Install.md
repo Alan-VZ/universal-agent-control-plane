@@ -21,7 +21,7 @@ integration behavior:
 | --- | --- |
 | SkillSpector CLI installation guide | Implemented documentation |
 | Static and semantic scan commands | Implemented upstream; UACP integration is planned |
-| Machine-readable scan reports | Implemented upstream; UACP parser and trusted scanner execution remain planned |
+| Machine-readable scan reports | Implemented upstream; bounded UACP CLI parser exists; trusted scanner execution remains planned |
 | MCP scan server | Implemented upstream; UACP registration is planned |
 | UACP pre-import approval enforcement | Planned |
 | UACP runtime capability enforcement | Planned |
@@ -174,6 +174,16 @@ Scan the whole skill directory: `SKILL.md`, scripts, templates, nested resources
 hooks, MCP declarations, and plugin or instruction files can all affect behavior.
 
 ## Automated Scan Gate
+
+### UACP parser development status
+
+A bounded CLI report parser checks the success/completeness/mode/risk/`issues`
+fields below. Parser success does not establish evidence provenance. The
+development validation core performs inventory/Python syntax checks without
+executing candidates. Required scanner, behavioral and runtime checks remain
+`Not run`, so default aggregate validation is `Incomplete`. No real scanner or
+hosted analysis is invoked. Native service authentication and evidence transport
+are not implemented by this core snapshot.
 
 On Windows, omit `--output` and capture the fresh JSON stdout from one invocation.
 PowerShell 5.1 and 7 handle native output differently, so the integrating program

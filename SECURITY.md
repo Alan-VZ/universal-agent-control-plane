@@ -50,6 +50,13 @@ retained for inspection; they do not establish a protected authority or immutabl
 storage boundary. This does not stop workers already launched by older code,
 undo their effects, or secure the unchanged allow-listed runner paths.
 
+The authority record/validation core is service-internal development code.
+Synthetic SID fixtures exercise ownership, exact-content evidence, single-use
+jobs and reviewer challenges; they do not authenticate a real Windows caller or
+protect storage. Static parsing is not scanner execution or runtime attestation.
+Positive approval remains disabled. Native transport and protected service
+deployment are still required before treating these records as a trust boundary.
+
 ToolGateway handlers are host-registered code. Callers select allowed tools and
 credentials, and host implementations remain responsible for permissions. Gateway
 limits, replay controls and SQLite records do not create a sandbox or guarantee
