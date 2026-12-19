@@ -58,7 +58,68 @@
     svg {
       display: block;
       width: 100%;
-      min-width: 960px;
+      max-width: none;
+    }
+
+    .view-links,
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+
+    .view-links a,
+    .toolbar button {
+      border: 1px solid rgba(45,49,66,0.18);
+      border-radius: 6px;
+      background: #fff;
+      color: var(--link);
+      font: 500 12px/1.2 var(--sans);
+      padding: 8px 10px;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    .map-frame {
+      overflow: auto;
+      border: 1px solid rgba(45,49,66,0.12);
+      border-radius: 8px;
+      background: #fff;
+    }
+
+    #current-map {
+      min-height: 600px;
+    }
+
+    .planned {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 16px;
+    }
+
+    .planned article {
+      border: 1px solid rgba(45,49,66,0.14);
+      border-radius: 8px;
+      background: #fff;
+      padding: 14px;
+    }
+
+    .planned h2 {
+      margin-bottom: 6px;
+      font: 400 20px/1.2 var(--serif);
+    }
+
+    .planned p {
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .planned a {
+      color: var(--link);
     }
 
     footer {
@@ -76,11 +137,25 @@
 </head>
 <body>
   <main>
-    <p class="eyebrow">Architecture · Runtime + global distribution</p>
+    <p class="eyebrow">Architecture · Implemented runtime + planned lifecycle</p>
     <h1>Universal Agent Control Plane</h1>
-    <p class="subtitle">One canonical registry powers native MCP and a safe global installer that projects instructions, live skill links, and merged user-level MCP configuration to every project.</p>
+    <p class="subtitle">Positive generated operations remain disabled. Implemented surfaces provide registry, native MCP/HTTP, hooks, global distribution, state/audit and reusable tools. Planned lifecycle controls are shown separately and are not implemented as shown.</p>
 
-    <svg viewBox="0 0 1280 980" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="universal-agent-control-plane-title universal-agent-control-plane-desc">
+    <div class="view-links">
+      <a href="universal-agent-control-plane.svg">Open full-size SVG</a>
+      <a href="https://github.com/Alan-VZ/universal-agent-control-plane/blob/main/docs/tool-gateway.md">ToolGateway guide</a>
+      <a href="https://github.com/Alan-VZ/universal-agent-control-plane/blob/main/skillspector_Install.md">SkillSpector guide</a>
+      <a href="https://github.com/Alan-VZ/universal-agent-control-plane/blob/main/docs/UACP_UMBILICAL.md">Umbilical contract</a>
+      <a href="https://github.com/Alan-VZ/universal-agent-control-plane/blob/main/docs/UACP_COMPONENT_LIFECYCLE.md">Lifecycle design</a>
+    </div>
+    <div class="toolbar" aria-label="Architecture map controls">
+      <button type="button" data-scale="1">Fit</button>
+      <button type="button" data-scale="1.25">125%</button>
+      <button type="button" data-scale="1.5">150%</button>
+    </div>
+
+    <div class="map-frame" id="current-map">
+    <svg id="architecture-svg" viewBox="0 0 1280 980" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="universal-agent-control-plane-title universal-agent-control-plane-desc">
       <title id="universal-agent-control-plane-title">Universal Agent Control Plane</title>
       <desc id="universal-agent-control-plane-desc">Implemented architecture showing one canonical registry feeding MCP runtime services and an idempotent global installer that links canonical registry content into user-level agent scopes while project files retain highest precedence. VS Code also connects to five workspace-configured external MCP servers. A localhost-only REST gateway is marked as a trust boundary, and agent host lifecycle hooks return into a shared hook dispatcher that journals session history.</desc>
       <defs>
@@ -225,8 +300,8 @@
       <text x="1080" y="240" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">VS Code + Copilot</text>
       <text x="1080" y="260" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">UACP + 5 external MCP servers</text>
       <line x1="984" y1="288" x2="1176" y2="288" stroke="rgba(45,49,66,0.12)" stroke-width="0.8"/>
-      <text x="1080" y="328" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Claude + Codex + Skills</text>
-      <text x="1080" y="348" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">~/.claude · ~/.copilot · ~/.codex · ~/.agents</text>
+      <text x="1080" y="328" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Claude + Codex + independent consumers</text>
+      <text x="1080" y="348" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">~/.claude · ~/.codex · MCP/HTTP/CLI · Umbilical</text>
       <line x1="984" y1="376" x2="1176" y2="376" stroke="rgba(45,49,66,0.12)" stroke-width="0.8"/>
       <text x="1080" y="416" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Project Overrides</text>
       <text x="1080" y="436" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">.github · AGENTS.md · .claude</text>
@@ -270,10 +345,41 @@
 <text x="980" y="843" font-size="14" fill="#2d3142">Host tools / external MCP tools</text><text x="980" y="868" font-size="11" fill="#4f5d75">Math · search · fetch · files · extraction</text>
 <text x="40" y="935" font-size="12" fill="#4f5d75">Shared interfaces, not identical model decisions. In-process timeouts may leave a handler running; no automatic write retries.</text>
 </g>
-</svg>
 
-    <footer>Architecture map · runtime + global distribution + workspace MCP integrations + universal hooks · doc-wide · mixed audience · static HTML · updated 2026-11-17</footer>
-  <p>New shared tool contracts and transport: <a href="tool-gateway.md">ToolGateway API, limits, Playpen integration and credits</a>.</p>
+</svg>
+    </div>
+
+    <p class="eyebrow">Planned lifecycle — not enabled</p>
+    <section class="planned" aria-labelledby="planned-title">
+      <article>
+        <h2 id="planned-title">Candidate and validation</h2>
+        <p>Quarantine and freeze candidates outside active discovery, then scan and test the complete inventory.</p>
+      </article>
+      <article>
+        <h2>Review and approval</h2>
+        <p>Bind the standard report to exact content, environment, capabilities and a trusted approval origin.</p>
+      </article>
+      <article>
+        <h2>Publish and execute</h2>
+        <p>Publish one immutable version, record the authoritative active state, and dispatch exact-version work to a restricted worker.</p>
+      </article>
+      <article>
+        <h2>Revoke and recover</h2>
+        <p>Stop further dispatch, terminate or stop worker reuse, record outcomes and preserve rollback identity.</p>
+      </article>
+    </section>
+
+    <footer>Architecture map · implemented runtime + planned lifecycle · independent consumers · static SVG with local size controls · updated 2026-12-18</footer>
   </main>
+  <script>
+    const map = document.querySelector("#architecture-svg");
+    for (const button of document.querySelectorAll("[data-scale]")) {
+      button.addEventListener("click", () => {
+        const scale = Number(button.dataset.scale);
+        map.style.width = scale === 1 ? "100%" : `${scale * 100}%`;
+        map.style.maxWidth = "none";
+      });
+    }
+  </script>
 </body>
 </html>

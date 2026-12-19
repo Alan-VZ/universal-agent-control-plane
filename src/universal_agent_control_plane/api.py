@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+from pathlib import Path
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -14,7 +15,8 @@ from .hooks import HookError
 from .logging_config import configure_logging
 from .orchestration import AgentTarget
 from .registry import RegistryError
-from .server import DATA_DIR, executor, hooks, mcp, orchestrator, registry, state
+from .server import DATA_DIR, executor, hooks, lifecycle, mcp, orchestrator, registry, state
+from .component_lifecycle import LifecycleError
 
 logger = logging.getLogger(__name__)
 mcp_app = mcp.streamable_http_app(
@@ -53,7 +55,32 @@ class OrchestrationRequest(SkillRequest):
     target: AgentTarget
 
 
-def _bad_request(exc: ValueError) -> HTTPException:
+class LifecycleCandidateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    source_path: str = Field(min_length=1)
+    source_revision: str = "local"
+    runner_module: str | None = None
+    runner_function: str | None = None
+    environment_identity: dict[str, Any] = Field(default_factory=dict)
+    requested_capabilities: dict[str, Any] = Field(default_factory=dict)
+
+
+class LifecycleValidationRequest(BaseModel):
+    candidate_id: str = Field(min_length=1)
+    status: str = Field(description="Caller-submitted claim, not authoritative validation")
+    evidence: dict[str, Any] = Field(default_factory=dict)
+
+
+class LifecycleCandidateActionRequest(BaseModel):
+    candidate_id: str = Field(min_length=1)
+
+
+class LifecycleExecuteRequest(BaseModel):
+    candidate_id: str = Field(min_length=1)
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+def _bad_request(exc: Exception) -> HTTPException:
     return HTTPException(status_code=400, detail=str(exc))
 
 
@@ -119,6 +146,74 @@ def route(request: OrchestrationRequest) -> dict[str, Any]:
     try:
         return orchestrator.route(request.target, request.skill, request.payload)
     except (RegistryError, ValueError) as exc:
+        raise _bad_request(exc) from exc
+
+
+@app.post("/lifecycle/candidates")
+def lifecycle_submit(request: LifecycleCandidateRequest) -> dict[str, Any]:
+    try:
+        candidate = lifecycle.create_candidate(
+            name=request.name,
+            component_type="runner",
+            source_revision=request.source_revision,
+            source_path=Path(request.source_path),
+            environment_identity=request.environment_identity,
+            requested_capabilities=request.requested_capabilities,
+            runner_module=request.runner_module,
+            runner_function=request.runner_function,
+        )
+        return candidate.to_dict()
+    except (LifecycleError, ValueError, OSError) as exc:
+        raise _bad_request(exc) from exc
+
+
+@app.post("/lifecycle/validate")
+def lifecycle_validate(request: LifecycleValidationRequest) -> dict[str, Any]:
+    """Submit unverified evidence; no approval eligibility is granted."""
+    try:
+        return lifecycle.store_validation(
+            request.candidate_id,
+            request.status,
+            request.evidence,
+        )
+    except (LifecycleError, ValueError) as exc:
+        raise _bad_request(exc) from exc
+
+
+@app.get("/lifecycle/candidates/{candidate_id}")
+def lifecycle_status(candidate_id: str) -> dict[str, Any]:
+    try:
+        return lifecycle.status(candidate_id)
+    except LifecycleError as exc:
+        raise _bad_request(exc) from exc
+
+
+@app.post("/lifecycle/activate")
+def lifecycle_activate(request: LifecycleCandidateActionRequest) -> dict[str, Any]:
+    """Disabled: generated publication and activation are refused."""
+    try:
+        return lifecycle.publish(
+            request.candidate_id,
+            lifecycle.restriction_verifier,
+        ).to_dict()
+    except (LifecycleError, ValueError, OSError) as exc:
+        raise _bad_request(exc) from exc
+
+
+@app.post("/lifecycle/execute")
+def lifecycle_execute(request: LifecycleExecuteRequest) -> dict[str, Any]:
+    """Disabled: generated execution is refused, including historical activations."""
+    try:
+        return lifecycle.execute(request.candidate_id, request.payload)
+    except (LifecycleError, ValueError) as exc:
+        raise _bad_request(exc) from exc
+
+
+@app.post("/lifecycle/revoke")
+def lifecycle_revoke(request: LifecycleCandidateActionRequest) -> dict[str, Any]:
+    try:
+        return lifecycle.revoke(request.candidate_id)
+    except LifecycleError as exc:
         raise _bad_request(exc) from exc
 
 

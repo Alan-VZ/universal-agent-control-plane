@@ -15,6 +15,10 @@ from .logging_config import configure_logging
 from .orchestration import AgentTarget, Orchestrator
 from .registry import Registry, RegistryError
 from .storage import StateStore
+from .component_lifecycle import (
+    ComponentLifecycleStore,
+    LifecycleError,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_ROOT = Path(os.environ.get("UACP_REGISTRY_ROOT", PROJECT_ROOT / "registry"))
@@ -25,6 +29,7 @@ state = StateStore(DATA_DIR)
 executor = SkillExecutor(registry, state)
 orchestrator = Orchestrator(executor)
 hooks = HookDispatcher(registry, executor, state)
+lifecycle = ComponentLifecycleStore(DATA_DIR)
 mcp = MCPServer("Universal Agent Control Plane")
 logger = logging.getLogger(__name__)
 
@@ -616,6 +621,118 @@ def state_put(
         extra={"fields": {"namespace": namespace, "key": key}},
     )
     return StatePutResult.model_validate(result)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
+def lifecycle_submit_candidate(
+    name: Annotated[str, Field(min_length=1, max_length=128)],
+    source_path: Annotated[str, Field(min_length=1)],
+    source_revision: Annotated[str, Field(min_length=1)] = "local",
+    runner_module: Annotated[str | None, Field()] = None,
+    runner_function: Annotated[str | None, Field()] = None,
+    environment_identity: Annotated[dict[str, Any], Field()] = {},
+    requested_capabilities: Annotated[dict[str, Any], Field()] = {},
+) -> dict[str, Any]:
+    """Submit a runner candidate to UACP quarantine."""
+    candidate = lifecycle.create_candidate(
+        name=name,
+        component_type="runner",
+        source_revision=source_revision,
+        source_path=Path(source_path),
+        environment_identity=environment_identity,
+        requested_capabilities=requested_capabilities,
+        runner_module=runner_module,
+        runner_function=runner_function,
+    )
+    return candidate.to_dict()
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
+def lifecycle_record_validation(
+    candidate_id: Annotated[str, Field(min_length=1)],
+    status: Annotated[
+        str,
+        Field(description="Unverified claim: Passed, Failed, Incomplete, Not run, or Not applicable"),
+    ],
+    evidence: Annotated[dict[str, Any], Field()] = {},
+) -> dict[str, Any]:
+    """Submit unverified evidence; the report remains Incomplete and ineligible."""
+    return lifecycle.store_validation(candidate_id, status, evidence)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
+def lifecycle_status(
+    candidate_id: Annotated[str, Field(min_length=1)],
+) -> dict[str, Any]:
+    """Read candidate, report, approval and activation status."""
+    return lifecycle.status(candidate_id)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
+def lifecycle_activate(
+    candidate_id: Annotated[str, Field(min_length=1)],
+) -> dict[str, Any]:
+    """Disabled: generated publication and activation are unconditionally refused."""
+    return lifecycle.publish(candidate_id, lifecycle.restriction_verifier).to_dict()
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
+    )
+)
+def lifecycle_execute(
+    candidate_id: Annotated[str, Field(min_length=1)],
+    payload: Annotated[dict[str, Any], Field()],
+) -> dict[str, Any]:
+    """Disabled: generated execution is unconditionally refused."""
+    return lifecycle.execute(candidate_id, payload)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
+def lifecycle_revoke(
+    candidate_id: Annotated[str, Field(min_length=1)],
+) -> dict[str, Any]:
+    """Revoke an active lifecycle candidate."""
+    return lifecycle.revoke(candidate_id)
 
 
 def main() -> None:

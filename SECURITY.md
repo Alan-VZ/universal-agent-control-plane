@@ -28,3 +28,29 @@ authorization, TLS, origin validation, and appropriate network controls.
 
 Skill runners are executable code. Review registry changes before installation and only
 allow runners from trusted sources.
+
+## Executable skill and tool boundaries
+
+The current allow-listed runner mechanism validates runner references and records
+source digests after loading/reloading. It does not provide pre-import approval,
+per-client authorization, filesystem/network capability enforcement, or a process
+sandbox.
+
+Do not treat audit digests, source hashes, or MCP transport annotations as evidence
+that untrusted code is contained. The planned [component lifecycle](docs/UACP_COMPONENT_LIFECYCLE.md)
+defines immutable publication, approval, worker restrictions, revocation and
+recovery; these controls are not implemented as a substitute for this boundary.
+
+The generated-runner lifecycle slice is containment only. New approval,
+publication and execution are unconditionally disabled through the shared store,
+CLI, MCP, REST and direct worker entry point. Environment assertions and injected
+restriction callbacks cannot enable execution. Submitted validation and historical
+passing reports are unverified, not approval prerequisites. Existing records are
+retained for inspection; they do not establish a protected authority or immutable
+storage boundary. This does not stop workers already launched by older code,
+undo their effects, or secure the unchanged allow-listed runner paths.
+
+ToolGateway handlers are host-registered code. Callers select allowed tools and
+credentials, and host implementations remain responsible for permissions. Gateway
+limits, replay controls and SQLite records do not create a sandbox or guarantee
+rollback.

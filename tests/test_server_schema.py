@@ -43,3 +43,7 @@ def test_mcp_outputs_expose_stable_properties() -> None:
         "key",
         "value",
     }
+    assert "lifecycle_submit_candidate" in schemas
+    assert "lifecycle_status" in schemas
+    assert "lifecycle_execute" in schemas
+    assert "lifecycle_approve" not in schemas
