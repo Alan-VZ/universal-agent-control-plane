@@ -164,6 +164,27 @@ writers; this correction has not been tested in hosted CI. Generated operations
 stay disabled. Provisioning requires separate cloud-run authorization and must
 never be performed on the developer's computer.
 
+[Native run 50680102999](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50680102999)
+tested `a4f46bc29f070c8271165d7f34a2ffd2d617cd94` but did not reach P01 or test
+the Windows-ancestor policy. It stopped at two harness defects: old source-baseline
+guards rejected the intended source revision, and early finalization attempted to
+retain evidence before the evidence directory was protected. The writer refusal
+remained intact. No native observations or cleanup evidence were established.
+The harness correction is being reviewed locally; no rerun has been authorized
+by this finding. The historical baseline, pinned approved source revision, tested
+checkout SHA and full PowerShell runtime metadata remain separate evidence fields.
+The evidence admission helper is top-level and precedes evidence initialization;
+failed admission cannot enter evidence finalization, even for a pre-existing path.
+Ordinary-CI run `50687275091` remains a failed PR-check stage: the pinned
+inventory test required the approved historical commit in shallow PR checkouts,
+and extracted Windows finalization tests omitted new provenance script state.
+The correction makes commit/history and extracted-state prerequisites explicit.
+PR 4 remains open and native acceptance remains blocked until ordinary CI passes.
+Ordinary-CI run `50691532007` then showed a cross-platform dependency: all three
+Windows jobs passed 399 tests, but Ubuntu `win32security` import failed in the
+package-inventory test. The inventory is now separated from Windows-only native
+snapshot metadata so it remains reusable and active on both platforms.
+
 An earlier separately authorized attempt, [native run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333),
 tested `8952b57830ebc1a908f35c210dd5369c59436026`. Its fixtures passed (283);
 the native job stopped at `P01-install` during `support_checks`, before publication.

@@ -12,10 +12,32 @@ from pathlib import Path
 from typing import Any
 
 BASELINE = "45e7d67ccd60909dc8bac25924b90845fb152c86"
+APPROVED_SOURCE = "a4f46bc29f070c8271165d7f34a2ffd2d617cd94"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 SID = re.compile(r"S-\d-(?:\d+-)*\d+\Z")
 OUTCOMES = {"pass", "fail", "blocked", "not executed"}
+
+
+def canonical_source_inventory(raw: Any) -> dict[str, str]:
+    """Normalize a package-only Python inventory for structural comparison."""
+    if not isinstance(raw, dict):
+        raise ValueError("Source inventory must be a mapping")
+    inventory: dict[str, str] = {}
+    prefix = "universal_agent_control_plane/"
+    for raw_key, raw_hash in raw.items():
+        if not isinstance(raw_key, str) or not isinstance(raw_hash, str) or not HASH.fullmatch(raw_hash):
+            raise ValueError("Source inventory entries require package-relative paths and SHA-256 values")
+        key = raw_key.replace("\\", "/")
+        if key.startswith(prefix):
+            key = key[len(prefix):]
+        if (not key or key.startswith("/") or key.endswith("/") or
+                "\\" in key or ".." in Path(key).parts or not key.endswith(".py")):
+            raise ValueError("Source inventory contains an invalid or out-of-package path")
+        if key in inventory:
+            raise ValueError("Source inventory contains duplicate normalized paths")
+        inventory[key] = raw_hash
+    return dict(sorted(inventory.items()))
 
 
 @dataclass(frozen=True)
@@ -32,7 +54,7 @@ def catalog() -> list[Assertion]:
     rows = [
         Assertion("P01-install", "coordinator", "production",
                   "Unchanged protected installation and preflight pass",
-                  ("source", "deployment")),
+                  ("source", "source_contract", "deployment")),
     ]
     for role in ("authority", "validator", "consumer", "other", "reviewer", "reviewer_other", "unconfigured"):
         rows.append(Assertion(f"P02-{role}", role, "production",
@@ -138,7 +160,31 @@ def validate_report(raw: dict[str, Any], root: Path, sha: str) -> dict[str, Any]
     if any(identities.get(role) in {"S-1-5-18", "S-1-5-32-544"} for role in expected_roles - {"coordinator"}):
         errors.append("System/Administrators cannot be application roles")
     if not SHA.fullmatch(sha) or raw.get("sha") != sha or raw.get("baseline") != BASELINE:
-        errors.append("Exact reviewed SHA and production baseline required")
+        errors.append("Exact reviewed SHA and historical production baseline required")
+    if raw.get("approved_source_revision") != APPROVED_SOURCE:
+        errors.append("Pinned approved production source revision required")
+    if raw.get("tested_checkout_sha") != sha:
+        errors.append("Exact tested checkout SHA is required separately from the approved source")
+    source_contract = raw.get("source_contract")
+    if not isinstance(source_contract, dict):
+        errors.append("Source contract provenance is required")
+    else:
+        if source_contract.get("historical_baseline") != BASELINE:
+            errors.append("Source contract has the wrong historical baseline")
+        if source_contract.get("approved_source_revision") != APPROVED_SOURCE:
+            errors.append("Source contract has the wrong approved source revision")
+        if source_contract.get("checked_out_sha") != sha:
+            errors.append("Source contract checkout SHA differs from the tested SHA")
+        if source_contract.get("source_guard") != "pass":
+            errors.append("Pinned source guard did not pass")
+        if source_contract.get("working_tree_matches_approved_revision") is not True:
+            errors.append("Working-tree source does not match the pinned approved source")
+        if source_contract.get("committed_checkout_matches_approved_revision") is not True:
+            errors.append("Committed checkout source does not match the pinned approved source")
+        if source_contract.get("installed_source_matches_approved_revision") is not True:
+            errors.append("Installed source does not match the pinned approved source")
+        if source_contract.get("untracked_source_files"):
+            errors.append("Untracked source files are prohibited")
     if raw.get("fixture_result") != "success" or raw.get("execution_kind") != "native":
         errors.append("Passing fixtures and native execution classification required")
     if raw.get("production_checkpoint_passed") is not True:
@@ -175,6 +221,56 @@ def validate_report(raw: dict[str, Any], root: Path, sha: str) -> dict[str, Any]
                 kinds = _evidence(root, row.get("evidence"))
                 if not set(spec.required_evidence).issubset(kinds):
                     problems.append("Missing required evidence kinds")
+                if spec.id == "P01-install":
+                    refs = {
+                        reference["kind"]: reference
+                        for reference in row["evidence"]
+                        if isinstance(reference, dict)
+                    }
+                    source_ref = refs.get("source")
+                    contract_ref = refs.get("source_contract")
+                    deployment_ref = refs.get("deployment")
+                    if source_ref is None or contract_ref is None or deployment_ref is None:
+                        problems.append("P01 source or provenance proof reference is missing")
+                    else:
+                        source_proof = json.loads(
+                            (root / source_ref["path"]).read_text(encoding="utf-8-sig")
+                        )
+                        proof_contract = json.loads(
+                            (root / contract_ref["path"]).read_text(encoding="utf-8-sig")
+                        )
+                        deployment_proof = json.loads(
+                            (root / deployment_ref["path"]).read_text(encoding="utf-8-sig")
+                        )
+                        if not isinstance(source_proof, dict) or not isinstance(source_proof.get("files"), dict):
+                            problems.append("P01 installed source proof is missing or malformed")
+                        if not isinstance(proof_contract, dict):
+                            problems.append("P01 source contract proof is missing")
+                        elif (
+                            proof_contract.get("historical_baseline") != BASELINE
+                            or proof_contract.get("approved_source_revision") != APPROVED_SOURCE
+                            or proof_contract.get("checked_out_sha") != sha
+                            or proof_contract.get("source_guard") != "pass"
+                            or proof_contract.get("working_tree_matches_approved_revision") is not True
+                            or proof_contract.get("committed_checkout_matches_approved_revision") is not True
+                            or proof_contract.get("installed_source_matches_approved_revision") is not True
+                            or proof_contract.get("untracked_source_files")
+                        ):
+                            problems.append("P01 source contract proof is mismatched")
+                        if not isinstance(deployment_proof, dict) or not isinstance(
+                            deployment_proof.get("approved_source"), dict
+                        ):
+                            problems.append("P01 approved source inventory is missing")
+                        if isinstance(source_proof, dict) and isinstance(source_proof.get("files"), dict) and isinstance(
+                            deployment_proof, dict
+                        ) and isinstance(deployment_proof.get("approved_source"), dict):
+                            try:
+                                installed = canonical_source_inventory(source_proof["files"])
+                                approved = canonical_source_inventory(deployment_proof["approved_source"])
+                                if installed != approved:
+                                    problems.append("P01 installed and approved source inventories differ")
+                            except (ValueError, TypeError) as exc:
+                                problems.append(str(exc))
             except (ValueError, OSError, TypeError) as exc:
                 problems.append(str(exc))
         if problems:
@@ -185,6 +281,8 @@ def validate_report(raw: dict[str, Any], root: Path, sha: str) -> dict[str, Any]
         rows.append({**asdict(spec), "outcome": outcome, "problems": problems,
                      "observed_sid": row.get("observed_sid") if row else None})
     return {"schema_version": 1, "sha": sha, "baseline": BASELINE,
+            "approved_source_revision": APPROVED_SOURCE, "tested_checkout_sha": sha,
+            "source_contract": source_contract if isinstance(source_contract, dict) else {},
             "eligible_for_acceptance": not errors, "errors": errors, "assertions": rows,
             "generated_operations_enabled": False}
 
@@ -203,6 +301,8 @@ def result_index(report: dict[str, Any], sha: str, fixture_result: str,
         raise ValueError("All assertions, cleanup and fixtures must pass")
     rows = report.get("assertions", [])
     if (report.get("schema_version") != 1 or report.get("baseline") != BASELINE
+            or report.get("approved_source_revision") != APPROVED_SOURCE
+            or report.get("tested_checkout_sha") != sha
             or report.get("errors") != [] or report.get("generated_operations_enabled") is not False
             or not isinstance(rows, list) or len(rows) != len(catalog())
             or {row["id"] for row in rows} != {row.id for row in catalog()}
@@ -210,7 +310,9 @@ def result_index(report: dict[str, Any], sha: str, fixture_result: str,
         raise ValueError("Final index requires the complete validated assertion report")
     upload_receipt("success", fixture["id"], fixture["digest"])
     upload_receipt("success", evidence["id"], evidence["digest"])
-    return {"sha": sha, "baseline": BASELINE, "eligible_for_acceptance": True,
+    return {"sha": sha, "baseline": BASELINE,
+            "approved_source_revision": APPROVED_SOURCE, "tested_checkout_sha": sha,
+            "eligible_for_acceptance": True,
             "fixtures": fixture, "evidence": evidence, "generated_operations_enabled": False}
 
 
@@ -265,7 +367,10 @@ def main() -> None:
             args.output.write_text(json.dumps(result, indent=2), encoding="utf-8")
             return
         receipt = upload_receipt(args.index_outcome, args.index_id, args.index_digest)
-        if raw.get("eligible_for_acceptance") is not True or raw.get("sha") != args.sha:
+        if (raw.get("eligible_for_acceptance") is not True or raw.get("sha") != args.sha
+                or raw.get("baseline") != BASELINE
+                or raw.get("approved_source_revision") != APPROVED_SOURCE
+                or raw.get("tested_checkout_sha") != args.sha):
             raise ValueError("Index does not permit acceptance of this SHA")
         if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_SHA") != args.sha
                 or os.environ.get("GITHUB_REPOSITORY") != "Alan-VZ/universal-agent-control-plane"

@@ -66,6 +66,17 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Verify pinned approved source revision
+        shell: bash
+        env:
+          APPROVED_SOURCE_REVISION: a4f46bc29f070c8271165d7f34a2ffd2d617cd94
+        run: |
+          set -e
+          git fetch --no-tags --depth=1 origin "$APPROVED_SOURCE_REVISION"
+          git cat-file -e "${APPROVED_SOURCE_REVISION}^{commit}"
 
       - name: Set up Python
         uses: actions/setup-python@v6

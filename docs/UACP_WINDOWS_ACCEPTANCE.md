@@ -854,6 +854,47 @@ Never run the coordinator on the laptop, including as a substitute for cloud tes
 
 ## Runtime and boundaries
 
+- **Run `50680102999` harness finding:** This attempt tested
+  `a4f46bc29f070c8271165d7f34a2ffd2d617cd94` but did not reach P01 or production
+  Windows-ancestor verification. Its fixture guard pinned the historical source
+  baseline instead of the independently approved ancestor-policy source, so it
+  rejected the intended `src` change before tests ran. The native coordinator
+  was then refused by fixture failure and attempted finalization before protecting
+  the evidence directory. The writer correctly refused the inherited `S-1-3-0`
+  mutation grant; no bypass or SID broadening is permitted. Downloaded artifacts
+  contain only collection-failure and final-index records. Native observations,
+  creation journal, cleanup evidence and P01 were not established. A successful
+  corrected harness run will retain the historical baseline and pinned approved
+  source revision as separate provenance fields.
+
+- **Run `50687275091` ordinary-CI correction:** This PR CI run did not dispatch
+  native acceptance. Ubuntu 3.10/3.12/3.13 failed only when the pinned-inventory
+  regression could not find the approved historical commit in a shallow checkout.
+  Windows 3.10/3.12/3.13 exposed missing extracted-finalization script state.
+  These are test-harness defects, not native deployment observations. Ordinary
+  matrix checkouts now obtain full history and explicitly verify the fixed commit;
+  extracted PowerShell helpers initialize only required provenance variables
+  from coordinator AST assignments. PR 4 remains open and the review branch
+  remains unchanged until ordinary CI passes.
+
+- **Admission correction:** `Test-UacpExecutionAdmission` is a top-level coordinator
+  function and runs before evidence creation or ACL changes. Successful admission
+  is required before evidence initialization, and successful initialization is
+  required before final evidence writes. Invalid context, including a pre-existing
+  caller-supplied evidence directory, cannot reach writer finalization. Regressions
+  use fresh PowerShell subprocesses and verify top-level AST scope, nonzero exit,
+  unchanged sentinel content/ACLs and no new evidence files.
+
+- **Run `50691532007` cross-platform inventory finding:** All three Windows jobs
+  passed 399 tests, but the Ubuntu jobs reached the pinned inventory test and
+  failed because `source_snapshot()` imported Windows-only `win32security`.
+  Package `.py` inventory collection is now platform-independent and shared by
+  native snapshot metadata and the pinned-source regression. It keeps normalized
+  `/` keys, `.py` scope, newline normalization and SHA-256 hashes. Ubuntu and
+  Windows retain changed/removed/new negative checks, and a fresh subprocess
+  refuses Windows-only imports. PR 4 remains open; native acceptance remains
+  blocked.
+
 - Runner: `windows-2025`, x64; record its actual mutable image version.
 - CPython: official NuGet `python` 3.12.10, complete `tools` tree copied beneath
   `C:\Program Files\UACP\Python`. Archive SHA-256:
