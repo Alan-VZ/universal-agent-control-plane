@@ -310,6 +310,7 @@ public sealed class UacpJsonPublication : IDisposable {
     [DllImport("advapi32.dll")] static extern bool GetSecurityDescriptorDacl(IntPtr descriptor,out bool present,out IntPtr dacl,out bool defaulted);
     [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr LocalFree(IntPtr memory);
     readonly List<Microsoft.Win32.SafeHandles.SafeFileHandle> directories=new List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
+    readonly List<string> directoryPaths=new List<string>();
     Microsoft.Win32.SafeHandles.SafeFileHandle guard,stage;
     RawSecurityDescriptor expected;
     byte[] payload;
@@ -394,7 +395,11 @@ public sealed class UacpJsonPublication : IDisposable {
             throw new InvalidOperationException("Reparse, encrypted or nonregular path unsupported");
         if(!directory && info.links!=1) throw new InvalidOperationException("Multiple links unsupported");
     }
-    static void Trusted(RawSecurityDescriptor descriptor) {
+    static string DirectoryDiagnostic(string destination,string directory,string sid,string mask,string flags) {
+        return "destination="+destination+"; checked_directory="+directory+"; offending_sid="+sid+
+            "; access_mask="+mask+"; ace_flags="+flags;
+    }
+    static void Trusted(RawSecurityDescriptor descriptor,string destination,string directory) {
         string user;
         using(WindowsIdentity identity=WindowsIdentity.GetCurrent()) {
             if(identity.User==null) throw new InvalidOperationException("Current token SID unavailable");
@@ -402,13 +407,22 @@ public sealed class UacpJsonPublication : IDisposable {
         }
         Func<string,bool> trusted=sid=>sid==user || sid=="S-1-5-18" || sid=="S-1-5-32-544";
         if(descriptor.Owner==null || !trusted(descriptor.Owner.Value) || descriptor.DiscretionaryAcl==null)
-            throw new InvalidOperationException("Publication directory ownership/DACL is untrusted");
+            throw new InvalidOperationException("Publication directory ownership/DACL is untrusted; "+
+                DirectoryDiagnostic(destination,directory,
+                    descriptor.Owner==null ? "unavailable" : descriptor.Owner.Value,"unavailable","unavailable"));
         foreach(GenericAce ace in descriptor.DiscretionaryAcl) {
             CommonAce entry=ace as CommonAce;
-            if(entry==null || entry.IsCallback) throw new InvalidOperationException("Unsupported directory ACE");
+            if(entry==null || entry.IsCallback)
+                throw new InvalidOperationException("Unsupported directory ACE; "+
+                    DirectoryDiagnostic(destination,directory,"unavailable","unavailable",
+                        "0x"+((int)ace.AceFlags).ToString("X2")));
             if(entry.AceQualifier==AceQualifier.AccessAllowed && ((uint)entry.AccessMask & 0x500d0156U)!=0 &&
-                !trusted(entry.SecurityIdentifier.Value) && entry.SecurityIdentifier.Value!="S-1-3-4")
-                throw new InvalidOperationException("Untrusted directory mutation grant");
+                !trusted(entry.SecurityIdentifier.Value) && entry.SecurityIdentifier.Value!="S-1-3-4") {
+                throw new InvalidOperationException("Untrusted directory mutation grant; "+
+                    DirectoryDiagnostic(destination,directory,entry.SecurityIdentifier.Value,
+                        "0x"+unchecked((uint)entry.AccessMask).ToString("X8"),
+                        entry.AceFlags.ToString()+" (0x"+((int)entry.AceFlags).ToString("X2")+")"));
+            }
         }
     }
     void ApplySecurity() {
@@ -453,7 +467,8 @@ public sealed class UacpJsonPublication : IDisposable {
         string parent=System.IO.Path.GetDirectoryName(Destination),directory=Root;
         while(true) {
             var handle=Open(directory,DirectoryAccess,DirectoryShare,3,DirectoryFlags);
-            directories.Add(handle); Regular(handle,true); Trusted(Security(handle));
+            directories.Add(handle); directoryPaths.Add(directory);
+            Regular(handle,true); Trusted(Security(handle),Destination,directory);
             if(directory.Equals(parent,StringComparison.OrdinalIgnoreCase)) break;
             string suffix=parent.Substring(directory.Length+1);
             directory=System.IO.Path.Combine(directory,suffix.Split('\\')[0]);
@@ -515,7 +530,10 @@ public sealed class UacpJsonPublication : IDisposable {
         if(!sealedContent || Disposed || PublicationAttempted) Fail("Publication is not ready");
         Phase="prepublication";
         Regular(stage,false);
-        foreach(var directory in directories) { Regular(directory,true); Trusted(Security(directory)); }
+        for(int i=0;i<directories.Count;i++) {
+            Regular(directories[i],true);
+            Trusted(Security(directories[i]),Destination,directoryPaths[i]);
+        }
         if(parentSecurity!=Normalized(Security(directories[directories.Count-1]))) Fail("Parent security changed");
         if(NamedIdentity(Destination)!=initialIdentity) Fail("Conflicting destination identity");
         ApplySecurity();
@@ -1062,9 +1080,6 @@ try {
     }
     $stateAcl = 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1201bf;;;' + $Script:Identities.authority + ')(A;OICIIO;0x1301bf;;;' + $Script:Identities.authority + ')'
     foreach ($role in @('consumer', 'other', 'reviewer', 'reviewer_other', 'unconfigured', 'validator')) { $stateAcl += '(A;;0x1200a0;;;' + $Script:Identities[$role] + ')' }
-    Set-UacpProtection -Path $Script:StateRoot -Sddl $stateAcl
-    New-Item -ItemType Directory -Path (Join-Path $Script:StateRoot 'inventories') -ErrorAction Stop | Out-Null
-    Set-UacpProtection -Path (Join-Path $Script:StateRoot 'inventories') -Sddl ('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;' + $Script:Identities.authority + ')')
     $digest = Invoke-UacpPython -Interpreter $Script:Python -Arguments @('-I', '-B', '-m', 'universal_agent_control_plane.authority_windows', 'toolchain-digest')
     $config = @{ protocol_version = 1; install_root = $Script:InstallRoot; state_root = $Script:StateRoot; authority_sid = $Script:Identities.authority;
                  validator_sid = $Script:Identities.validator; submitter_sids = @($Script:Identities.consumer, $Script:Identities.other);
@@ -1073,6 +1088,9 @@ try {
     $configPath = Join-Path $Script:StateRoot 'authority.json'
     Write-UacpJson -Path $configPath -Value $config
     Set-UacpProtection -Path $configPath -Sddl ('O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)' + $readers.Replace('OICI', ''))
+    Set-UacpProtection -Path $Script:StateRoot -Sddl $stateAcl
+    New-Item -ItemType Directory -Path (Join-Path $Script:StateRoot 'inventories') -ErrorAction Stop | Out-Null
+    Set-UacpProtection -Path (Join-Path $Script:StateRoot 'inventories') -Sddl ('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;' + $Script:Identities.authority + ')')
     $installation = Get-UacpAdministrativeProbe -Action snapshot
     $Script:SourceBefore = $installation.source
     $expectedSourceCode = 'import hashlib,json,pathlib,sys; root=pathlib.Path(sys.argv[1]); print(json.dumps({str(p.relative_to(root)):hashlib.sha256(p.read_bytes().replace(b"\r\n",b"\n")).hexdigest() for p in sorted(root.rglob("*.py"))}))'

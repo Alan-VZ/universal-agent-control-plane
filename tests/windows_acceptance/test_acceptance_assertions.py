@@ -768,18 +768,47 @@ if ($record.errors.Count -or -not $record.checks_complete) { throw 'Native check
 WRITER_SCENARIOS = (
     "managed_owner", "staged_security_failure", "published_verification_failure",
     "indeterminate_publication_failure", "finalization_after_writer_failure",
-    "early_finalization_initializes_helper",
+    "early_finalization_initializes_helper", "directory_trust_refusal", "state_acl_reorder",
 )
 
 POWERSHELL_WRITER_INTEGRATION = POWERSHELL_LIFECYCLE_HELPERS + r"""
 $scenario = $env:UACP_TEST_WRITER_SCENARIO
 $record = @{ evidence_class = 'integrated_writer_not_native_acceptance'; scenario = $scenario;
-    runtime = Get-UacpRuntimeSnapshot -Path $EvidenceRoot; checks_complete = $false; errors = @();
+    runtime = Get-UacpRuntimeSnapshot -Path $EvidenceRoot; checks_complete = $false; fixture_phase = 'setup';
+    errors = @();
     failure = $null; cleanup_errors = @() }
 $Script:LifecycleGeneration = 0
 $path = Join-Path $EvidenceRoot 'writer integration.json'
 $marker = 'UACP_PRIVATE_PAYLOAD_MUST_NOT_BE_STAGED'
+function Restore-UacpTestDirectoryAccess {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (Test-Path -LiteralPath $Path -PathType Container) {
+        $acl = Get-UacpLifecycleDacl -Path $Path
+        $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        try { $sid = $identity.User }
+        finally { $identity.Dispose() }
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $sid, [System.Security.AccessControl.FileSystemRights]::FullControl,
+            [System.Security.AccessControl.AccessControlType]::Allow)))
+        Set-UacpLifecycleDacl -Path $Path -Acl $acl
+    }
+}
 try {
+    $evidenceAcl = Get-UacpLifecycleDacl -Path $EvidenceRoot
+    $evidenceAcl.SetAccessRuleProtection($true, $false)
+    foreach ($rule in @($evidenceAcl.Access)) { $evidenceAcl.RemoveAccessRuleSpecific($rule) }
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    try { $coordinatorSid = $identity.User }
+    finally { $identity.Dispose() }
+    foreach ($trustedSid in @($coordinatorSid,
+        (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')),
+        (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')))) {
+        $evidenceAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $trustedSid, [System.Security.AccessControl.FileSystemRights]::FullControl,
+            [System.Security.AccessControl.AccessControlType]::Allow)))
+    }
+    Set-UacpLifecycleDacl -Path $EvidenceRoot -Acl $evidenceAcl
     if ($scenario -eq 'managed_owner') {
         $Script:InstallRoot = Join-Path $EvidenceRoot 'managed install'
         [System.IO.Directory]::CreateDirectory($Script:InstallRoot) | Out-Null
@@ -851,6 +880,122 @@ try {
         $record.destination_json = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
         $record.temporary_files = @(Get-ChildItem -LiteralPath $EvidenceRoot -Filter '*.tmp' -Recurse |
             ForEach-Object { $_.FullName })
+    } elseif ($scenario -eq 'directory_trust_refusal') {
+        $Script:StateRoot = Join-Path $EvidenceRoot 'service-writable state'
+        [System.IO.Directory]::CreateDirectory($Script:StateRoot) | Out-Null
+        $path = Join-Path $Script:StateRoot 'authority.json'
+        [System.IO.File]::WriteAllText($path, '{"generation":0}', (New-Object System.Text.UTF8Encoding($false)))
+        $sid = 'S-1-5-80-101-102-103-104-105'
+        $acl = Get-UacpLifecycleDacl -Path $Script:StateRoot
+        $acl.SetAccessRuleProtection($true, $false)
+        $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        try { $coordinatorSid = $identity.User }
+        finally { $identity.Dispose() }
+        foreach ($trustedSid in @($coordinatorSid,
+            (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')),
+            (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')))) {
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+                $trustedSid, [System.Security.AccessControl.FileSystemRights]::FullControl,
+                [System.Security.AccessControl.AccessControlType]::Allow)))
+        }
+        $grant = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier($sid)),
+            [System.Security.AccessControl.FileSystemRights]0x1201bf,
+            [System.Security.AccessControl.AccessControlType]::Allow)
+        $acl.AddAccessRule($grant)
+        Set-UacpLifecycleDacl -Path $Script:StateRoot -Acl $acl
+        $fileAcl = Get-UacpLifecycleDacl -Path $path
+        $fileAcl.SetAccessRuleProtection($true, $false)
+        foreach ($rule in @($fileAcl.Access)) { $fileAcl.RemoveAccessRuleSpecific($rule) }
+        foreach ($trustedSid in @($coordinatorSid,
+            (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')),
+            (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')))) {
+            $fileAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+                $trustedSid, [System.Security.AccessControl.FileSystemRights]::FullControl,
+                [System.Security.AccessControl.AccessControlType]::Allow)))
+        }
+        Set-UacpLifecycleDacl -Path $path -Acl $fileAcl
+        $record.destination = $path
+        $record.checked_directory = $Script:StateRoot
+        $record.service_style_sid = $sid
+        $record.before = Get-UacpLifecycleSnapshot -Path $path
+        $record.root_before = Get-UacpLifecycleSnapshot -Path $Script:StateRoot
+        try { Write-UacpJson -Path $path -Value @{ secret = $marker } }
+        catch {
+            $record.failure = @{ message = $_.Exception.Message;
+                state = $_.Exception.Data['UacpPublicationState'];
+                phase = $_.Exception.Data['UacpPublicationPhase'];
+                api_succeeded = $_.Exception.Data['UacpPublicationApiSucceeded'] }
+        }
+        $record.after = Get-UacpLifecycleSnapshot -Path $path
+        $record.destination_json = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $record.temporary_files = @(Get-ChildItem -LiteralPath $Script:StateRoot -Filter '*.tmp' -Recurse |
+            ForEach-Object { $_.FullName })
+    } elseif ($scenario -eq 'state_acl_reorder') {
+        $Script:StateRoot = Join-Path $EvidenceRoot 'administrative state'
+        [System.IO.Directory]::CreateDirectory($Script:StateRoot) | Out-Null
+        $authoritySid = 'S-1-5-80-201-202-203-204-205'
+        $validatorSid = 'S-1-5-80-301-302-303-304-305'
+        $roleSids = [ordered]@{
+            consumer = 'S-1-5-80-401-402-403-404-405'
+            other = 'S-1-5-80-501-502-503-504-505'
+            reviewer = 'S-1-5-80-601-602-603-604-605'
+            reviewer_other = 'S-1-5-80-701-702-703-704-705'
+            unconfigured = 'S-1-5-80-801-802-803-804-805'
+            validator = $validatorSid
+            authority = $authoritySid
+        }
+        $record.role_sids = $roleSids
+        $adminOnlySddl = 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+        $record.fixture_phase = 'protecting_administrative_state_root'
+        Set-UacpProtection -Path $Script:StateRoot -Sddl $adminOnlySddl
+        $record.root_before_publication = Get-UacpLifecycleSnapshot -Path $Script:StateRoot
+        $fullControlMask = [int][System.Security.AccessControl.FileSystemRights]::FullControl
+        $expectedRootAces = @(
+            ('AccessAllowed|S-1-5-18|{0}|3|False' -f $fullControlMask),
+            ('AccessAllowed|S-1-5-32-544|{0}|3|False' -f $fullControlMask)
+        )
+        $actualRootAces = @($record.root_before_publication.dacl_entries | ForEach-Object {
+            '{0}|{1}|{2}|{3}|{4}' -f $_.type, $_.sid, $_.access_mask, $_.flags_value, $_.inherited
+        } | Sort-Object)
+        if ($record.root_before_publication.owner_sid -ne 'S-1-5-32-544' -or
+            $record.root_before_publication.group_sid -ne 'S-1-5-32-544' -or
+            -not $record.root_before_publication.dacl_protected -or
+            ($actualRootAces -join ';') -ne (($expectedRootAces | Sort-Object) -join ';')) {
+            throw 'StateRoot is not the exact protected administrative-only descriptor before publication'
+        }
+        $record.authority_sid = $authoritySid
+        $record.validator_sid = $validatorSid
+        $record.destination = Join-Path $Script:StateRoot 'authority.json'
+        $value = @{ protocol_version = 1; authority_sid = $authoritySid; validator_sid = $validatorSid }
+        $record.fixture_phase = 'publishing_configuration'
+        Write-UacpJson -Path $record.destination -Value $value
+        $readerSids = @($roleSids.consumer, $roleSids.other, $roleSids.reviewer,
+            $roleSids.reviewer_other, $roleSids.unconfigured, $roleSids.validator, $roleSids.authority)
+        $configSddl = 'O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)'
+        foreach ($sid in $readerSids) {
+            $configSddl += '(A;;0x1200a9;;;' + $sid + ')'
+        }
+        $record.fixture_phase = 'protecting_configuration'
+        Set-UacpProtection -Path $record.destination -Sddl $configSddl
+        $record.config_before_parent_change = Get-UacpLifecycleSnapshot -Path $record.destination
+        $record.contents_before_parent_change = [System.IO.File]::ReadAllText($record.destination)
+        $stateAclSddl = 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+        $stateAclSddl += '(A;;0x1201bf;;;' + $authoritySid + ')'
+        $stateAclSddl += '(A;OICIIO;0x1301bf;;;' + $authoritySid + ')'
+        foreach ($role in @('consumer', 'other', 'reviewer', 'reviewer_other', 'unconfigured', 'validator')) {
+            $stateAclSddl += '(A;;0x1200a0;;;' + $roleSids[$role] + ')'
+        }
+        $record.fixture_phase = 'applying_state_acl'
+        Set-UacpProtection -Path $Script:StateRoot -Sddl $stateAclSddl
+        $record.fixture_phase = 'verifying_configuration_preservation'
+        $record.root_after_service_grant = Get-UacpLifecycleSnapshot -Path $Script:StateRoot
+        $record.config_after_parent_change = Get-UacpLifecycleSnapshot -Path $record.destination
+        $record.contents_after_parent_change = [System.IO.File]::ReadAllText($record.destination)
+        $record.config_json = Get-Content -LiteralPath $record.destination -Raw | ConvertFrom-Json
+        $record.temporary_files = @(Get-ChildItem -LiteralPath $Script:StateRoot -Filter '*.tmp' -Recurse |
+            ForEach-Object { $_.FullName })
+        Restore-UacpTestDirectoryAccess -Path $Script:StateRoot
     } elseif ($scenario -in @('published_verification_failure', 'indeterminate_publication_failure')) {
         $writer = @($ast.FindAll({
             param($node)
@@ -948,11 +1093,24 @@ try {
         throw ('Unknown writer integration scenario: ' + $scenario)
     }
     if ($scenario -ne 'finalization_after_writer_failure') {
+        $record.fixture_phase = 'complete'
         $record.checks_complete = $true
         Write-Output ('UACP_WRITER_INTEGRATION=' + ($record | ConvertTo-Json -Depth 20 -Compress))
     }
 } catch {
-    $record.errors += @{ message = $_.Exception.Message; stack = $_.ScriptStackTrace }
+    $baseException = $_.Exception.GetBaseException()
+    $record.errors += @{ message = $_.Exception.Message; stack = $_.ScriptStackTrace;
+        fixture_phase = $record.fixture_phase;
+        state = $_.Exception.Data['UacpPublicationState'];
+        phase = $_.Exception.Data['UacpPublicationPhase'];
+        api_succeeded = $_.Exception.Data['UacpPublicationApiSucceeded'];
+        native_error = if ($baseException -is [System.ComponentModel.Win32Exception]) {
+            $baseException.NativeErrorCode
+        } else { $null } }
+    if ($scenario -eq 'state_acl_reorder') {
+        try { Restore-UacpTestDirectoryAccess -Path $Script:StateRoot }
+        catch { $record.cleanup_errors += $_.Exception.Message }
+    }
     if (-not $record.checks_complete) {
         Write-Output ('UACP_WRITER_INTEGRATION=' + ($record | ConvertTo-Json -Depth 20 -Compress))
     }
@@ -1223,7 +1381,7 @@ def run_powershell_helpers(
     executable: str, root: Path, command: str, *, finalization: bool = False,
     initialize_native: bool = True, script_file: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    functions = "Write-UacpJson"
+    functions = "Write-UacpJson,Set-UacpProtection"
     if finalization:
         functions += ",Save-UacpJournal,Save-UacpFinalEvidence"
     environment = {
@@ -1651,14 +1809,14 @@ def test_powershell_integrated_writer_contract(
                if line.startswith("UACP_WRITER_INTEGRATION=")]
     assert len(records) == 1, result.stdout + result.stderr
     record = json.loads(records[0])
-    assert record["checks_complete"] and record["errors"] == []
+    assert record["checks_complete"] and record["errors"] == [], record
     assert record["scenario"] == scenario
 
     if scenario == "managed_owner":
         assert result.returncode == 0, result.stdout + result.stderr
         if record["failure"] is not None:
             assert record["failure"]["state"] == "not_published"
-            assert record["failure"]["phase"] == "stage"
+            assert record["failure"]["phase"] == "stage", record["failure"]
             assert record["failure"]["api_succeeded"] is False
             assert record["before"]["normalized_sddl"] == record["after"]["normalized_sddl"]
             assert record["json"] == {"generation": 0}
@@ -1683,7 +1841,7 @@ def test_powershell_integrated_writer_contract(
     elif scenario == "staged_security_failure":
         assert result.returncode == 0, result.stdout + result.stderr
         assert record["failure"]["state"] == "not_published"
-        assert record["failure"]["phase"] == "stage"
+        assert record["failure"]["phase"] == "stage", record["failure"]
         assert record["failure"]["api_succeeded"] is False
         assert record["stage_length_at_failure"] == 0
         assert record["after"]["normalized_sddl"] == record["before"]["normalized_sddl"]
@@ -1692,6 +1850,78 @@ def test_powershell_integrated_writer_contract(
         assert all("UACP_PRIVATE_PAYLOAD_MUST_NOT_BE_STAGED" not in path.read_text(
             encoding="utf-8", errors="replace"
         ) for path in tmp_path.rglob("*") if path.is_file())
+    elif scenario == "directory_trust_refusal":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert record["failure"]["state"] == "not_published"
+        assert record["failure"]["phase"] == "support_checks"
+        assert record["failure"]["api_succeeded"] is False
+        assert record["destination"] in record["failure"]["message"]
+        assert record["checked_directory"] in record["failure"]["message"]
+        assert record["service_style_sid"] in record["failure"]["message"]
+        assert "access_mask=0x001201BF" in record["failure"]["message"]
+        assert "ace_flags=None (0x00)" in record["failure"]["message"]
+        assert record["before"]["normalized_sddl"] == record["after"]["normalized_sddl"]
+        assert record["destination_json"] == {"generation": 0}
+        assert record["temporary_files"] == []
+    elif scenario == "state_acl_reorder":
+        assert result.returncode == 0, result.stdout + result.stderr
+        full_control = 0x001F01FF
+        root_before = record["root_before_publication"]
+        assert root_before["owner_sid"] == root_before["group_sid"] == "S-1-5-32-544"
+        assert root_before["dacl_protected"]
+        assert {
+            (entry["type"], entry["sid"], entry["access_mask"], entry["flags_value"], entry["inherited"])
+            for entry in root_before["dacl_entries"]
+        } == {
+            ("AccessAllowed", "S-1-5-18", full_control, 3, False),
+            ("AccessAllowed", "S-1-5-32-544", full_control, 3, False),
+        }
+        assert record["config_before_parent_change"]["owner_sid"] == "S-1-5-32-544"
+        config_before = record["config_before_parent_change"]
+        assert config_before["owner_sid"] == config_before["group_sid"] == "S-1-5-32-544"
+        assert config_before["dacl_protected"]
+        config_aces = {
+            (entry["type"], entry["sid"], entry["access_mask"], entry["flags_value"], entry["inherited"])
+            for entry in config_before["dacl_entries"]
+        }
+        expected_config_aces = {
+            ("AccessAllowed", "S-1-5-18", full_control, 0, False),
+            ("AccessAllowed", "S-1-5-32-544", full_control, 0, False),
+        }
+        expected_config_aces.update(
+            ("AccessAllowed", sid, 0x1200A9, 0, False) for sid in record["role_sids"].values()
+        )
+        assert config_aces == expected_config_aces
+        root_after = record["root_after_service_grant"]
+        assert root_after["owner_sid"] == root_after["group_sid"] == "S-1-5-32-544"
+        assert root_after["dacl_protected"]
+        root_after_aces = {
+            (entry["type"], entry["sid"], entry["access_mask"], entry["flags_value"], entry["inherited"])
+            for entry in root_after["dacl_entries"]
+        }
+        expected_state_aces = {
+            ("AccessAllowed", "S-1-5-18", full_control, 3, False),
+            ("AccessAllowed", "S-1-5-32-544", full_control, 3, False),
+            ("AccessAllowed", record["authority_sid"], 0x1201BF, 0, False),
+            ("AccessAllowed", record["authority_sid"], 0x1301BF, 11, False),
+        }
+        expected_state_aces.update(
+            ("AccessAllowed", sid, 0x1200A0, 0, False)
+            for role, sid in record["role_sids"].items() if role != "authority"
+        )
+        assert root_after_aces == expected_state_aces
+        assert record["config_before_parent_change"]["binary_base64"] == \
+            record["config_after_parent_change"]["binary_base64"]
+        assert record["config_before_parent_change"]["owner_sid"] == \
+            record["config_after_parent_change"]["owner_sid"]
+        assert record["config_before_parent_change"]["dacl_protected"] == \
+            record["config_after_parent_change"]["dacl_protected"]
+        assert record["contents_before_parent_change"] == record["contents_after_parent_change"]
+        assert record["config_json"] == {
+            "protocol_version": 1, "authority_sid": record["authority_sid"],
+            "validator_sid": record["validator_sid"],
+        }
+        assert record["temporary_files"] == []
     elif scenario == "published_verification_failure":
         assert result.returncode == 0, result.stdout + result.stderr
         assert record["failure"]["state"] == "published"
@@ -1712,6 +1942,30 @@ def test_powershell_integrated_writer_contract(
         assert record["cleanup_exists"] and record["observations_exists"]
         assert any("publication_state=not_published" in error for error in record["journal_errors"])
         assert any("publication_state=not_published" in error for error in record["cleanup_errors"])
+
+
+def test_authority_config_is_published_before_state_service_acl() -> None:
+    coordinator = (Path(__file__).resolve().parents[2] / "scripts" /
+                   "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1").read_text(
+                       encoding="utf-8"
+                   )
+    root_creation = coordinator.index(
+        "foreach ($path in @($Script:InstallRoot, $Script:StateRoot, $Script:BuildRoot, $Script:ScratchRoot))"
+    )
+    config_write = coordinator.index("Write-UacpJson -Path $configPath -Value $config")
+    config_protection = coordinator.index(
+        "Set-UacpProtection -Path $configPath -Sddl", config_write
+    )
+    state_writer_grant = coordinator.index(
+        "Set-UacpProtection -Path $Script:StateRoot -Sddl $stateAcl"
+    )
+    inventory_creation = coordinator.index(
+        "New-Item -ItemType Directory -Path (Join-Path $Script:StateRoot 'inventories')"
+    )
+    assert root_creation < config_write < config_protection < state_writer_grant < inventory_creation
+    assert "Set-UacpProtection -Path $Path -Sddl 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'" in coordinator
+    assert "A;OICIIO;0x1301bf;;;" in coordinator
+    assert "$stateAclSddl += '(A;OICIIO;0x1301bf;;;' + $authoritySid + ')'" in POWERSHELL_WRITER_INTEGRATION
 
 
 @pytest.mark.parametrize("problem", ("missing", "duplicate", "mismatch"))

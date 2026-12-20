@@ -147,6 +147,26 @@ commit. The Pages deployment workflow is separate from CI and is not needed here
 Use ordinary CI for regressions. The [Windows acceptance guide](UACP_WINDOWS_ACCEPTANCE.md)
 documents the implemented same-commit reusable workflow, real-account coordinator,
 native probes, test-only SCM hosts, hashed dependency lock and report contract.
+The latest separately authorized [native run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333)
+tested `8952b57830ebc1a908f35c210dd5369c59436026`. Its fixture job passed with 283
+tests; native acceptance failed at `P01-install` during `support_checks`, before
+publication. The observations contain one failed mandatory assertion, 46 blocked
+downstream assertions and three passed cleanup assertions. Cleanup reported no
+errors and verified both services, five temporary accounts and four roots absent.
+The evidence supports, but does not prove, a setup-order conflict: the coordinator
+grants Authority state mutation access before publishing `authority.json`, and the
+publication helper refuses untrusted directory mutation grants. The retained
+failure does not identify its checked path or ACE. The three uploaded artifacts
+and the local-only correction status are documented in the acceptance guide.
+Local validation of the uncommitted correction then ran the 51-case PowerShell
+selection under Windows PowerShell 5.1.26100.9818 and PowerShell 7.7.0 (45 passed,
+six failed per runtime, zero skipped), plus the wider focused regression suite
+(276 passed, 12 failed, zero skipped). Five failures per runtime are required-owner
+or ACL-lifecycle cases that stop at staged security, including Win32 1307. The
+reordered case now establishes the exact administrative-only descriptor using
+the coordinator's extracted protection helper, but local owner-setting is refused
+at `protecting_administrative_state_root` before the writer is invoked. See the
+acceptance guide for the test contract and phase breakdown.
 At `48726bbd10df81208e2a2aee7e4c4f45a82881ca`,
 [ordinary run 50513517850](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50513517850)
 passed all six matrix jobs.

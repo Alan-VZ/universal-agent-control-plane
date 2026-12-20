@@ -147,16 +147,30 @@ failures. Untouched-parent writer controls retain the original permission check;
 raw replacement controls are separately characterized. The integrated
 `Write-UacpJson` now uses the shared native publication helper and reports whether
 content was not published, published or indeterminate; it does not repair or roll
-back after publication. The 49-case PowerShell-focused suite ran under Windows
-PowerShell 5.1 and PowerShell 7.7.0: each had 44 passes and five explicit failures,
-with no skips. Both runtimes refused the managed Administrators-owner transition
-at staging with Win32 error 1307; no owner success was observed. The
-[acceptance guide](docs/UACP_WINDOWS_ACCEPTANCE.md) records all failure phases
-and limits. Native acceptance remains blocked.
+back after publication. The 51-case PowerShell-focused selection ran under Windows
+PowerShell 5.1.26100.9818 and PowerShell 7.7.0: each had 45 passes, six failures
+and no skips. The wider focused regression suite had 276 passes, 12 failures and
+no skips. Five failures per runtime remain owner-setting refusals during staging,
+including Win32 error 1307; the reordered setup fails earlier while attempting to
+set the administrative StateRoot owner, before invoking the writer. No owner
+success was observed, and the reordered case's final protected-file assertions
+remain unverified. The [acceptance guide](docs/UACP_WINDOWS_ACCEPTANCE.md) records
+the exact fixture and failure phases. Native acceptance remains blocked.
 Launcher privileges, protected roots and query-only cross-account authentication
 remain explicit native gates. Production Authority and containment code are
 unchanged; generated operations stay disabled. Provisioning requires separate
 cloud-run authorization and must never be performed on the developer's computer.
+
+The latest separately authorized attempt, [native run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333),
+tested `8952b57830ebc1a908f35c210dd5369c59436026`. Its fixtures passed (283);
+the native job stopped at `P01-install` during `support_checks`, before publication.
+One mandatory assertion failed, 46 downstream assertions were blocked, and three
+cleanup assertions passed. Cleanup reported no errors and confirmed both services,
+all five temporary accounts and all four roots absent. The retained evidence points
+to a possible ordering conflict between the Authority service's StateRoot grant
+and publication of `authority.json`; the run did not retain the target path or
+offending ACE, so that cause is not confirmed. The detailed guide links all three
+artifacts and records the local correction and its validation limits.
 
 ## Repository map
 

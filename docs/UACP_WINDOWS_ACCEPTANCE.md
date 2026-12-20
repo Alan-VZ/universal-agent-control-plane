@@ -28,6 +28,41 @@ Generated approval, publication and execution remain disabled even if this
 external acceptance workflow eventually passes. Pages, AppContainer, real
 SkillSpector scans, provider credentials and LM Studio connections are excluded.
 
+## Latest native run: setup checkpoint failed
+
+[Run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333)
+tested the exact reviewed SHA `8952b57830ebc1a908f35c210dd5369c59436026`.
+It ran on Windows Server 2025 Datacenter, build `10.0.26100`, image
+`windows-2025-vs2026` version `20261213.340.1`, with fixture Python 3.12.10 and
+PowerShell 7 (the exact PowerShell patch version was not captured).
+
+| Evidence | Observed result |
+| --- | --- |
+| Fixture job | 283 passed, zero failed/errors/skips; fixture evidence only |
+| First native failure | `P01-install`; `Write-UacpJson` failed during `support_checks` with `Untrusted directory mutation grant`; `publication_state=not_published`, `api_succeeded=false` |
+| Mandatory observations | 1 failed (`P01-install`), 46 blocked downstream production/controlled-native checks, 3 passed cleanup checks (`C01-services`, `C02-processes`, `C03-resources`) |
+| Production checkpoint | Not passed; the final index was ineligible and generated operations remained disabled |
+| Cleanup | No errors; both services stopped and absent, all five temporary accounts absent, and all four created roots absent |
+
+Uploaded evidence:
+
+- [Fixture results, artifact 17346661051](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333/artifacts/17346661051), SHA-256 `44ded4aa27cdf770b37686950f359f3ad6dfa63b94c0168c8c03e17be9793407`
+- [Core evidence, artifact 17346571711](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333/artifacts/17346571711), SHA-256 `5cbee1de709bc666be5510f2dbb7e802be98cbf31d366e8da7af18b04587d87c`
+- [Final index, artifact 17345699715](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333/artifacts/17345699715), SHA-256 `b6922f757747d8234a257a3f0beef1e741cf344655dc26194231ee2af69f94d5`
+
+The source provides a plausible setup-order explanation: StateRoot receives the
+Authority service's existing mutation ACE before `authority.json` is written,
+while the publication helper intentionally rejects mutation ACEs for identities
+outside the coordinator/SYSTEM/Administrators trust set. The hosted exception
+retained neither the checked destination path nor the offending ACE, so this is
+not a conclusive localization. The bounded local correction publishes and
+protects the configuration before applying the existing mutable-state ACL and
+adds refusal details for destination, checked directory, SID, mask and ACE flags.
+The trust set, StateRoot permissions, production Authority code and mandatory
+acceptance assertions remain unchanged. Local structural ACE checks do not prove
+effective service-token read access or service startup; those remain native
+acceptance work. This correction is local-only; no follow-up workflow is authorized.
+
 ## Failed native attempt: 2026-12-19
 
 | Item | Observed result |
@@ -610,18 +645,34 @@ the mandatory writer security regression.
 
 ### Local integration validation and limitations
 
-The complete PowerShell-focused selection was run separately under Windows
-PowerShell **5.1.26100.9818** and bundled PowerShell **7.7.0**: **49 tests each,
-44 passed, five failed, zero skipped**. The five failures on each runtime are:
+The PowerShell-focused selection was run separately under Windows PowerShell
+**5.1.26100.9818** and bundled PowerShell **7.7.0**: **51 tests per runtime,
+45 passed, six failed, zero skipped**. The wider focused regression suite covering
+Authority, Windows Authority, component lifecycle, diagrams and acceptance
+assertions completed with **276 passed, 12 failed, zero skipped**. Its 12 failures
+are the six per-runtime cases listed below; no other failure was reported.
+
+The reordered setup test now extracts and calls the coordinator's
+`Set-UacpProtection` helper to establish the same protected `O:BA G:BA`
+administrative-only StateRoot descriptor, then checks its owner, group, protection
+flag and exact ACEs before calling `Write-UacpJson`. It protects the configuration
+with its intended reader ACEs, applies the StateRoot ACL including both direct
+Authority mutation and `OICIIO` descendants-only mutation ACEs, and compares the
+configuration's complete descriptor and contents before and after that change.
+These synthetic descriptors establish structure and persistence, not effective
+service-token access.
 
 | Failing test(s) | Reached phase | Result |
 | --- | --- | --- |
 | Native helper `required_owner` proof | `Prepare` / `stage` | `SetSecurityInfo staged file`, Win32 1307; no publication |
 | Integrated writer `managed_owner` | `Prepare` / `stage` | Win32 1307; `not_published`, destination JSON/security unchanged, no temporary file or owner transition |
+| Reordered StateRoot setup `state_acl_reorder` | Fixture phase `protecting_administrative_state_root`, before writer invocation | Both runtimes refused setting the Administrators owner with “The security identifier is not allowed to be the owner of this object.” No writer call or publication occurred; this environment did not record a native error code |
 | Lifecycle writer cases: `inherited`, `protected_parent`, `protected_file` | Generation 1, `Prepare` / `stage` | Both uninstrumented and instrumented writer calls refused Administrators ownership; the raw direct-replacement control completed all three generations |
 
-These are owner-setting prerequisites, not directory-trust refusals: the records
-show the managed-owner cases reached stage setup after support checks, guard
+The reordered-fixture failures are setup-owner refusals, not writer failures;
+the writer was never invoked. The required-owner, managed-owner and lifecycle
+failures are owner-setting prerequisites, not directory-trust refusals: their
+records show the writer cases reached stage setup after support checks, guard
 acquisition and destination observation. The separate staged-security fault
 tests also reached `stage` and confirmed an empty staged file, unchanged
 destination and no payload before security was established. Deliberate
@@ -645,7 +696,9 @@ retention errors, but reports incomplete observations because the owner-setting
 failures stop those records before publication. All six nested-pytest records per
 runtime have complete identities and observations with no retention errors.
 No managed-owner success was observed; the success path remains unverified.
-The full Windows diagnostic expectation is 56 primary identities.
+The prior full Windows diagnostic expectation was 56 primary identities; the two
+new writer scenarios add four identities (one per scenario/runtime), making the
+current expected total 60.
 
 These are local focused checks only. They do not establish hosted-runner
 behavior, production deployment acceptance or the success of the managed-owner
