@@ -220,6 +220,46 @@ requires separate authorization after independent review; do not rerun the
 unchanged failed commit. Ordinary
 push/PR/manual-default runs never provision.
 
+### Isolated publication checkpoint
+
+The shared native publication helper is currently exercised only by synthetic
+ordinary tests; the coordinator's `Write-UacpJson` remains unchanged. See the
+[checkpoint contract](UACP_WINDOWS_ACCEPTANCE.md#isolated-publication-checkpoint-writer-integration-not-authorized)
+for the exact Windows API, ownership guard, supported paths and trust limitations.
+No workflow or native-fixture requirement changes accompany this checkpoint.
+
+Nested retention probes create a fresh child directory and minimal `pytest.ini`.
+Their invocation specifies child cwd, `-c`, `--rootdir`, `--confcutdir`, an
+explicit fresh child-owned `--basetemp`,
+`--noconftest`, the explicit helper plugin and the exact generated test node.
+Child `PYTEST_ADDOPTS`, `PYTEST_PLUGINS` and stale `PYTEST_CURRENT_TEST` are removed;
+entry-point plugin autoload is disabled. Normal output capture and deliberate
+exit codes 0/1 remain mandatory; collection errors still fail. Tests cover both
+clean and contaminated inherited environments without touching drive-root
+junction permissions.
+
+Raw replacement characterization and mandatory writer security regressions have
+different responsibilities. An exactly recognized raw duplication is reported,
+not mistaken for a corrected writer or native acceptance. Unexpected raw
+behavior, native operation failures and invalid/missing evidence still fail.
+The unchanged writer can still keep this checkpoint's suite red.
+
+For a bounded local check with both PowerShell runtimes on process-local PATH,
+the isolated worktree's `src` on process-local `PYTHONPATH`, and a fresh diagnostic
+base:
+
+```powershell
+python -m pytest tests\windows_acceptance\test_acceptance_assertions.py -k "native_publication_checkpoint or raw_replace_characterization or records_survive_normally or raw_characterization_rejects"
+```
+
+Report these proof/characterization results separately from a run of the unchanged
+writer regressions. Native records, linked raw assessments and twelve separately
+identified nested-retention datasets use the existing dedicated ordinary
+diagnostic directory. Nested context records bind parent test/runtime/outcome,
+generated-source and raw-record hashes; they survive parent case cleanup.
+No new artifact upload or dispatch is
+required. Publication and writer integration require independent review.
+
 ### Ordinary ACL diagnostic artifacts (not native evidence)
 
 [Run 50539003875](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50539003875)

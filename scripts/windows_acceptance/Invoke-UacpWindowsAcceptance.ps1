@@ -272,6 +272,302 @@ public static class UacpAcceptanceNative {
         } finally { CloseServiceHandle(manager); }
     }
 }
+
+// Checkpoint only: Write-UacpJson does not call this helper.
+public sealed class UacpJsonPublication : IDisposable {
+    public const int RenameClass=3;
+    public const uint StageAccess=0xc00f0000,StageShare=5,StageFlags=0x00200000;
+    public const uint GuardAccess=0xc0010000,GuardShare=0,GuardFlags=0x04200000;
+    public const uint DirectoryAccess=0x20001,DirectoryShare=3,DirectoryFlags=0x02200000;
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct RenameInfo {
+        public uint replace; public IntPtr root; public uint length; public char name;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct FileInfo {
+        public uint attributes; public System.Runtime.InteropServices.ComTypes.FILETIME created,accessed,written;
+        public uint volume,sizeHigh,sizeLow,links,indexHigh,indexLow;
+    }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string path,uint access,uint share,
+        IntPtr security,uint creation,uint flags,IntPtr template);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle,out FileInfo info);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool SetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+        int information,IntPtr buffer,uint length);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool WriteFile(Microsoft.Win32.SafeHandles.SafeFileHandle handle,byte[] data,uint count,out uint written,IntPtr overlapped);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool FlushFileBuffers(Microsoft.Win32.SafeHandles.SafeFileHandle handle);
+    [DllImport("advapi32.dll")]
+    static extern uint GetSecurityInfo(Microsoft.Win32.SafeHandles.SafeFileHandle handle,int type,uint information,
+        out IntPtr owner,out IntPtr group,out IntPtr dacl,out IntPtr sacl,out IntPtr descriptor);
+    [DllImport("advapi32.dll")]
+    static extern uint SetSecurityInfo(Microsoft.Win32.SafeHandles.SafeFileHandle handle,int type,uint information,
+        IntPtr owner,IntPtr group,IntPtr dacl,IntPtr sacl);
+    [DllImport("advapi32.dll")] static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
+    [DllImport("advapi32.dll")] static extern bool GetSecurityDescriptorOwner(IntPtr descriptor,out IntPtr owner,out bool defaulted);
+    [DllImport("advapi32.dll")] static extern bool GetSecurityDescriptorGroup(IntPtr descriptor,out IntPtr group,out bool defaulted);
+    [DllImport("advapi32.dll")] static extern bool GetSecurityDescriptorDacl(IntPtr descriptor,out bool present,out IntPtr dacl,out bool defaulted);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr LocalFree(IntPtr memory);
+    readonly List<Microsoft.Win32.SafeHandles.SafeFileHandle> directories=new List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
+    Microsoft.Win32.SafeHandles.SafeFileHandle guard,stage;
+    RawSecurityDescriptor expected;
+    byte[] payload;
+    string initialIdentity,parentSecurity;
+    bool prepared,sealedContent,ownsStage;
+    public readonly string Root;
+    public string Destination { get; private set; }
+    public string GuardPath { get; private set; }
+    public string Temporary { get; private set; }
+    public string StageIdentity { get; private set; }
+    public string ExpectedSddl { get; private set; }
+    public string StagedSddl { get; private set; }
+    public string PublishedSddl { get; private set; }
+    public string ParentSddl { get; private set; }
+    public string State { get; private set; }
+    public string Phase { get; private set; }
+    public string ObservationError { get; private set; }
+    public bool ApiSucceeded { get; private set; }
+    public bool PublicationAttempted { get; private set; }
+    public bool Disposed { get; private set; }
+    public bool GuardOwned { get; private set; }
+    public int HandlesOpened { get; private set; }
+    public int HandlesClosed { get; private set; }
+    public int NativeError { get; private set; }
+    readonly List<string> cleanupErrors=new List<string>();
+    public string[] CleanupErrors { get { return cleanupErrors.ToArray(); } }
+    public static int NameOffset { get { return (int)Marshal.OffsetOf(typeof(RenameInfo),"name"); } }
+    public static int RootOffset { get { return (int)Marshal.OffsetOf(typeof(RenameInfo),"root"); } }
+    public static int LengthOffset { get { return (int)Marshal.OffsetOf(typeof(RenameInfo),"length"); } }
+    public static int HeaderSize { get { return Marshal.SizeOf(typeof(RenameInfo)); } }
+
+    public UacpJsonPublication(string root,string destination) {
+        State="not_published"; Phase="created";
+        Root=System.IO.Path.GetFullPath(root).TrimEnd('\\');
+        Destination=destination;
+        if(!String.IsNullOrEmpty(destination) && destination.Length>=3 && destination.Substring(2).IndexOf(':')<0)
+            GuardPath=System.IO.Path.Combine(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(destination)),
+                ".uacp-json-publication.guard");
+    }
+    void Fail(string message) { throw new InvalidOperationException(message); }
+    void NativeFailure(string api,int code) { NativeError=code; throw new Win32Exception(code,api); }
+    Microsoft.Win32.SafeHandles.SafeFileHandle Open(string path,uint access,uint share,uint creation,uint flags) {
+        Microsoft.Win32.SafeHandles.SafeFileHandle handle=CreateFileW(path,access,share,IntPtr.Zero,creation,flags,IntPtr.Zero);
+        if(handle.IsInvalid) { int error=Marshal.GetLastWin32Error(); handle.Dispose(); NativeFailure("CreateFileW",error); }
+        HandlesOpened++; return handle;
+    }
+    void Close(Microsoft.Win32.SafeHandles.SafeFileHandle handle) {
+        if(handle!=null && !handle.IsClosed) { handle.Dispose(); HandlesClosed++; }
+    }
+    static FileInfo Information(Microsoft.Win32.SafeHandles.SafeFileHandle handle) {
+        FileInfo result;
+        if(!GetFileInformationByHandle(handle,out result)) throw new Win32Exception(Marshal.GetLastWin32Error(),"GetFileInformationByHandle");
+        return result;
+    }
+    static string Identity(Microsoft.Win32.SafeHandles.SafeFileHandle handle) {
+        FileInfo info=Information(handle); return info.volume+":"+info.indexHigh+":"+info.indexLow;
+    }
+    static RawSecurityDescriptor Security(Microsoft.Win32.SafeHandles.SafeFileHandle handle) {
+        IntPtr owner,group,dacl,sacl,descriptor;
+        uint error=GetSecurityInfo(handle,1,7,out owner,out group,out dacl,out sacl,out descriptor);
+        if(error!=0) throw new Win32Exception((int)error,"GetSecurityInfo");
+        try {
+            byte[] data=new byte[GetSecurityDescriptorLength(descriptor)];
+            Marshal.Copy(descriptor,data,0,data.Length); return new RawSecurityDescriptor(data,0);
+        } finally {
+            if(LocalFree(descriptor)!=IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(),"LocalFree security descriptor");
+        }
+    }
+    static string Normalized(RawSecurityDescriptor descriptor) {
+        byte[] data=new byte[descriptor.BinaryLength]; descriptor.GetBinaryForm(data,0);
+        RawSecurityDescriptor copy=new RawSecurityDescriptor(data,0);
+        copy.SetFlags(copy.ControlFlags & ~ControlFlags.DiscretionaryAclAutoInherited);
+        return copy.GetSddlForm(AccessControlSections.All);
+    }
+    static string AclBytes(RawAcl acl) {
+        if(acl==null) throw new InvalidOperationException("NULL DACL unsupported");
+        byte[] bytes=new byte[acl.BinaryLength]; acl.GetBinaryForm(bytes,0); return Convert.ToBase64String(bytes);
+    }
+    static void Regular(Microsoft.Win32.SafeHandles.SafeFileHandle handle,bool directory) {
+        FileInfo info=Information(handle);
+        if((info.attributes & (0x400U|0x4000U))!=0 || ((info.attributes & 0x10U)!=0)!=directory)
+            throw new InvalidOperationException("Reparse, encrypted or nonregular path unsupported");
+        if(!directory && info.links!=1) throw new InvalidOperationException("Multiple links unsupported");
+    }
+    static void Trusted(RawSecurityDescriptor descriptor) {
+        string user;
+        using(WindowsIdentity identity=WindowsIdentity.GetCurrent()) {
+            if(identity.User==null) throw new InvalidOperationException("Current token SID unavailable");
+            user=identity.User.Value;
+        }
+        Func<string,bool> trusted=sid=>sid==user || sid=="S-1-5-18" || sid=="S-1-5-32-544";
+        if(descriptor.Owner==null || !trusted(descriptor.Owner.Value) || descriptor.DiscretionaryAcl==null)
+            throw new InvalidOperationException("Publication directory ownership/DACL is untrusted");
+        foreach(GenericAce ace in descriptor.DiscretionaryAcl) {
+            CommonAce entry=ace as CommonAce;
+            if(entry==null || entry.IsCallback) throw new InvalidOperationException("Unsupported directory ACE");
+            if(entry.AceQualifier==AceQualifier.AccessAllowed && ((uint)entry.AccessMask & 0x500d0156U)!=0 &&
+                !trusted(entry.SecurityIdentifier.Value) && entry.SecurityIdentifier.Value!="S-1-3-4")
+                throw new InvalidOperationException("Untrusted directory mutation grant");
+        }
+    }
+    void ApplySecurity() {
+        RawSecurityDescriptor current=Security(stage);
+        uint sections=0;
+        if(current.Owner!=expected.Owner) sections|=1;
+        if(current.Group!=expected.Group) sections|=2;
+        if(AclBytes(current.DiscretionaryAcl)!=AclBytes(expected.DiscretionaryAcl) ||
+            (current.ControlFlags & ControlFlags.DiscretionaryAclProtected)!=(expected.ControlFlags & ControlFlags.DiscretionaryAclProtected))
+            sections|=4 | ((expected.ControlFlags & ControlFlags.DiscretionaryAclProtected)!=0 ? 0x80000000U : 0x20000000U);
+        if(sections!=0) {
+            byte[] bytes=new byte[expected.BinaryLength]; expected.GetBinaryForm(bytes,0);
+            IntPtr buffer=Marshal.AllocHGlobal(bytes.Length);
+            try {
+                Marshal.Copy(bytes,0,buffer,bytes.Length);
+                IntPtr owner=IntPtr.Zero,group=IntPtr.Zero,dacl=IntPtr.Zero; bool defaulted,present;
+                if(!GetSecurityDescriptorOwner(buffer,out owner,out defaulted) ||
+                    !GetSecurityDescriptorGroup(buffer,out group,out defaulted) ||
+                    !GetSecurityDescriptorDacl(buffer,out present,out dacl,out defaulted) || !present || dacl==IntPtr.Zero)
+                    Fail("Required security descriptor sections unavailable");
+                uint error=SetSecurityInfo(stage,1,sections,owner,group,dacl,IntPtr.Zero);
+                if(error!=0) NativeFailure("SetSecurityInfo staged file",(int)error);
+            } finally { Marshal.FreeHGlobal(buffer); }
+        }
+        StagedSddl=Normalized(Security(stage));
+        if(StagedSddl!=ExpectedSddl) Fail("Staged security differs from required descriptor");
+    }
+    public void Prepare(string requiredOwner) {
+        if(Phase!="created" || Disposed) Fail("Publication session cannot be reused");
+        Phase="support_checks";
+        if(String.IsNullOrEmpty(Destination) || Destination.Length<3 ||
+            Destination.StartsWith("\\\\",StringComparison.Ordinal) ||
+            Destination.Substring(2).IndexOf(':')>=0 || !Destination.EndsWith(".json",StringComparison.OrdinalIgnoreCase))
+            Fail("Unsupported destination path");
+        Destination=System.IO.Path.GetFullPath(Destination);
+        if(!Destination.StartsWith(Root+"\\",StringComparison.OrdinalIgnoreCase)) Fail("Unsupported destination path");
+        if(Root.Equals(System.IO.Path.GetPathRoot(Destination).TrimEnd('\\'),StringComparison.OrdinalIgnoreCase))
+            Fail("Filesystem-root publication unsupported");
+        GuardPath=System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Destination),".uacp-json-publication.guard");
+        System.IO.DriveInfo drive=new System.IO.DriveInfo(System.IO.Path.GetPathRoot(Destination));
+        if(drive.DriveType!=System.IO.DriveType.Fixed || drive.DriveFormat!="NTFS") Fail("Local fixed NTFS required");
+        string parent=System.IO.Path.GetDirectoryName(Destination),directory=Root;
+        while(true) {
+            var handle=Open(directory,DirectoryAccess,DirectoryShare,3,DirectoryFlags);
+            directories.Add(handle); Regular(handle,true); Trusted(Security(handle));
+            if(directory.Equals(parent,StringComparison.OrdinalIgnoreCase)) break;
+            string suffix=parent.Substring(directory.Length+1);
+            directory=System.IO.Path.Combine(directory,suffix.Split('\\')[0]);
+        }
+        ParentSddl=Security(directories[directories.Count-1]).GetSddlForm(AccessControlSections.All);
+        parentSecurity=Normalized(Security(directories[directories.Count-1]));
+        Phase="guard";
+        // CREATE_NEW plus delete-on-close: never open, adopt or remove an existing guard.
+        guard=Open(GuardPath,GuardAccess,GuardShare,1,GuardFlags); GuardOwned=true;
+        Regular(guard,false);
+        Phase="destination";
+        var destination=CreateFileW(Destination,0x20000,7,IntPtr.Zero,3,0x00200000,IntPtr.Zero);
+        if(destination.IsInvalid) {
+            int error=Marshal.GetLastWin32Error(); destination.Dispose();
+            if(error!=2) NativeFailure("CreateFileW destination",error);
+        } else {
+            HandlesOpened++;
+            try { Regular(destination,false); initialIdentity=Identity(destination); expected=Security(destination); }
+            finally { Close(destination); }
+        }
+        Phase="stage";
+        Temporary=Destination+"."+Guid.NewGuid().ToString("N")+".tmp";
+        stage=Open(Temporary,StageAccess,StageShare,1,StageFlags); ownsStage=true;
+        Regular(stage,false); StageIdentity=Identity(stage);
+        if(expected==null) expected=Security(stage);
+        if(!String.IsNullOrEmpty(requiredOwner)) expected.Owner=new SecurityIdentifier(requiredOwner);
+        if(expected.Owner==null || expected.Group==null || expected.DiscretionaryAcl==null) Fail("Incomplete required security");
+        ExpectedSddl=Normalized(expected); ApplySecurity(); prepared=true; Phase="prepared";
+    }
+    public void Seal(string json) {
+        if(!prepared || sealedContent || Disposed) Fail("Staging is not ready");
+        Phase="writing"; Regular(stage,false); ApplySecurity(); payload=new UTF8Encoding(false,true).GetBytes(json);
+        uint written;
+        if(!WriteFile(stage,payload,(uint)payload.Length,out written,IntPtr.Zero)) NativeFailure("WriteFile",Marshal.GetLastWin32Error());
+        if(written!=payload.Length) Fail("Incomplete staged content");
+        if(!FlushFileBuffers(stage)) NativeFailure("FlushFileBuffers",Marshal.GetLastWin32Error());
+        ApplySecurity(); sealedContent=true; Phase="sealed";
+    }
+    string NamedIdentity(string path) {
+        var handle=CreateFileW(path,0x20000,7,IntPtr.Zero,3,0x00200000,IntPtr.Zero);
+        if(handle.IsInvalid) {
+            int error=Marshal.GetLastWin32Error(); handle.Dispose();
+            if(error==2) return null;
+            throw new Win32Exception(error,"Observe named file");
+        }
+        HandlesOpened++;
+        try { Regular(handle,false); return Identity(handle); } finally { Close(handle); }
+    }
+    public void ObservePublication() {
+        try {
+            string destination=NamedIdentity(Destination),temporary=NamedIdentity(Temporary);
+            if(destination==StageIdentity && temporary==null) State="published";
+            else if(!ApiSucceeded && destination==initialIdentity && temporary==StageIdentity) State="not_published";
+            else State="indeterminate";
+        } catch(Win32Exception error) { State=ApiSucceeded ? "published" : "indeterminate"; ObservationError=error.Message; }
+        catch(InvalidOperationException error) { State=ApiSucceeded ? "published" : "indeterminate"; ObservationError=error.Message; }
+    }
+    public void Publish() {
+        if(!sealedContent || Disposed || PublicationAttempted) Fail("Publication is not ready");
+        Phase="prepublication";
+        Regular(stage,false);
+        foreach(var directory in directories) { Regular(directory,true); Trusted(Security(directory)); }
+        if(parentSecurity!=Normalized(Security(directories[directories.Count-1]))) Fail("Parent security changed");
+        if(NamedIdentity(Destination)!=initialIdentity) Fail("Conflicting destination identity");
+        ApplySecurity();
+        byte[] name=Encoding.Unicode.GetBytes(Destination);
+        int size=Math.Max(HeaderSize,NameOffset+name.Length+2);
+        IntPtr buffer=Marshal.AllocHGlobal(size);
+        try {
+            Marshal.Copy(new byte[size],0,buffer,size);
+            Marshal.WriteInt32(buffer,initialIdentity==null ? 0 : 1);
+            Marshal.WriteIntPtr(buffer,RootOffset,IntPtr.Zero);
+            Marshal.WriteInt32(buffer,LengthOffset,name.Length);
+            Marshal.Copy(name,0,IntPtr.Add(buffer,NameOffset),name.Length);
+            Phase="rename"; PublicationAttempted=true;
+            bool success=SetFileInformationByHandle(stage,RenameClass,buffer,(uint)size);
+            int error=success ? 0 : Marshal.GetLastWin32Error();
+            ApiSucceeded=success; ObservePublication();
+            if(!success) NativeFailure("SetFileInformationByHandle FileRenameInfo",error);
+            if(State!="published" || ObservationError!=null) Fail("Publication identity cannot be verified");
+            Phase="published";
+        } finally { Marshal.FreeHGlobal(buffer); }
+    }
+    public void Verify() {
+        if(State!="published" || Disposed) Fail("Published content is unavailable for verification");
+        Phase="verification";
+        PublishedSddl=Normalized(Security(stage));
+        if(NamedIdentity(Destination)!=StageIdentity || PublishedSddl!=ExpectedSddl)
+            Fail("Published identity/security verification failed");
+        byte[] actual;
+        using(var reader=new System.IO.FileStream(Destination,System.IO.FileMode.Open,System.IO.FileAccess.Read,
+            System.IO.FileShare.ReadWrite|System.IO.FileShare.Delete))
+        using(var bytes=new System.IO.MemoryStream()) { reader.CopyTo(bytes); actual=bytes.ToArray(); }
+        if(Convert.ToBase64String(actual)!=Convert.ToBase64String(payload)) Fail("Published content verification failed");
+        Phase="verified";
+    }
+    public void Dispose() {
+        if(Disposed) return;
+        Close(stage);
+        try {
+            if(ownsStage && System.IO.File.Exists(Temporary)) {
+                if(NamedIdentity(Temporary)!=StageIdentity) Fail("Temporary ownership is indeterminate; cleanup refused");
+                System.IO.File.Delete(Temporary);
+                if(System.IO.File.Exists(Temporary)) Fail("Owned temporary remains");
+            }
+        } catch(Win32Exception error) { cleanupErrors.Add(error.Message); }
+        catch(System.IO.IOException error) { cleanupErrors.Add(error.Message); }
+        catch(UnauthorizedAccessException error) { cleanupErrors.Add(error.Message); }
+        catch(InvalidOperationException error) { cleanupErrors.Add(error.Message); }
+        Close(guard);
+        foreach(var directory in directories) Close(directory);
+        Disposed=true;
+    }
+}
 '@
 
 function Write-UacpJson {

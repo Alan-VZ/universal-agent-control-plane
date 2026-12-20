@@ -138,13 +138,19 @@ native probes, controlled test-only SCM hosts, hashed dependency lock and mandat
 evidence validator. Ordinary CI remains the default and never provisions services.
 The initial published infrastructure passed ordinary CI, but its one separately
 authorized native run failed during journal persistence before deployment checks.
-Later ordinary runs still fail the original inherited-ACL replacement assertion;
-passing diagnostic layouts have not explained that difference. The guide records
+Retained ordinary-run controls locate inherited-ACL duplication at `File.Replace`;
+passing setup-modified layouts start with different inheritance flags, while the
+underlying Windows cause remains unresolved. The guide records
 the runs and limitations. Ordinary Windows CI is configured to retain raw ACL diagnostics and
 an identity-checked manifest in separate, three-day artifacts even after test
-failures. Untouched-parent controls preserve the original permission check and
-do not alter the writer. Further publication/dispatch requires review, and native
-acceptance remains blocked. Launcher
+failures. Untouched-parent writer controls retain the original permission check;
+raw replacement controls are separately characterized. Neither alters the writer.
+The checkpoint is approved for one ordinary-CI investigation run; its helper
+remains disconnected from the writer. Native acceptance remains blocked. An
+[isolated native publication checkpoint](docs/UACP_WINDOWS_ACCEPTANCE.md#isolated-publication-checkpoint-writer-integration-not-authorized)
+adds synthetic proof tests and bounded nested-pytest collection, but leaves
+`Write-UacpJson` unchanged. Raw platform characterization is separate from mandatory
+writer security regressions; the application correction is not complete. Launcher
 privileges, protected roots and query-only cross-account authentication remain
 explicit native gates. Production Authority and containment code are unchanged;
 generated operations stay disabled. Provisioning requires separate cloud-run

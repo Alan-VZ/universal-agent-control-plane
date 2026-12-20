@@ -408,6 +408,166 @@ Keep this operation failure separate from hosted ACL duplication and local
 owner-setting failures. No skip, repair, assertion weakening or automatic rerun
 is justified; native acceptance remains blocked.
 
+## Isolated publication checkpoint (writer integration not authorized)
+
+The first checkpoint adds `UacpJsonPublication` to the coordinator's embedded C#
+source, but **`Write-UacpJson` remains unchanged and does not call it**. Ordinary
+tests AST-extract and compile that exact literal; they never execute the
+coordinator. This is a local filesystem proof, not deployment or native acceptance.
+Production Authority, generated refusals and native acceptance requirements are
+unchanged.
+
+### Native contract and declaration
+
+The helper uses `SetFileInformationByHandle`, class `FileRenameInfo` (3), with
+`ReplaceIfExists` true for replacement and false for first creation. The selected
+form uses **an absolute UTF-16 destination and NULL `RootDirectory`**, while
+independently pinning and validating its parent directory chain. The initial
+parent-relative form returned error 87 locally; there is no automatic fallback
+or retry. This observation does not identify which argument caused that failure.
+
+Declarations were checked against Windows SDK 10.0.26100.0:
+`um\WinBase.h:9112` and `um\minwinbase.h:178`. The four-byte BOOLEAN/DWORD union is
+zeroed and set to 0 or 1; filename length is in bytes, excluding the terminator.
+On both tested 64-bit runtimes, the root, length and filename offsets are 8, 16
+and 20, and the fixed structure size is 24 bytes. The variable buffer includes
+the full filename and trailing UTF-16 zero. No extended/POSIX rename options,
+cross-volume copy, reboot operation or filesystem transaction is used.
+
+Records obtain access/sharing/creation flags from the actual native constants.
+Staging requests read/write, DELETE, READ_CONTROL, WRITE_DAC and WRITE_OWNER;
+security queries request only owner, group and DACL. No SACL or token-privilege
+enablement is requested. Security is established and verified on an empty,
+exclusively created adjacent file before JSON is written, then rechecked after
+writing/flushing and before publication. Only the existing auto-inherited
+bookkeeping normalization is used; ACE ordering and all other security checks
+remain exact.
+
+Native `GetSecurityInfo` and managed `Get-Acl` can expose different ACE ordering
+for the same protected file. Records retain both representations: native
+before/staged/published security is compared exactly within the native API;
+managed before/staged/after snapshots are independently compared exactly.
+Neither comparison sorts ACEs or ignores an ordering difference.
+
+### Support and ownership checks
+
+Supported destinations are ordinary JSON files beneath a supplied trusted root
+on a local fixed NTFS volume. Reparse/encrypted paths, alternate-stream syntax,
+nonregular files and multiple file links are rejected. Directory handles pin the
+validated chain without delete sharing. Directory owner/mutation grants must be
+trusted: coordinator, SYSTEM or Administrators; OWNER RIGHTS is interpreted only
+after verifying that directory's owner. Parent security and destination identity
+are rechecked before publication.
+
+The directory-wide `.uacp-json-publication.guard` uses CREATE_NEW, no sharing and
+delete-on-close. A publisher closes only its own handle. An existing, stale or
+unidentifiable guard is a conflict, never opened, adopted or deleted by the
+helper. Concurrent guarded writers fail rather than wait or retry.
+
+These checks are not an ACL transaction or an atomic compare-and-swap against an
+independent writer. Stable permissions and exclusion of independent ACL editors
+remain trust requirements, including for SYSTEM/Administrators. The helper does
+not protect against a hostile administrator.
+
+### Outcomes, characterization and retained evidence
+
+The proof covers untouched/inherited/protected layouts, first creation,
+synthetic parent-grant removal, locked destinations, conflicting and stale
+guards, reparse/multiple-link/unsupported paths, insufficient permissions,
+post-publication security interference and indeterminate destination observation.
+Interference is performed only by test code between real helper calls; there is
+no operational fault switch. Restrictive-fixture cleanup restores only the
+captured DACL of its newly created case directory.
+
+API success and publication observation are separate. Records distinguish
+`not_published`, `published` and `indeterminate`, retaining API success even when
+a later test-only move makes the current destination indeterminate. Failed
+verification never reports successful completion or repairs/deletes the
+published destination. Owned staged files and guard/handle disposal are
+accounted for explicitly; cleanup failures remain errors.
+
+Raw `File.Replace` controls have a separate platform-characterization test.
+It accepts preservation or the exact previously observed three-inherited-allow
+duplication: binary ACE type/SID/mask/flags, explicit mirrors, original inherited
+entries and their ordering must match, with unchanged owner/group/protection and
+no subsequent growth. Unknown variations, operation failures, missing or malformed
+records fail. Separate assessment files reference immutable records and hashes;
+recognized duplication still reports a failed permission comparison and is
+**not native acceptance**. Writer security assertions remain mandatory and
+unchanged. Setup-modified raw controls still require their observed preservation.
+
+`UACP_NATIVE_PROOF=` records join the identity-aware ordinary diagnostic manifest.
+The full expectation is now 40 primary identities: the original twelve (raw and
+writer untouched controls explicitly separated), plus 28 native-checkpoint
+test/runtime/scenario identities. Normal-capture nested pytest runs have explicit
+child cwd/config/root/confcut boundaries and only the required fixture plugin.
+Inherited pytest options/plugins do not control their targets.
+
+### Local checkpoint validation
+
+The focused checkpoint selection passed **49 cases**: 28 native proofs, twelve
+normal-capture nested probes, two raw characterizations and seven exact-ACE
+variation checks. The broader local command documented above then produced
+**260 passed, six failed, zero skipped/errors** across 266 cases in 174.72 seconds.
+All 28 native proofs passed with the final native implementation. The six
+unchanged-writer lifecycle cases still failed at owner setting; neither their
+assertions nor the original writer were changed. Original/untouched writer
+controls and raw characterization passed locally, not reproducing hosted
+duplication.
+
+The final relocation of nested evidence into the durable diagnostic directory
+and stronger binary-ACE mutation inputs were separately validated: **19 passed,
+150 deselected** in 33.31 seconds. The broader suite preceded those test-only
+changes; the native helper and writer did not change afterward.
+
+Both runtimes used the compiled Windows SDK ABI: a separate native C++ probe
+confirmed pointer size 8, root/length/name offsets 8/16/20, structure size 24,
+union size 4 and information class 3. PowerShell parsing/ScriptAnalyzer, unchanged
+writer AST comparison and whitespace checks passed.
+
+Native locked-destination and create-permission failures reported code 5;
+conflicting/stale guards reported 80. Every proof accounted for its owned file
+handles, removed its owned temporary/guard resources and reported no cleanup
+errors. Stale guards remained intact. Security interference retained
+`published`/API success despite verification failure; test-only movement retained
+API success while current destination observation became `indeterminate`.
+All synthetic parent-removal observations had no remaining synthetic ACE.
+Logical file-handle disposal is recorded, not a process-wide handle census.
+
+The full manifest retained all forty primary identities without retention or
+identity errors, including the six partial unchanged-writer records. Twelve
+separate nested datasets retain their context, source/raw hashes and child
+manifests outside parent case directories. Raw observations remain immutable.
+
+This establishes behavior only for the recorded local runtimes and NTFS
+environment. It does not prove hosted behavior, an Administrators ownership
+transition, a changed-group assignment or the completed application correction.
+SACL, timestamps and alternate-stream metadata preservation are not proved by
+this content/owner/group/DACL checkpoint. Review the retained results
+before connecting this helper to the writer. Local validation did not publish,
+dispatch, provision or elevate; native acceptance remains blocked.
+
+### Independent normal-user checkpoint review
+
+Independent review ran against the checkpoint before publication. A restricted
+environment produced **22 passed, 27 failed**. A separate normal-user process in
+a fresh temporary directory produced **23 passed, 26 failed**. The second run's
+manifest had no identity or retention errors; that validates evidence retention,
+not the native operations.
+
+The failing positive and negative scenarios stopped during directory trust checks
+in `Prepare`, before their intended native operation. Their records report
+`not_published` and no publication attempt. They therefore do not establish the
+absolute-name rename, pre-content staging permissions, inherited replacement,
+synthetic-grant removal, conflict paths or post-publication outcome. Do not count
+these cases as successful native proofs, infer an ACL defect from them, or broaden
+the helper's trust policy to make the review environment pass.
+
+This independent result is separate from the Copilot local proof above and must
+remain visible alongside the hosted investigation. The checkpoint may be
+published for one ordinary-CI investigation run only. The writer remains
+unchanged and disconnected; native acceptance remains blocked.
+
 ## Files and responsibilities
 
 | File | Responsibility |

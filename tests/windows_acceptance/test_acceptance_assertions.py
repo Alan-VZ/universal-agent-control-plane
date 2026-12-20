@@ -537,23 +537,214 @@ try {
     Write-Output ('UACP_ACL_UNTOUCHED=' + ($diagnostics | ConvertTo-Json -Depth 20 -Compress))
 }
 if ($diagnostics.errors.Count) { throw 'Untouched control has operation, capture or cleanup failures' }
-foreach ($snapshot in @($diagnostics.snapshots | Select-Object -Skip 1)) {
-    if ($diagnostics.snapshots[0].destination.normalized_sddl -cne $snapshot.destination.normalized_sddl) {
-        throw ('Replacement changed existing permissions at generation ' + $snapshot.generation)
+if ($diagnostics.mode -ne 'direct_replace') {
+    foreach ($snapshot in @($diagnostics.snapshots | Select-Object -Skip 1)) {
+        if ($diagnostics.snapshots[0].destination.normalized_sddl -cne $snapshot.destination.normalized_sddl) {
+            throw ('Replacement changed existing permissions at generation ' + $snapshot.generation)
+        }
     }
 }
 """
 
+RENAME_SCENARIOS = (
+    "untouched", "inherited", "protected_parent", "protected_file", "creation",
+    "locked", "conflict", "stale", "reparse", "links", "unsupported", "permission", "verification", "observation",
+)
+
+POWERSHELL_NATIVE_PROOF = POWERSHELL_LIFECYCLE_HELPERS + r"""
+$record = @{ evidence_class = 'isolated_native_publication_checkpoint'; mode = $env:UACP_TEST_RENAME_SCENARIO;
+    runtime = $null; before = $null; snapshots = @(); errors = @(); expected_failure = $null; native_source_sha256 = $null;
+    api = 'SetFileInformationByHandle'; information_class = 3; extended_flags = 0;
+    root_directory = 'NULL; absolute destination; independently pinned parents';
+    handles = @(); checks_complete = $false }
+$session = $null; $other = $null; $locked = $null; $originalDacl = $null; $originalFileDacl = $null
+$case = Join-Path $EvidenceRoot 'native case'
+$path = Join-Path $case 'journal with spaces.json'
+$sid = [System.Security.Principal.SecurityIdentifier]$env:UACP_TEST_ACL_SID
+try {
+    $assignments = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+            $node.Left.Extent.Text -ceq '$Script:NativeCode'
+    }, $true))
+    if ($assignments.Count -ne 1) { throw 'Expected one actual native source assignment' }
+    $literal = @($assignments[0].Right.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+            $node.StringConstantType -eq 'SingleQuotedHereString'
+    }, $true))
+    if ($literal.Count -ne 1) { throw 'Expected one literal native implementation' }
+    $hash = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $record.native_source_sha256 = [BitConverter]::ToString(
+            $hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($literal[0].Value))).Replace('-', '').ToLowerInvariant()
+    } finally { $hash.Dispose() }
+    Add-Type -TypeDefinition $literal[0].Value -ErrorAction Stop
+    $record.options = @{ rename_class = [UacpJsonPublication]::RenameClass; stage_creation = 1; guard_creation = 1;
+        stage_access = [UacpJsonPublication]::StageAccess; stage_share = [UacpJsonPublication]::StageShare;
+        stage_flags = [UacpJsonPublication]::StageFlags; guard_access = [UacpJsonPublication]::GuardAccess;
+        guard_share = [UacpJsonPublication]::GuardShare; guard_flags = [UacpJsonPublication]::GuardFlags;
+        directory_access = [UacpJsonPublication]::DirectoryAccess; directory_share = [UacpJsonPublication]::DirectoryShare;
+        directory_flags = [UacpJsonPublication]::DirectoryFlags; security_information = 7; sacl_requested = $false }
+    $record.structure = @{ pointer_bytes = [IntPtr]::Size; root_offset = [UacpJsonPublication]::RootOffset;
+        length_offset = [UacpJsonPublication]::LengthOffset; name_offset = [UacpJsonPublication]::NameOffset;
+        header_size = [UacpJsonPublication]::HeaderSize; union_bytes = 4; filename_encoding = 'UTF-16LE';
+        filename_length_includes_terminator = $false }
+    if (Test-Path -LiteralPath $case) { throw 'Refusing existing checkpoint directory' }
+    [System.IO.Directory]::CreateDirectory($case) | Out-Null
+    $record.runtime = Get-UacpRuntimeSnapshot -Path $case
+    $Script:LifecycleGeneration = 0
+    $record.parent_untouched = Get-UacpLifecycleSnapshot -Path $case
+    if ($record.mode -in @('inherited', 'protected_parent', 'protected_file')) {
+        $acl = Get-UacpLifecycleDacl -Path $case
+        if ($record.mode -ne 'inherited') {
+            $acl.SetAccessRuleProtection($true, $true)
+            Set-UacpLifecycleDacl -Path $case -Acl $acl
+        }
+        if ($record.mode -eq 'protected_file') {
+            [IO.File]::WriteAllText($path, '{"generation":0}')
+            $acl = Get-UacpLifecycleDacl -Path $path
+            $acl.SetAccessRuleProtection($true, $true)
+            Set-UacpLifecycleDacl -Path $path -Acl $acl
+        }
+        $acl = Get-UacpLifecycleDacl -Path $case
+        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid,
+            [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
+            [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit',
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow)
+        $acl.AddAccessRule($rule); Set-UacpLifecycleDacl -Path $case -Acl $acl
+    }
+    if ($record.mode -ne 'creation') {
+        if ($record.mode -ne 'protected_file') { Write-UacpJson -Path $path -Value @{ generation = 0 } }
+        $record.before = Get-UacpLifecycleSnapshot -Path $path
+    }
+    if ($record.mode -eq 'links') {
+        New-Item -ItemType HardLink -Path (Join-Path $case 'other link.json') -Target $path -ErrorAction Stop | Out-Null
+    }
+    if ($record.mode -eq 'reparse') {
+        $target = Join-Path $case 'real directory'
+        [IO.Directory]::CreateDirectory($target) | Out-Null
+        New-Item -ItemType Junction -Path (Join-Path $case 'junction') -Target $target -ErrorAction Stop | Out-Null
+        $path = Join-Path $case 'junction\journal.json'
+    }
+    if ($record.mode -eq 'unsupported') { $path += ':alternate.json' }
+    $session = New-Object UacpJsonPublication($case, $path)
+    $record.replace_if_exists = $record.mode -ne 'creation'
+    if ($record.mode -eq 'stale') { [IO.File]::WriteAllText($session.GuardPath, 'unidentified guard: preserve') }
+    if ($record.mode -eq 'permission') {
+        $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        try { $user = $identity.User } finally { $identity.Dispose() }
+        $originalDacl = Get-UacpLifecycleDacl -Path $case
+        $acl = Get-UacpLifecycleDacl -Path $case
+        $deny = New-Object System.Security.AccessControl.FileSystemAccessRule($user,
+            [System.Security.AccessControl.FileSystemRights]::CreateFiles,
+            [System.Security.AccessControl.AccessControlType]::Deny)
+        $acl.AddAccessRule($deny); Set-UacpLifecycleDacl -Path $case -Acl $acl
+    }
+    try {
+        $session.Prepare($null)
+        $record.staged_before_content = Get-UacpLifecycleSnapshot -Path $session.Temporary
+        $record.staged_native_sddl = $session.StagedSddl
+        $record.expected_native_sddl = $session.ExpectedSddl
+        $record.staged_length_before_content = (Get-Item -LiteralPath $session.Temporary -ErrorAction Stop).Length
+        if ($record.staged_length_before_content -ne 0 -or
+            $record.staged_native_sddl -cne $record.expected_native_sddl) { throw 'Staging proof failed' }
+        if ($record.before -and $record.staged_before_content.normalized_sddl -cne $record.before.normalized_sddl) {
+            throw 'Independent managed staging comparison failed'
+        }
+        $session.Seal('{"generation":1}')
+        if ($record.mode -eq 'conflict') {
+            $other = New-Object UacpJsonPublication($case, $path)
+            try { $other.Prepare($null); throw 'Conflicting publisher unexpectedly acquired guard' }
+            catch {
+                if ($other.NativeError -notin @(80, 183) -or $other.GuardOwned) { throw }
+                $record.expected_failure = @{ phase = $other.Phase; message = $_.Exception.Message; code = $other.NativeError }
+            } finally { $other.Dispose() }
+            if (-not (Test-Path -LiteralPath $session.Temporary) -or
+                -not (Test-Path -LiteralPath $session.GuardPath)) { throw 'Conflicting publisher disturbed owned files' }
+        }
+        if ($record.mode -eq 'locked') {
+            $locked = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        }
+        $session.Publish()
+        if ($record.mode -eq 'verification') {
+            # Test-only interference between the actual publish and verify calls.
+            $acl = Get-UacpLifecycleDacl -Path $path
+            $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid,
+                [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
+                [System.Security.AccessControl.AccessControlType]::Allow)
+            $acl.AddAccessRule($rule); Set-UacpLifecycleDacl -Path $path -Acl $acl
+        }
+        if ($record.mode -eq 'observation') {
+            [IO.File]::Move($path, (Join-Path $case 'moved-published.json'))
+            $session.ObservePublication()
+        }
+        $session.Verify()
+        if ($record.mode -in @('locked', 'permission', 'verification', 'observation', 'stale', 'links', 'reparse', 'unsupported')) {
+            throw 'Expected failure did not occur'
+        }
+    } catch {
+        if ($record.mode -notin @('locked', 'permission', 'verification', 'observation', 'stale', 'links', 'reparse', 'unsupported')) { throw }
+        $record.expected_failure = @{ phase = $session.Phase; message = $_.Exception.Message; code = $session.NativeError }
+        if ($_.Exception.Message -match 'Expected failure did not occur|Staging proof failed') { throw }
+    } finally {
+        if ($locked) { $locked.Dispose(); $locked = $null }
+        if ($originalFileDacl) { Set-UacpLifecycleDacl -Path $path -Acl $originalFileDacl }
+        if ($originalDacl) { Set-UacpLifecycleDacl -Path $case -Acl $originalDacl }
+    }
+    $record.result = @{ state = $session.State; phase = $session.Phase; api_succeeded = $session.ApiSucceeded;
+        attempted = $session.PublicationAttempted; observation_error = $session.ObservationError;
+        stage_identity = $session.StageIdentity; expected_sddl = $session.ExpectedSddl }
+    $session.Dispose()
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        $record.after = Get-UacpLifecycleSnapshot -Path $path
+    }
+    if ($record.mode -in @('inherited', 'protected_parent', 'protected_file')) {
+        $acl = Get-UacpLifecycleDacl -Path $case
+        $acl.PurgeAccessRules($sid); Set-UacpLifecycleDacl -Path $case -Acl $acl
+        $record.parent_after_removal = Get-UacpLifecycleSnapshot -Path $case
+        $record.child_after_removal = Get-UacpLifecycleSnapshot -Path $path
+    }
+    if ($record.mode -eq 'stale') {
+        $record.conflicting_guard = [IO.File]::ReadAllText($session.GuardPath)
+    }
+    $record.checks_complete = $true
+} catch { $record.errors += @{ message = $_.Exception.Message; stack = $_.ScriptStackTrace } }
+finally {
+    foreach ($item in @($other, $session)) {
+        if ($item) {
+            if ($item -eq $session) {
+                $record.result = @{ state = $session.State; phase = $session.Phase; api_succeeded = $session.ApiSucceeded;
+                    attempted = $session.PublicationAttempted; observation_error = $session.ObservationError;
+                    stage_identity = $session.StageIdentity; expected_sddl = $session.ExpectedSddl;
+                    published_sddl = $session.PublishedSddl; native_error = $session.NativeError }
+            }
+            $item.Dispose()
+            $record.handles += @{ opened = $item.HandlesOpened; closed = $item.HandlesClosed;
+                disposed = $item.Disposed; guard_owned = $item.GuardOwned;
+                guard_remaining = $item.GuardPath -and (Test-Path -LiteralPath $item.GuardPath);
+                temporary_remaining = $item.Temporary -and (Test-Path -LiteralPath $item.Temporary);
+                cleanup_errors = @($item.CleanupErrors) }
+        }
+    }
+    Write-Output ('UACP_NATIVE_PROOF=' + ($record | ConvertTo-Json -Depth 20 -Compress))
+}
+if ($record.errors.Count -or -not $record.checks_complete) { throw 'Native checkpoint incomplete or failed' }
+"""
 
 PRIMARY_DIAGNOSTICS = {
     "test_powershell_actual_json_writer_creates_and_replaces_spaced_paths": "original",
     "test_powershell_acl_lifecycle_captures_controls_and_preserves_permissions": "lifecycle",
     "test_powershell_untouched_parent_preserves_replacement_permissions": "untouched",
+    "test_powershell_raw_replace_characterization": "untouched",
+    "test_powershell_native_publication_checkpoint": "rename",
 }
 DIAGNOSTIC_MARKERS = {
     "UACP_ACL_DIAGNOSTICS=": "original",
     "UACP_ACL_LIFECYCLE=": "lifecycle",
     "UACP_ACL_UNTOUCHED=": "untouched",
+    "UACP_NATIVE_PROOF=": "rename",
 }
 _diagnostic_directory: Path | None = None
 _retention_errors: list[str] = []
@@ -577,9 +768,13 @@ def diagnostic_identity(nodeid: str) -> DiagnosticIdentity | None:
     layout = next((value for value in parameters if value in {
         "inherited", "protected_parent", "protected_file",
     }), None)
-    mode = next((value for value in parameters if value in {
-        "direct_replace", "writer_instrumented",
-    }), None)
+    mode = next((value for value in parameters if value in (
+        set(RENAME_SCENARIOS) if kind == "rename" else {"direct_replace", "writer_instrumented"}
+    )), None)
+    if kind == "rename":
+        layout = None
+    elif kind == "untouched":
+        mode = "direct_replace" if name == "test_powershell_raw_replace_characterization" else "writer_instrumented"
     return {"test": name, "runtime": runtime, "kind": kind, "layout": layout, "mode": mode}
 
 
@@ -588,9 +783,10 @@ def full_diagnostic_expectation() -> list[DiagnosticIdentity]:
     for runtime in ("powershell", "pwsh"):
         for name, kind in PRIMARY_DIAGNOSTICS.items():
             parameters = [runtime]
-            variants = ("inherited", "protected_parent", "protected_file") if kind == "lifecycle" else (
-                ("direct_replace", "writer_instrumented") if kind == "untouched" else ("",)
-            )
+            variants = RENAME_SCENARIOS if kind == "rename" else (
+                ("inherited", "protected_parent", "protected_file") if kind == "lifecycle" else (
+                ("",)
+            ))
             for variant in variants:
                 identity = diagnostic_identity(name + "[" + "-".join(parameters + [variant]) + "]")
                 assert identity is not None
@@ -712,7 +908,7 @@ def retain_diagnostic_records(
             if identity["runtime"] != runtime or identity["kind"] != kind:
                 errors.append("Record marker or executable mismatches the expected test identity")
             source = {"original": POWERSHELL_REPLACEMENTS, "lifecycle": POWERSHELL_ACL_LIFECYCLE,
-                      "untouched": POWERSHELL_ACL_UNTOUCHED}[identity["kind"]]
+                      "untouched": POWERSHELL_ACL_UNTOUCHED, "rename": POWERSHELL_NATIVE_PROOF}[identity["kind"]]
             if command != source:
                 errors.append("Launched source does not match the expected primary diagnostic")
             if identity["layout"] is not None and record.get("layout") != identity["layout"]:
@@ -720,7 +916,8 @@ def retain_diagnostic_records(
             if identity["mode"] is not None and record.get("mode") != identity["mode"]:
                 errors.append("Record mode mismatches the expected test parameter")
             expected_class = {"original": "local_helper", "lifecycle": "filesystem_acl_investigation",
-                              "untouched": "untouched_parent_control"}[kind]
+                              "untouched": "untouched_parent_control",
+                              "rename": "isolated_native_publication_checkpoint"}[kind]
             if record.get("evidence_class") != expected_class:
                 errors.append("Record evidence class mismatches the primary diagnostic")
         snapshots = record.get("snapshots", [])
@@ -754,6 +951,8 @@ def retain_diagnostic_records(
             complete = complete and [case.get("mode") for case in cases] == [
                 "direct_replace", "writer_uninstrumented", "writer_instrumented",
             ] and not record.get("failures")
+        if kind == "rename":
+            complete = record.get("checks_complete") is True and not record.get("errors") and bool(record.get("handles"))
         if identity is not None and returncode == 0 and not complete:
             errors.append("Successful primary subprocess emitted incomplete observations")
         identifier = os.urandom(16).hex()
@@ -764,6 +963,8 @@ def retain_diagnostic_records(
                  "returncode": returncode, "validation_errors": errors,
                  "observations_complete": complete and not errors,
                  "provenance": "pytest test context bound to child launch; raw JSON is unchanged"}
+        if identity is not None and identity["mode"] == "direct_replace":
+            entry["test_responsibility"] = "platform_characterization_not_native_acceptance"
         try:
             with (_diagnostic_directory / filename).open("x", encoding="utf-8") as stream:
                 stream.write(raw)
@@ -898,10 +1099,9 @@ def replacement_diagnostics(result: subprocess.CompletedProcess[str]) -> dict[st
     return json.loads(records[0])
 
 
-@pytest.mark.parametrize("mode", ("direct_replace", "writer_instrumented"))
-def test_powershell_untouched_parent_preserves_replacement_permissions(
+def run_untouched_control(
     powershell_runtime: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
-) -> None:
+) -> dict[str, Any]:
     root = tmp_path / "helper evidence with spaces"
     root.mkdir()
     monkeypatch.setenv("UACP_TEST_UNTOUCHED_MODE", mode)
@@ -922,10 +1122,8 @@ def test_powershell_untouched_parent_preserves_replacement_permissions(
     assert [(phase["generation"], phase["phase"]) for phase in diagnostic["phases"]] == [
         (generation, phase) for generation in range(1, 4) for phase in ("before_replace", "after_replace")
     ]
-    before = diagnostic["snapshots"][0]["destination"]["normalized_sddl"]
     for snapshot in diagnostic["snapshots"][1:]:
         assert snapshot["json_generation"] == snapshot["generation"]
-        assert snapshot["destination"]["normalized_sddl"] == before
     for phase in diagnostic["phases"]:
         if phase["phase"] == "before_replace":
             assert phase["temporary"]["raw_sddl"]
@@ -933,6 +1131,211 @@ def test_powershell_untouched_parent_preserves_replacement_permissions(
         assert diagnostic["instrumentation"]["operation_sequence_verified"]
         assert diagnostic["instrumentation"]["executable_tokens_verified"]
     assert list(tmp_path.iterdir()) == []
+    return diagnostic
+
+
+def test_powershell_untouched_parent_preserves_replacement_permissions(
+    powershell_runtime: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    diagnostic = run_untouched_control(powershell_runtime, tmp_path, monkeypatch, "writer_instrumented")
+    before = diagnostic["snapshots"][0]["destination"]["normalized_sddl"]
+    assert all(snapshot["destination"]["normalized_sddl"] == before for snapshot in diagnostic["snapshots"][1:])
+
+
+def characterize_raw_replacement(before: dict[str, Any], after: dict[str, Any]) -> str:
+    """Recognize preservation or the exact inherited-allow duplication, never writer acceptance."""
+    for field in ("owner_sid", "group_sid", "dacl_protected", "dacl_canonical"):
+        assert before[field] == after[field], f"Raw replacement changed {field}"
+    assert before["control_flags_value"] & ~1024 == after["control_flags_value"] & ~1024
+    original, resulting = before["dacl_entries"], after["dacl_entries"]
+    encoded = []
+    for entries in (original, resulting):
+        binaries = []
+        for index, entry in enumerate(entries):
+            binary = base64.b64decode(entry["binary_base64"], validate=True)
+            assert len(binary) >= 8 and int.from_bytes(binary[2:4], "little") == len(binary)
+            assert entry["index"] == index and entry["flags_value"] == binary[1]
+            assert entry["inherited"] == bool(binary[1] & 16)
+            assert entry["type"] in {"AccessAllowed", "AccessDenied"}
+            assert binary[0] == {"AccessAllowed": 0, "AccessDenied": 1}[entry["type"]]
+            assert entry["access_mask"] == int.from_bytes(binary[4:8], "little", signed=True)
+            assert entry["access_mask_hex"] == f"0x{entry['access_mask'] & 0xffffffff:08X}"
+            flag_names = [(1, "ObjectInherit"), (2, "ContainerInherit"), (4, "NoPropagateInherit"),
+                          (8, "InheritOnly"), (16, "Inherited"), (64, "SuccessfulAccess"), (128, "FailedAccess")]
+            assert binary[1] & ~223 == 0
+            assert entry["flags"] == (", ".join(name for flag, name in flag_names if binary[1] & flag) or "None")
+            sid = binary[8:]
+            assert len(sid) == 8 + sid[1] * 4
+            decoded_sid = "S-" + str(sid[0]) + "-" + str(int.from_bytes(sid[2:8], "big"))
+            decoded_sid += "".join("-" + str(int.from_bytes(sid[offset:offset + 4], "little"))
+                                   for offset in range(8, len(sid), 4))
+            assert entry["sid"] == decoded_sid
+            for field, flag in (("object_inherit", 1), ("container_inherit", 2),
+                                ("no_propagate", 4), ("inherit_only", 8)):
+                assert entry[field] == bool(binary[1] & flag)
+            binaries.append(binary)
+        encoded.append(binaries)
+    if encoded[0] == encoded[1]:
+        assert before["normalized_sddl"] == after["normalized_sddl"]
+        assert original == resulting
+        return "preserved"
+    assert len(original) == 3 and all(entry["type"] == "AccessAllowed" and entry["inherited"] for entry in original)
+    assert all(binary[0] == 0 for binary in encoded[0])
+    explicit = [binary[:1] + bytes([binary[1] & ~16]) + binary[2:] for binary in encoded[0]]
+    assert encoded[1] == explicit + encoded[0], "Unrecognized raw ACE structure/order"
+    for index, entry in enumerate(resulting):
+        source = original[index % len(original)]
+        for field in ("type", "sid", "access_mask", "access_mask_hex",
+                      "container_inherit", "object_inherit", "inherit_only", "no_propagate"):
+            assert source[field] == entry[field], f"Unrecognized raw ACE {field}"
+    return "inherited_allow_duplication"
+
+
+def test_powershell_raw_replace_characterization(
+    powershell_runtime: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    diagnostic = run_untouched_control(powershell_runtime, tmp_path, monkeypatch, "direct_replace")
+    before = diagnostic["snapshots"][0]["destination"]
+    outcomes = [characterize_raw_replacement(before, snapshot["destination"]) for snapshot in diagnostic["snapshots"][1:]]
+    assert len(set(outcomes)) == 1, "Raw replacement behavior changed between generations"
+    assert all(snapshot["destination"]["normalized_sddl"] == diagnostic["snapshots"][1]["destination"]["normalized_sddl"]
+               for snapshot in diagnostic["snapshots"][2:])
+    # Assessment is separate from the immutable raw observation.
+    assert _diagnostic_directory is not None
+    nodeid = os.environ["PYTEST_CURRENT_TEST"].split(" (", 1)[0]
+    entries = [json.loads(path.read_text(encoding="utf-8")) for path in _diagnostic_directory.glob("*.entry.json")]
+    matching = [entry for entry in entries if entry["nodeid"] == nodeid]
+    assert len(matching) == 1
+    assessment = {"nodeid": nodeid, "record_file": matching[0]["record_file"],
+                  "record_sha256": matching[0]["record_sha256"],
+                  "test_responsibility": "platform_characterization_not_native_acceptance", "outcomes": outcomes,
+                  "permission_comparison_passed": outcomes[0] == "preserved"}
+    with (_diagnostic_directory / f"raw-assessment-{os.urandom(16).hex()}.json").open("x", encoding="utf-8") as stream:
+        json.dump(assessment, stream, indent=2)
+
+
+@pytest.mark.parametrize("mutation", ("none", "flags", "sid", "mask", "type", "ordering", "extra"))
+def test_raw_characterization_rejects_unknown_ace_variations(mutation: str) -> None:
+    original = []
+    for index, (sid, encoded) in enumerate((
+        ("S-1-5-18", "ABAUAP8BHwABAQAAAAAABRIAAAA="),
+        ("S-1-5-32-544", "ABAYAP8BHwABAgAAAAAABSAAAAAgAgAA"),
+        ("S-1-3-4", "ABAUAP8BHwABAQAAAAAAAwQAAAA="),
+    )):
+        original.append({"index": index, "type": "AccessAllowed", "sid": sid, "access_mask": 2032127,
+                         "access_mask_hex": "0x001F01FF", "binary_base64": encoded, "flags_value": 16,
+                         "flags": "Inherited", "inherited": True, "object_inherit": False,
+                         "container_inherit": False, "no_propagate": False, "inherit_only": False})
+    before = {"owner_sid": "S-1-5-18", "group_sid": "S-1-5-32-544", "dacl_protected": False,
+              "dacl_canonical": True, "control_flags_value": 32772, "normalized_sddl": "original",
+              "dacl_entries": original}
+    after = copy.deepcopy(before)
+    explicit = copy.deepcopy(original)
+    for entry in explicit:
+        binary = base64.b64decode(entry["binary_base64"])
+        entry.update(binary_base64=base64.b64encode(binary[:1] + b"\0" + binary[2:]).decode(),
+                     flags_value=0, flags="None", inherited=False)
+    after.update(dacl_entries=explicit + copy.deepcopy(original), normalized_sddl="duplicated",
+                 control_flags_value=33796)
+    for index, entry in enumerate(after["dacl_entries"]):
+        entry["index"] = index
+    if mutation == "none":
+        assert characterize_raw_replacement(before, after) == "inherited_allow_duplication"
+        return
+    if mutation == "ordering":
+        after["dacl_entries"][0], after["dacl_entries"][1] = after["dacl_entries"][1], after["dacl_entries"][0]
+        for index, entry in enumerate(after["dacl_entries"]):
+            entry["index"] = index
+    elif mutation == "extra":
+        entry = copy.deepcopy(after["dacl_entries"][-1])
+        entry["index"] += 1
+        after["dacl_entries"].append(entry)
+    else:
+        entry = after["dacl_entries"][0]
+        binary = bytearray(base64.b64decode(entry["binary_base64"]))
+        if mutation == "flags":
+            entry.update(flags_value=1, flags="ObjectInherit", object_inherit=True)
+            binary[1] = 1
+        elif mutation == "sid":
+            entry["sid"] = "S-1-5-19"
+            binary[-4:] = (19).to_bytes(4, "little")
+        elif mutation == "mask":
+            entry.update(access_mask=1, access_mask_hex="0x00000001")
+            binary[4:8] = (1).to_bytes(4, "little")
+        else:
+            entry["type"] = "AccessDenied"
+            binary[0] = 1
+        entry["binary_base64"] = base64.b64encode(binary).decode()
+    with pytest.raises(AssertionError):
+        characterize_raw_replacement(before, after)
+
+
+@pytest.mark.parametrize("scenario", RENAME_SCENARIOS)
+def test_powershell_native_publication_checkpoint(
+    powershell_runtime: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str,
+) -> None:
+    monkeypatch.setenv("UACP_TEST_RENAME_SCENARIO", scenario)
+    monkeypatch.setenv("UACP_TEST_ACL_SID", "S-1-5-21-" + "-".join(
+        str(int.from_bytes(os.urandom(4), "little")) for _ in range(3)
+    ) + "-424242")
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, POWERSHELL_NATIVE_PROOF, script_file=tmp_path / "native-proof.ps1",
+    )
+    records = [line.removeprefix("UACP_NATIVE_PROOF=") for line in result.stdout.splitlines() if line.startswith("UACP_NATIVE_PROOF=")]
+    assert len(records) == 1, result.stdout + result.stderr
+    record = json.loads(records[0])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert record["checks_complete"] and record["errors"] == []
+    assert all(item["disposed"] and item["opened"] == item["closed"] and
+               not item["temporary_remaining"] and item["cleanup_errors"] == [] for item in record["handles"])
+    assert all(not item["guard_remaining"] for item in record["handles"] if item["guard_owned"])
+    assert record["structure"] == {
+        "pointer_bytes": 8, "root_offset": 8, "length_offset": 16, "name_offset": 20,
+        "header_size": 24, "union_bytes": 4, "filename_encoding": "UTF-16LE",
+        "filename_length_includes_terminator": False,
+    }
+    assert re.fullmatch("[a-f0-9]{64}", record["native_source_sha256"])
+    successful = scenario in {"untouched", "inherited", "protected_parent", "protected_file", "creation", "conflict"}
+    if successful:
+        assert record["result"]["state"] == "published" and record["result"]["api_succeeded"]
+        assert record["result"]["phase"] == "verified" and record["result"]["observation_error"] is None
+        assert record["staged_length_before_content"] == 0
+        assert record["staged_native_sddl"] == record["result"]["expected_sddl"] == record["result"]["published_sddl"]
+        assert record["after"]["normalized_sddl"] == record["staged_before_content"]["normalized_sddl"]
+        if scenario != "creation":
+            assert record["after"]["normalized_sddl"] == record["before"]["normalized_sddl"]
+        assert json.loads((tmp_path / "native case" / "journal with spaces.json").read_text()) == {"generation": 1}
+    else:
+        assert record["expected_failure"]["message"]
+        if scenario == "verification":
+            assert record["result"]["state"] == "published" and record["result"]["api_succeeded"]
+            assert record["result"]["phase"] == "verification"
+            assert "verification failed" in record["expected_failure"]["message"]
+        elif scenario == "observation":
+            assert record["result"]["state"] == "indeterminate" and record["result"]["api_succeeded"]
+            assert "unavailable for verification" in record["expected_failure"]["message"]
+            assert json.loads((tmp_path / "native case" / "moved-published.json").read_text()) == {"generation": 1}
+        else:
+            assert record["result"]["state"] == "not_published" and not record["result"]["api_succeeded"]
+            if scenario in {"locked", "permission"}:
+                assert json.loads((tmp_path / "native case" / "journal with spaces.json").read_text()) == {"generation": 0}
+                assert record["expected_failure"]["code"] in ({5, 32} if scenario == "locked" else {5})
+            if scenario == "stale":
+                assert record["conflicting_guard"] == "unidentified guard: preserve"
+                assert not record["handles"][-1]["guard_owned"]
+                assert record["expected_failure"]["code"] in {80, 183}
+            if scenario in {"links", "reparse", "unsupported"}:
+                assert record["expected_failure"]["code"] == 0
+                assert {"links": "Multiple links", "reparse": "Reparse", "unsupported": "Unsupported destination"}[scenario] in record["expected_failure"]["message"]
+    if scenario in {"inherited", "protected_parent", "protected_file"}:
+        sid = os.environ["UACP_TEST_ACL_SID"]
+        assert not [ace for ace in record["parent_after_removal"]["dacl_entries"] if ace["sid"] == sid]
+        assert not [ace for ace in record["child_after_removal"]["dacl_entries"] if ace["sid"] == sid]
+    if scenario == "conflict":
+        assert record["expected_failure"]["code"] in {80, 183}
+        assert not record["handles"][0]["guard_owned"]
+    for path in (tmp_path / "native case").rglob("*.tmp"):
+        pytest.fail(f"Native helper left temporary file: {path}")
 
 
 @pytest.mark.parametrize("problem", ("missing", "duplicate", "mismatch"))
@@ -1030,8 +1433,9 @@ def test_diagnostic_retention_preserves_valid_records_after_another_record_fails
 
 
 @pytest.mark.parametrize("outcome", ("pass", "fail"))
+@pytest.mark.parametrize("contamination", ("clean", "options", "plugins"))
 def test_powershell_records_survive_normally_captured_passing_and_failing_pytest(
-    powershell_runtime: str, tmp_path: Path, outcome: str,
+    powershell_runtime: str, tmp_path: Path, outcome: str, contamination: str,
 ) -> None:
     command = POWERSHELL_ACL_HELPERS + r"""
 $path = Join-Path $EvidenceRoot 'retention fixture.json'
@@ -1043,7 +1447,6 @@ Write-Output ('UACP_ACL_DIAGNOSTICS=' + ($record | ConvertTo-Json -Depth 12 -Com
     source = (
         "import os\nfrom pathlib import Path\n"
         "from test_acceptance_assertions import run_powershell_helpers\n"
-        "pytest_plugins = ['test_acceptance_assertions']\n"
         "def test_retention_case(tmp_path):\n"
         f"    result = run_powershell_helpers(os.environ['UACP_RETENTION_RUNTIME'], tmp_path, {command!r})\n"
         "    print(result.stdout)\n"
@@ -1052,20 +1455,40 @@ Write-Output ('UACP_ACL_DIAGNOSTICS=' + ($record | ConvertTo-Json -Depth 12 -Com
         "    Path(os.environ['UACP_RETENTION_ORIGINAL']).write_text(raw, encoding='utf-8')\n"
         f"    assert {outcome == 'pass'!r}, 'deliberate post-capture assertion failure'\n"
     )
-    test_file = tmp_path / "test_retention_case.py"
+    child = tmp_path / "isolated child"
+    child.mkdir()
+    config = child / "pytest.ini"
+    config.write_text("[pytest]\n", encoding="utf-8")
+    test_file = child / "test_retention_case.py"
     test_file.write_text(source, encoding="utf-8")
-    environment = {**os.environ, "UACP_RETENTION_RUNTIME": powershell_runtime,
+    assert _diagnostic_directory is not None
+    retained = _diagnostic_directory / "nested" / f"{Path(powershell_runtime).stem}-{contamination}-{outcome}"
+    retained.mkdir(parents=True, exist_ok=False)
+    inherited = dict(os.environ)
+    if contamination == "options":
+        inherited["PYTEST_ADDOPTS"] = "--rootdir=C:\\ -s C:\\must-not-collect.py"
+    if contamination == "plugins":
+        inherited["PYTEST_PLUGINS"] = "must_not_import_checkpoint_plugin"
+    environment = {**{key: value for key, value in inherited.items() if key.casefold() not in {
+                       "pytest_addopts", "pytest_plugins", "pytest_current_test",
+                       "pytest_disable_plugin_autoload",
+                   }}, "UACP_RETENTION_RUNTIME": powershell_runtime,
                    "UACP_RETENTION_ORIGINAL": str(tmp_path / "original-stdout-body.txt"),
-                   "UACP_TEST_DIAGNOSTICS_BASE": str(tmp_path / "retained")}
-    environment["PYTHONPATH"] = str(Path(__file__).parent) + os.pathsep + environment.get("PYTHONPATH", "")
+                   "UACP_TEST_DIAGNOSTICS_BASE": str(retained),
+                   "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+    environment["PYTHONPATH"] = os.pathsep.join((str(Path(__file__).parent),
+                                               str(Path(__file__).resolve().parents[2] / "src")))
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", str(test_file)], env=environment,
+        [sys.executable, "-m", "pytest", "-q", "-c", str(config), "--rootdir", str(child),
+         "--confcutdir", str(child), "--basetemp", str(child / "runtime-temp"),
+         "--noconftest", "-p", "test_acceptance_assertions",
+         "test_retention_case.py::test_retention_case"], env=environment, cwd=child,
         capture_output=True, text=True, timeout=45, check=False,
     )
     assert result.returncode == (0 if outcome == "pass" else 1), result.stdout + result.stderr
     if outcome == "pass":
         assert "UACP_ACL_DIAGNOSTICS=" not in result.stdout
-    directory = tmp_path / "retained" / diagnostic_directory_name()
+    directory = retained / diagnostic_directory_name()
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["identities_complete"] and manifest["retention_errors"] == []
     assert len(manifest["entries"]) == 1
@@ -1074,6 +1497,14 @@ Write-Output ('UACP_ACL_DIAGNOSTICS=' + ($record | ConvertTo-Json -Depth 12 -Com
     assert raw == (tmp_path / "original-stdout-body.txt").read_bytes()
     assert hashlib.sha256(raw).hexdigest() == entry["record_sha256"]
     assert json.loads(raw)["snapshots"][0]["generation"] == 0
+    (retained / "context.json").write_text(json.dumps({
+        "parent_nodeid": os.environ["PYTEST_CURRENT_TEST"].split(" (", 1)[0],
+        "runtime": Path(powershell_runtime).stem, "outcome": outcome, "contamination": contamination,
+        "child_returncode": result.returncode, "generated_source_sha256": hashlib.sha256(source.encode()).hexdigest(),
+        "record_file": f"{diagnostic_directory_name()}/{entry['record_file']}",
+        "record_sha256": entry["record_sha256"],
+        "evidence_class": "nested_retention_not_native_acceptance",
+    }, indent=2) + "\n", encoding="utf-8")
 
 
 @pytest.mark.parametrize("layout", ("inherited", "protected_parent", "protected_file"))
