@@ -2755,7 +2755,7 @@ def test_pinned_source_inventory_matches_installed_package_snapshot() -> None:
             )
             approved[key] = hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest()
 
-    installed = probe.source_snapshot()["files"]
+    installed = probe.package_source_inventory()
     assert assertions.canonical_source_inventory(installed) == assertions.canonical_source_inventory(approved)
     assert len(installed) == 24
 
@@ -2768,6 +2768,44 @@ def test_pinned_source_inventory_matches_installed_package_snapshot() -> None:
     newly_added = dict(approved)
     newly_added["unexpected.py"] = "1" * 64
     assert assertions.canonical_source_inventory(newly_added) != assertions.canonical_source_inventory(approved)
+
+
+def test_package_inventory_succeeds_with_windows_imports_explicitly_refused(
+    tmp_path: Path,
+) -> None:
+    probe_path = Path(__file__).resolve().parents[0] / "native_probe.py"
+    blocker = tmp_path / "blocked_imports"
+    blocker.mkdir()
+    source = """
+import builtins
+import hashlib
+import json
+from pathlib import Path
+
+real_import = builtins.__import__
+native_names = {'win32security', 'win32file', 'servicemanager', 'pywintypes'}
+def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if name in native_names or name.startswith(('win32', 'pywin')):
+        raise ImportError('Windows-only import refused: ' + name)
+    return real_import(name, globals, locals, fromlist, level)
+builtins.__import__ = guarded_import
+
+namespace = {}
+probe_text = Path(r'''PROBE_PATH''').read_text(encoding='utf-8')
+exec(compile(probe_text, r'''PROBE_PATH''', 'exec'), namespace)
+inventory = namespace['package_source_inventory']()
+if not inventory or any(chr(92) in key for key in inventory):
+    raise RuntimeError('Cross-platform inventory collection failed')
+print(json.dumps({'count': len(inventory), 'keys': sorted(inventory)}, sort_keys=True))
+""".replace("PROBE_PATH", str(probe_path).replace("\\", "\\\\").replace("'", "''"))
+    result = subprocess.run(
+        [sys.executable, "-c", source],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads(result.stdout)
+    assert receipt["count"] == 24
+    assert all(key.endswith(".py") and chr(92) not in key for key in receipt["keys"])
 
 
 def test_pinned_source_resolver_rejects_unknown_remote() -> None:

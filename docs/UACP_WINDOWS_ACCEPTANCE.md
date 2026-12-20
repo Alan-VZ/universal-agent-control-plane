@@ -885,6 +885,16 @@ Never run the coordinator on the laptop, including as a substitute for cloud tes
   use fresh PowerShell subprocesses and verify top-level AST scope, nonzero exit,
   unchanged sentinel content/ACLs and no new evidence files.
 
+- **Run `50691532007` cross-platform inventory finding:** All three Windows jobs
+  passed 399 tests, but the Ubuntu jobs reached the pinned inventory test and
+  failed because `source_snapshot()` imported Windows-only `win32security`.
+  Package `.py` inventory collection is now platform-independent and shared by
+  native snapshot metadata and the pinned-source regression. It keeps normalized
+  `/` keys, `.py` scope, newline normalization and SHA-256 hashes. Ubuntu and
+  Windows retain changed/removed/new negative checks, and a fresh subprocess
+  refuses Windows-only imports. PR 4 remains open; native acceptance remains
+  blocked.
+
 - Runner: `windows-2025`, x64; record its actual mutable image version.
 - CPython: official NuGet `python` 3.12.10, complete `tools` tree copied beneath
   `C:\Program Files\UACP\Python`. Archive SHA-256:

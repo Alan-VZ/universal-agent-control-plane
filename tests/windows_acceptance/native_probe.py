@@ -93,12 +93,22 @@ def _token() -> dict[str, Any]:
         token.Close()
 
 
+def package_source_inventory() -> dict[str, str]:
+    """Return normalized package-relative hashes for Python source files only."""
+    import universal_agent_control_plane
+
+    package = Path(universal_agent_control_plane.__file__).parent
+    return {
+        str(path.relative_to(package)).replace("\\", "/"): hashlib.sha256(
+            path.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
+        for path in sorted(package.rglob("*.py"))
+    }
+
+
 def source_snapshot() -> dict[str, Any]:
     import importlib
-    import universal_agent_control_plane
-    package = Path(universal_agent_control_plane.__file__).parent
-    files = {str(path.relative_to(package)).replace("\\", "/"): hashlib.sha256(
-        path.read_bytes().replace(b"\r\n", b"\n")).hexdigest() for path in sorted(package.rglob("*.py"))}
+    files = package_source_inventory()
     origins = {name: importlib.import_module(name).__file__
                for name in ("win32security", "win32file", "servicemanager", "sqlite3")}
     helpers = {path.name: hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()

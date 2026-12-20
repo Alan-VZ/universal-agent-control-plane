@@ -175,6 +175,13 @@ deployment evidence. The correction makes history-complete ordinary test
 checkouts and explicit pinned-commit verification mandatory, and initializes
 extracted script state from coordinator AST assignments. Native acceptance remains
 skipped and disabled for this run.
+Ordinary-CI run [50691532007](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50691532007)
+then showed a cross-platform test dependency defect: all three Windows jobs passed
+399 tests, but each Ubuntu job reached the pinned inventory test and failed when
+`source_snapshot()` imported `win32security`. The correction separates a
+platform-independent package `.py` inventory from Windows-native snapshot metadata.
+The pinned-source regression now calls the shared inventory directly; it remains
+active on Ubuntu and Windows and a fresh subprocess refuses Windows-only imports.
 An earlier separately authorized [native run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333)
 tested `8952b57830ebc1a908f35c210dd5369c59436026`. Its fixture job passed with 283
 tests; native acceptance failed at `P01-install` during `support_checks`, before

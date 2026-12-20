@@ -180,6 +180,10 @@ inventory test required the approved historical commit in shallow PR checkouts,
 and extracted Windows finalization tests omitted new provenance script state.
 The correction makes commit/history and extracted-state prerequisites explicit.
 PR 4 remains open and native acceptance remains blocked until ordinary CI passes.
+Ordinary-CI run `50691532007` then showed a cross-platform dependency: all three
+Windows jobs passed 399 tests, but Ubuntu `win32security` import failed in the
+package-inventory test. The inventory is now separated from Windows-only native
+snapshot metadata so it remains reusable and active on both platforms.
 
 An earlier separately authorized attempt, [native run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333),
 tested `8952b57830ebc1a908f35c210dd5369c59436026`. Its fixtures passed (283);
