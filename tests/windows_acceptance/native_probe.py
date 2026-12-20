@@ -97,7 +97,7 @@ def source_snapshot() -> dict[str, Any]:
     import importlib
     import universal_agent_control_plane
     package = Path(universal_agent_control_plane.__file__).parent
-    files = {str(path.relative_to(package)): hashlib.sha256(
+    files = {str(path.relative_to(package)).replace("\\", "/"): hashlib.sha256(
         path.read_bytes().replace(b"\r\n", b"\n")).hexdigest() for path in sorted(package.rglob("*.py"))}
     origins = {name: importlib.import_module(name).__file__
                for name in ("win32security", "win32file", "servicemanager", "sqlite3")}

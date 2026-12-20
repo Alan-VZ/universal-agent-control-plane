@@ -147,6 +147,24 @@ commit. The Pages deployment workflow is separate from CI and is not needed here
 Use ordinary CI for regressions. The [Windows acceptance guide](UACP_WINDOWS_ACCEPTANCE.md)
 documents the implemented same-commit reusable workflow, real-account coordinator,
 native probes, test-only SCM hosts, hashed dependency lock and report contract.
+Native run [50680102999](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50680102999)
+tested `a4f46bc29f070c8271165d7f34a2ffd2d617cd94` but did not reach P01 or the new
+Windows-ancestor policy. It stopped first because the fixture and coordinator source
+guards compared the reviewed source against historical baseline
+`45e7d67ccd60909dc8bac25924b90845fb152c86`, rejecting the intended ancestor-policy
+source change before fixture execution. Native finalization then reached an evidence
+directory that had not yet been protected and correctly refused its inherited
+`S-1-3-0` mutation ACE. The downloaded evidence contains only collection-failure and
+index artifacts; no native observations or cleanup report are available, and cleanup
+is not verified by this attempt. The harness correction keeps the historical baseline
+separate from a pinned approved production source revision
+`a4f46bc29f070c8271165d7f34a2ffd2d617cd94`, initializes and verifies a narrow
+task-owned evidence location before early refusals, and retains full PowerShell
+runtime metadata. It does not change production Authority policy or authorize a rerun.
+The admission helper is top-level and runs before evidence initialization. Final
+evidence writes are gated by successful admission and successful initialization;
+a failed admission cannot create or modify an evidence directory, including a
+pre-existing directory supplied by a caller.
 An earlier separately authorized [native run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333)
 tested `8952b57830ebc1a908f35c210dd5369c59436026`. Its fixture job passed with 283
 tests; native acceptance failed at `P01-install` during `support_checks`, before

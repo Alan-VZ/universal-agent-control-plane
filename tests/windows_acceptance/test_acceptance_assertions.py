@@ -45,6 +45,12 @@ if ($nativeAssignments.Count -ne 1) { throw 'Expected one actual native source a
 . ([scriptblock]::Create($nativeAssignments[0].Extent.Text))
 Add-Type -TypeDefinition $Script:NativeCode -ErrorAction Stop
 foreach ($name in $env:UACP_TEST_FUNCTIONS.Split(',')) {
+    $topLevelNames = @($ast.EndBlock.Statements |
+        Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] } |
+        ForEach-Object { $_.Name })
+    if ($topLevelNames -notcontains $name) {
+        throw "Required coordinator startup helper is not top-level: $name"
+    }
     $definitions = @($ast.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -1381,7 +1387,7 @@ def run_powershell_helpers(
     executable: str, root: Path, command: str, *, finalization: bool = False,
     initialize_native: bool = True, script_file: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    functions = "Write-UacpJson,Set-UacpProtection"
+    functions = "Write-UacpJson,Set-UacpProtection,Initialize-UacpEvidenceRoot,Test-UacpExecutionAdmission"
     if finalization:
         functions += ",Save-UacpJournal,Save-UacpFinalEvidence"
     environment = {
@@ -1418,6 +1424,192 @@ def run_powershell_helpers(
     finally:
         if script_file is not None and script_created:
             script_file.unlink()
+
+
+@pytest.mark.parametrize("problem", ("preexisting", "reparse", "unsafe"))
+def test_powershell_evidence_initialization_refuses_narrow_locations(
+    powershell_runtime: str, tmp_path: Path, problem: str,
+) -> None:
+    result = run_powershell_helpers(powershell_runtime, tmp_path, r"""
+$runnerTemp = Join-Path $EvidenceRoot 'runner temp'
+New-Item -ItemType Directory -Path $runnerTemp -ErrorAction Stop | Out-Null
+$env:RUNNER_TEMP = $runnerTemp
+$evidence = Join-Path $runnerTemp 'uacp-acceptance-evidence'
+$target = Join-Path $EvidenceRoot 'reparse target'
+if ('PROBLEM' -eq 'preexisting') {
+    New-Item -ItemType Directory -Path $evidence -ErrorAction Stop | Out-Null
+    $candidate = $evidence
+} elseif ('PROBLEM' -eq 'reparse') {
+    New-Item -ItemType Directory -Path $target -ErrorAction Stop | Out-Null
+    New-Item -ItemType Junction -Path $evidence -Target $target -ErrorAction Stop | Out-Null
+    $candidate = $evidence
+} else {
+    $candidate = Join-Path $EvidenceRoot 'arbitrary evidence'
+}
+try {
+    Initialize-UacpEvidenceRoot -Path $candidate
+    throw 'Evidence initialization unexpectedly succeeded'
+} catch {
+    $message = $_.Exception.Message
+    if ($message -notmatch 'pre-existing|reparse|unsafe') {
+        throw "Unexpected evidence initialization refusal: $message"
+    }
+    $payload = @{ problem = 'PROBLEM'; refusal = $message }
+    $payload | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $EvidenceRoot 'evidence-init-refusal.json') -Encoding utf8
+}
+""".replace("PROBLEM", problem))
+    assert result.returncode == 0, result.stdout + result.stderr
+    refusal = json.loads((tmp_path / "evidence-init-refusal.json").read_text(encoding="utf-8-sig"))
+    assert refusal["problem"] == problem
+
+
+@pytest.mark.parametrize("invalid_field", (
+    "GITHUB_ACTIONS", "GITHUB_REF", "GITHUB_REPOSITORY", "GITHUB_SHA", "RUNNER_TEMP",
+))
+def test_powershell_invalid_execution_context_has_no_filesystem_side_effects(
+    powershell_runtime: str, tmp_path: Path, invalid_field: str,
+) -> None:
+    result = run_powershell_helpers(powershell_runtime, tmp_path, r"""
+$runnerTemp = Join-Path $EvidenceRoot 'admission runner temp'
+New-Item -ItemType Directory -Path $runnerTemp -ErrorAction Stop | Out-Null
+$beforeAcl = (Get-Acl -LiteralPath $runnerTemp).Sddl
+$evidence = Join-Path $runnerTemp 'uacp-acceptance-evidence'
+$env:RUNNER_TEMP = $runnerTemp
+$env:GITHUB_ACTIONS = 'true'
+$env:RUNNER_ENVIRONMENT = 'github-hosted'
+$env:RUNNER_OS = 'Windows'
+$env:GITHUB_EVENT_NAME = 'workflow_dispatch'
+$env:GITHUB_REPOSITORY = 'Alan-VZ/universal-agent-control-plane'
+$env:GITHUB_REF = 'refs/heads/review/lifecycle-authority-containment'
+$env:GITHUB_SHA = '1111111111111111111111111111111111111111'
+$AuthorizeRunnerProvisioning = $true
+$WhatIfPreference = $false
+$Script:AdmissionPassed = $false
+$reviewedSha = '1111111111111111111111111111111111111111'
+if ('INVALID_FIELD' -eq 'GITHUB_ACTIONS') { $env:GITHUB_ACTIONS = 'false' }
+elseif ('INVALID_FIELD' -eq 'GITHUB_REF') { $env:GITHUB_REF = 'refs/heads/main' }
+elseif ('INVALID_FIELD' -eq 'GITHUB_REPOSITORY') { $env:GITHUB_REPOSITORY = 'other/repository' }
+elseif ('INVALID_FIELD' -eq 'GITHUB_SHA') { $env:GITHUB_SHA = '2222222222222222222222222222222222222222' }
+elseif ('INVALID_FIELD' -eq 'RUNNER_TEMP') { $env:RUNNER_TEMP = Join-Path $EvidenceRoot 'caller supplied temp' }
+try {
+    Test-UacpExecutionAdmission -ReviewedSha $reviewedSha -EvidenceRoot $evidence
+    throw 'Invalid execution context unexpectedly passed'
+} catch {
+    $refused = $_.Exception.Message
+}
+$afterAcl = (Get-Acl -LiteralPath $runnerTemp).Sddl
+$files = @((Get-ChildItem -LiteralPath $EvidenceRoot -Recurse -Force -ErrorAction SilentlyContinue |
+    ForEach-Object { $_.FullName }))
+$evidenceExists = Test-Path -LiteralPath $evidence
+@{
+    refused = $refused
+    evidence_exists = $evidenceExists
+    acl_unchanged = ($beforeAcl -ceq $afterAcl)
+    files = $files
+} | ConvertTo-Json -Depth 5 -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'invalid-context-result.json') -Encoding utf8
+""".replace("INVALID_FIELD", invalid_field))
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads((tmp_path / "invalid-context-result.json").read_text(encoding="utf-8-sig"))
+    assert "Evidence admission refused" in record["refused"]
+    assert record["evidence_exists"] is False
+    assert record["acl_unchanged"] is True
+
+
+def test_powershell_coordinator_startup_helpers_are_top_level(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    source = r"""
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:UACP_TEST_COORDINATOR, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw ($errors | ForEach-Object Message) }
+$topLevel = @($ast.EndBlock.Statements |
+    Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] } |
+    ForEach-Object { $_.Name })
+$required = @('Test-UacpExecutionAdmission', 'Initialize-UacpEvidenceRoot', 'Set-UacpProtection')
+$missing = @($required | Where-Object { $topLevel -notcontains $_ })
+@{ top_level = $topLevel; required = $required; missing = $missing } |
+    ConvertTo-Json -Depth 5 -Compress |
+    Set-Content -LiteralPath $env:UACP_TEST_AST_RECEIPT -Encoding utf8
+"""
+    environment = {
+        **os.environ,
+        "UACP_TEST_COORDINATOR": str(coordinator),
+        "UACP_TEST_AST_RECEIPT": str(tmp_path / "ast-receipt.json"),
+    }
+    encoded = base64.b64encode(source.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [powershell_runtime, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        env=environment, capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads((tmp_path / "ast-receipt.json").read_text(encoding="utf-8-sig"))
+    assert receipt["missing"] == []
+    assert "Test-UacpExecutionAdmission" in receipt["top_level"]
+    assert "Initialize-UacpEvidenceRoot" in receipt["top_level"]
+
+
+def test_actual_coordinator_invalid_admission_has_no_finalization_side_effects(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    runner_temp = tmp_path / "fresh runner temp"
+    evidence = runner_temp / "uacp-acceptance-evidence"
+    runner_temp.mkdir()
+    evidence.mkdir()
+    sentinel = evidence / "sentinel.txt"
+    sentinel.write_text("unchanged sentinel", encoding="utf-8")
+    sentinel_hash_before = hashlib.sha256(sentinel.read_bytes()).hexdigest()
+
+    before_sddl = tmp_path / "before-sddl.txt"
+    after_sddl = tmp_path / "after-sddl.txt"
+    snapshot_source = "$acl=(Get-Acl -LiteralPath $env:UACP_TEST_EVIDENCE -ErrorAction Stop); Set-Content -LiteralPath $env:UACP_TEST_SDDL -Value $acl.Sddl -Encoding utf8"
+
+    def snapshot(output: Path) -> None:
+        environment = {
+            **os.environ,
+            "UACP_TEST_EVIDENCE": str(evidence),
+            "UACP_TEST_SDDL": str(output),
+        }
+        encoded = base64.b64encode(snapshot_source.encode("utf-16-le")).decode("ascii")
+        result = subprocess.run(
+            [powershell_runtime, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            env=environment, capture_output=True, text=True, timeout=30, check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    snapshot(before_sddl)
+
+    reviewed_sha = "1" * 40
+    environment = {
+        **os.environ,
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_ACTIONS": "false",
+        "RUNNER_ENVIRONMENT": "github-hosted",
+        "RUNNER_OS": "Windows",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REPOSITORY": "Alan-VZ/universal-agent-control-plane",
+        "GITHUB_REF": "refs/heads/review/lifecycle-authority-containment",
+        "GITHUB_SHA": reviewed_sha,
+    }
+    result = subprocess.run([
+        powershell_runtime, "-NoLogo", "-NoProfile", "-NonInteractive",
+        "-File", str(coordinator),
+        "-ReviewedSha", reviewed_sha,
+        "-FixtureResult", "success",
+        "-AuthorizeRunnerProvisioning:$false",
+        "-EvidenceRoot", str(evidence),
+    ], env=environment, capture_output=True, text=True, timeout=30, check=False)
+
+    assert result.returncode != 0, result.stdout + result.stderr
+    snapshot(after_sddl)
+    assert sentinel.read_text(encoding="utf-8") == "unchanged sentinel"
+    assert hashlib.sha256(sentinel.read_bytes()).hexdigest() == sentinel_hash_before
+    assert sorted(path.name for path in evidence.iterdir()) == ["sentinel.txt"]
+    assert not (runner_temp / "uacp-evidence-initialization-failure.json").exists()
+    assert before_sddl.read_text(encoding="utf-8-sig") == after_sddl.read_text(encoding="utf-8-sig")
 
 
 def test_powershell_contaminated_parent_does_not_affect_child_standard_modules(
@@ -2453,23 +2645,88 @@ def test_server_identity_refusal_requires_specific_authentication_result(detail:
                           "detail": detail, "request_sent": False}) is expected
 
 
+def test_pinned_source_inventory_matches_installed_package_snapshot() -> None:
+    root = Path(__file__).resolve().parents[2]
+    prefix = "src/universal_agent_control_plane/"
+    names = subprocess.check_output(
+        ["git", "-C", str(root), "ls-tree", "-r", "--name-only",
+         assertions.APPROVED_SOURCE, "--", prefix],
+        text=True,
+    ).splitlines()
+    approved = {}
+    for name in names:
+        if name.startswith(prefix) and name.endswith(".py"):
+            key = name[len(prefix):].replace("\\", "/")
+            content = subprocess.check_output(
+                ["git", "-C", str(root), "show", f"{assertions.APPROVED_SOURCE}:{name}"],
+            )
+            approved[key] = hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest()
+
+    installed = probe.source_snapshot()["files"]
+    assert assertions.canonical_source_inventory(installed) == assertions.canonical_source_inventory(approved)
+    assert len(installed) == 24
+
+    changed = dict(approved)
+    changed[next(iter(changed))] = "0" * 64
+    assert assertions.canonical_source_inventory(changed) != assertions.canonical_source_inventory(approved)
+    removed = dict(approved)
+    removed.pop(next(iter(removed)))
+    assert assertions.canonical_source_inventory(removed) != assertions.canonical_source_inventory(approved)
+    newly_added = dict(approved)
+    newly_added["unexpected.py"] = "1" * 64
+    assert assertions.canonical_source_inventory(newly_added) != assertions.canonical_source_inventory(approved)
+
+
 @pytest.fixture
 def contract_fixture(tmp_path: Path) -> tuple[dict, Path]:
     # Synthetic contract data only: no identity, service or native evidence is established by these tests.
-    proof = tmp_path / "proof.json"
-    proof.write_text(json.dumps({"fixture": True}), encoding="utf-8")
-    digest = hashlib.sha256(proof.read_bytes()).hexdigest()
+    source_contract = {
+        "historical_baseline": assertions.BASELINE,
+        "approved_source_revision": assertions.APPROVED_SOURCE,
+        "checked_out_sha": SHA,
+        "source_guard": "pass",
+        "working_tree_source_diff": [],
+        "committed_source_diff": [],
+        "untracked_source_files": [],
+        "working_tree_matches_approved_revision": True,
+        "committed_checkout_matches_approved_revision": True,
+        "installed_source_matches_approved_revision": True,
+    }
+    source_inventory = {"__init__.py": "a" * 64, "runners/greeting.py": "b" * 64}
+    proof_files = {
+        "proof.json": {"fixture": True},
+        "P01-source.json": {"files": source_inventory, "fixture": True},
+        "P01-source_contract.json": source_contract,
+        "P01-deployment.json": {"approved_source": source_inventory},
+    }
+    for name, value in proof_files.items():
+        (tmp_path / name).write_text(json.dumps(value), encoding="utf-8")
+    digest = {
+        name: hashlib.sha256((tmp_path / name).read_bytes()).hexdigest()
+        for name in proof_files
+    }
     identities = {role: f"S-1-5-21-{index}" for index, role in enumerate(
         ("authority", "validator", "consumer", "other", "reviewer", "reviewer_other",
          "unconfigured", "coordinator"), 1)}
     rows = []
     for spec in assertions.catalog():
+        evidence = []
+        for kind in spec.required_evidence:
+            if spec.id == "P01-install" and kind == "source":
+                name = "P01-source.json"
+            elif spec.id == "P01-install" and kind == "source_contract":
+                name = "P01-source_contract.json"
+            elif spec.id == "P01-install" and kind == "deployment":
+                name = "P01-deployment.json"
+            else:
+                name = "proof.json"
+            evidence.append({"kind": kind, "path": name, "sha256": digest[name]})
         rows.append({"id": spec.id, "host": spec.host, "expected_result": spec.expected_result,
                      "expected_sid": identities[spec.role], "observed_sid": identities[spec.role],
-                     "outcome": "pass", "evidence": [
-                         {"kind": kind, "path": "proof.json", "sha256": digest}
-                         for kind in spec.required_evidence]})
-    return {"sha": SHA, "baseline": assertions.BASELINE, "execution_kind": "native",
+                     "outcome": "pass", "evidence": evidence})
+    return {"sha": SHA, "baseline": assertions.BASELINE,
+            "approved_source_revision": assertions.APPROVED_SOURCE, "tested_checkout_sha": SHA,
+            "source_contract": source_contract, "execution_kind": "native",
             "fixture_result": "success", "production_checkpoint_passed": True,
             "identities": identities, "assertions": rows}, tmp_path
 
@@ -2477,6 +2734,30 @@ def contract_fixture(tmp_path: Path) -> tuple[dict, Path]:
 def test_complete_contract_fixture_is_eligible_not_native_attestation(contract_fixture: tuple[dict, Path]) -> None:
     raw, root = contract_fixture
     assert assertions.validate_report(raw, root, SHA)["eligible_for_acceptance"]
+
+
+@pytest.mark.parametrize("mutation", ("missing", "contract-mismatch", "inventory-mismatch"))
+def test_p01_separate_provenance_files_are_validated(
+    contract_fixture: tuple[dict, Path], mutation: str,
+) -> None:
+    raw, root = contract_fixture
+    row = next(item for item in raw["assertions"] if item["id"] == "P01-install")
+    refs = {reference["kind"]: reference for reference in row["evidence"]}
+    if mutation == "missing":
+        row["evidence"] = [reference for reference in row["evidence"] if reference["kind"] != "source_contract"]
+    elif mutation == "contract-mismatch":
+        path = root / refs["source_contract"]["path"]
+        value = json.loads(path.read_text(encoding="utf-8"))
+        value["approved_source_revision"] = "2" * 40
+        path.write_text(json.dumps(value), encoding="utf-8")
+        refs["source_contract"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    elif mutation == "inventory-mismatch":
+        path = root / refs["deployment"]["path"]
+        value = json.loads(path.read_text(encoding="utf-8"))
+        value["approved_source"]["unexpected.py"] = "1" * 64
+        path.write_text(json.dumps(value), encoding="utf-8")
+        refs["deployment"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert not assertions.validate_report(raw, root, SHA)["eligible_for_acceptance"]
 
 
 @pytest.mark.parametrize("assertion_id", (
@@ -2631,7 +2912,8 @@ def test_review_state_scopes_complete_records_without_modifying_database(
 @pytest.mark.parametrize("mutation", (
     "missing", "duplicate", "unknown", "identity", "host", "missing-proof", "wrong-hash",
     "blocked", "not executed", "failed-cleanup", "fixture-failed", "checkpoint", "journal",
-    "wrong-sha", "wrong-baseline",
+    "wrong-sha", "wrong-baseline", "wrong-approved-source", "wrong-tested-checkout",
+    "wrong-source-contract", "wrong-p01-source-proof",
 ))
 def test_incomplete_or_invalid_observations_never_accept(
     contract_fixture: tuple[dict, Path], mutation: str,
@@ -2667,6 +2949,17 @@ def test_incomplete_or_invalid_observations_never_accept(
         raw["sha"] = "2" * 40
     elif mutation == "wrong-baseline":
         raw["baseline"] = "2" * 40
+    elif mutation == "wrong-approved-source":
+        raw["approved_source_revision"] = "2" * 40
+    elif mutation == "wrong-tested-checkout":
+        raw["tested_checkout_sha"] = "2" * 40
+    elif mutation == "wrong-source-contract":
+        raw["source_contract"]["source_guard"] = "fail"
+    elif mutation == "wrong-p01-source-proof":
+        proof = root / "P01-source_contract.json"
+        proof_value = json.loads(proof.read_text(encoding="utf-8"))
+        proof_value["installed_source_matches_approved_revision"] = False
+        proof.write_text(json.dumps(proof_value), encoding="utf-8")
     assert not assertions.validate_report(raw, root, SHA)["eligible_for_acceptance"]
 
 
@@ -2767,3 +3060,37 @@ def test_actual_manual_validation_script_is_failure_closed(change: dict[str, str
     result = subprocess.run([sys.executable, "-c", script], env=environment, capture_output=True,
                             text=True, check=False)
     assert (result.returncode == 0) is (not change)
+
+
+def test_harness_source_contract_and_early_evidence_order_are_failure_closed() -> None:
+    root = Path(__file__).resolve().parents[2]
+    coordinator = (root / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1").read_text(
+        encoding="utf-8")
+    workflow = (root / ".github" / "workflows" / "windows-deployment-acceptance.yml").read_text(
+        encoding="utf-8")
+
+    approved = assertions.APPROVED_SOURCE
+    assert approved in coordinator
+    assert approved in workflow
+    assert "git diff --exit-code '45e7d67ccd60909dc8bac25924b90845fb152c86'" not in coordinator
+    assert "git diff --exit-code 45e7d67ccd60909dc8bac25924b90845fb152c86" not in workflow
+    assert "ls-files --others --exclude-standard -- src" in coordinator
+    assert "$PSVersionTable.PSVersion.ToString()" in workflow
+    assert "(Get-Process -Id $PID).Path" in workflow
+
+    admission = coordinator.index("Test-UacpExecutionAdmission -ReviewedSha $ReviewedSha")
+    evidence_init = coordinator.index("Initialize-UacpEvidenceRoot -Path $EvidenceRoot")
+    catalog = coordinator.index("$catalog = Invoke-UacpPython")
+    context_guard = coordinator.index("if ($FixtureResult -ne 'success'")
+    source_guard = coordinator.index("$Script:SourceContract.source_guard")
+    credential = coordinator.index("New-UacpCredential -Role $role")
+    service_start = coordinator.index("Start-UacpService -Name UACPAuthority")
+    install_creation = coordinator.index("New-UacpOwnedDirectory -Path $path")
+    assert admission < evidence_init < catalog
+    assert catalog < context_guard < source_guard
+    assert source_guard < credential
+    assert source_guard < service_start
+    assert source_guard < install_creation
+    assert "$Script:AdmissionPassed -and $Script:EvidenceInitialized" in coordinator
+    assert "elseif (Test-Path -LiteralPath $EvidenceRoot)" not in coordinator
+    assert "New-Item -ItemType Directory -Path $EvidenceRoot -Force" not in workflow

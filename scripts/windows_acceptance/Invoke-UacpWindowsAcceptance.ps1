@@ -20,6 +20,8 @@ $ErrorActionPreference = 'Stop'
 $Script:RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Script:InstallRoot = 'C:\Program Files\UACP'
 $Script:StateRoot = 'C:\ProgramData\UACP'
+$Script:HistoricalBaseline = '45e7d67ccd60909dc8bac25924b90845fb152c86'
+$Script:ApprovedSourceRevision = 'a4f46bc29f070c8271165d7f34a2ffd2d617cd94'
 $Script:Nonce = [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $Script:Journal = [ordered]@{ roots = @(); users = @(); services = @(); processes = @(); events = @(); errors = @() }
 $Script:Identities = @{}
@@ -32,6 +34,21 @@ $Script:ProductionPassed = $false
 $Script:ForcedTermination = $false
 $Script:SourceBefore = $null
 $Script:TracePath = $null
+$Script:EvidenceInitialized = $false
+$Script:AdmissionPassed = $false
+$Script:EvidenceInitializationError = $null
+$Script:SourceContract = [ordered]@{
+    historical_baseline = $Script:HistoricalBaseline
+    approved_source_revision = $Script:ApprovedSourceRevision
+    checked_out_sha = $null
+    source_guard = 'not checked'
+    working_tree_source_diff = @()
+    committed_source_diff = @()
+    untracked_source_files = @()
+    working_tree_matches_approved_revision = $false
+    committed_checkout_matches_approved_revision = $false
+    installed_source_matches_approved_revision = $false
+}
 $Script:NativeCode = @'
 using System;
 using System.Collections.Generic;
@@ -716,8 +733,12 @@ function Save-UacpFinalEvidence {
     }
     try {
         Write-UacpJson -Path (Join-Path $EvidenceRoot 'observations.json') -Value @{
-            sha = $ReviewedSha; baseline = '45e7d67ccd60909dc8bac25924b90845fb152c86'; execution_kind = 'native';
-            fixture_result = $FixtureResult; identities = $Script:Identities; assertions = @($Script:Rows.Values);
+            sha = $ReviewedSha; baseline = $Script:HistoricalBaseline;
+            approved_source_revision = $Script:ApprovedSourceRevision;
+            tested_checkout_sha = $ReviewedSha;
+            source_contract = $Script:SourceContract;
+            execution_kind = 'native'; fixture_result = $FixtureResult;
+            identities = $Script:Identities; assertions = @($Script:Rows.Values);
             production_checkpoint_passed = $Script:ProductionPassed; journal_errors = $Script:Journal.errors
         }
     } catch {
@@ -744,6 +765,105 @@ function Set-UacpProtection {
         $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
         $acl.SetSecurityDescriptorSddlForm($Sddl)
         Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+    }
+}
+
+function Test-UacpExecutionAdmission {
+    <#.SYNOPSIS Checks execution context and evidence location without creating files or changing ACLs. #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$ReviewedSha,
+        [Parameter(Mandatory = $true)][string]$EvidenceRoot
+    )
+
+    if (-not $AuthorizeRunnerProvisioning -or $WhatIfPreference -or
+        $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+        $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or
+        $env:GITHUB_REPOSITORY -ne 'Alan-VZ/universal-agent-control-plane' -or
+        $env:GITHUB_REF -ne 'refs/heads/review/lifecycle-authority-containment' -or
+        $ReviewedSha -cnotmatch '^[0-9a-f]{40}$' -or $ReviewedSha -cne $env:GITHUB_SHA) {
+        throw 'Evidence admission refused: invalid disposable-runner execution context'
+    }
+
+    $runnerTemp = $env:RUNNER_TEMP
+    if ([string]::IsNullOrWhiteSpace($runnerTemp)) {
+        throw 'Evidence admission refused: RUNNER_TEMP is unavailable'
+    }
+    $runnerTemp = [System.IO.Path]::GetFullPath($runnerTemp).TrimEnd('\')
+    $fullPath = [System.IO.Path]::GetFullPath($EvidenceRoot).TrimEnd('\')
+    $expected = [System.IO.Path]::GetFullPath((Join-Path $runnerTemp 'uacp-acceptance-evidence')).TrimEnd('\')
+    if ($fullPath -cne $expected) {
+        throw "Evidence admission refused unsafe caller-supplied location: $fullPath"
+    }
+    if ($fullPath -eq [System.IO.Path]::GetPathRoot($fullPath).TrimEnd('\') -or
+        $fullPath.StartsWith('\\', [System.StringComparison]::Ordinal)) {
+        throw 'Evidence admission refused a root or UNC location'
+    }
+    if (-not (Test-Path -LiteralPath $runnerTemp -PathType Container)) {
+        throw "Evidence admission refused absent runner temp: $runnerTemp"
+    }
+    if (Test-Path -LiteralPath $fullPath) {
+        throw "Evidence admission refused pre-existing location: $fullPath"
+    }
+    $ancestor = [System.IO.Path]::GetDirectoryName($fullPath)
+    while ($ancestor -and $ancestor -ne [System.IO.Path]::GetPathRoot($ancestor).TrimEnd('\')) {
+        if (Test-Path -LiteralPath $ancestor) {
+            $item = Get-Item -LiteralPath $ancestor -Force -ErrorAction Stop
+            if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                throw "Evidence admission refused reparse-point ancestor: $ancestor"
+            }
+        }
+        $ancestor = [System.IO.Path]::GetDirectoryName($ancestor)
+    }
+    $Script:AdmissionPassed = $true
+}
+
+function Initialize-UacpEvidenceRoot {
+    <#.SYNOPSIS Creates and protects only the fixed task-owned evidence directory; never adopts or repairs another location. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $runnerTemp = $env:RUNNER_TEMP
+    if ([string]::IsNullOrWhiteSpace($runnerTemp)) { throw 'Evidence initialization failed: RUNNER_TEMP is unavailable' }
+    $runnerTemp = [System.IO.Path]::GetFullPath($runnerTemp).TrimEnd('\')
+    $fullPath = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $expected = [System.IO.Path]::GetFullPath((Join-Path $runnerTemp 'uacp-acceptance-evidence')).TrimEnd('\')
+    if ($fullPath -cne $expected) { throw "Evidence initialization refused unsafe caller-supplied location: $fullPath" }
+    if ($fullPath -eq [System.IO.Path]::GetPathRoot($fullPath).TrimEnd('\') -or
+        $fullPath.StartsWith('\\', [System.StringComparison]::Ordinal)) {
+        throw 'Evidence initialization refused a root or UNC location'
+    }
+    if (-not (Test-Path -LiteralPath $runnerTemp -PathType Container)) {
+        throw "Evidence initialization failed: runner temp is absent: $runnerTemp"
+    }
+    if (Test-Path -LiteralPath $fullPath) { throw "Evidence initialization refused pre-existing location: $fullPath" }
+
+    $ancestor = $fullPath
+    while ($ancestor -and $ancestor -ne [System.IO.Path]::GetPathRoot($ancestor).TrimEnd('\')) {
+        $ancestor = [System.IO.Path]::GetDirectoryName($ancestor)
+        if ($ancestor -and (Test-Path -LiteralPath $ancestor)) {
+            $item = Get-Item -LiteralPath $ancestor -Force -ErrorAction Stop
+            if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                throw "Evidence initialization refused reparse-point ancestor: $ancestor"
+            }
+        }
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($fullPath, 'Create task-owned protected evidence directory')) { return }
+    New-Item -ItemType Directory -Path $fullPath -ErrorAction Stop | Out-Null
+    try {
+        Set-UacpProtection -Path $fullPath -Sddl 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+        $acl = Get-Acl -LiteralPath $fullPath -ErrorAction Stop
+        $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($owner -ne 'S-1-5-32-544' -or -not $acl.AreAccessRulesProtected) {
+            throw "Evidence initialization protection verification failed: owner=$owner protected=$($acl.AreAccessRulesProtected)"
+        }
+        $Script:EvidenceInitialized = $true
+    } catch {
+        if (Test-Path -LiteralPath $fullPath) {
+            try { Remove-Item -LiteralPath $fullPath -Recurse -Force -ErrorAction Stop } catch {}
+        }
+        throw
     }
 }
 
@@ -988,28 +1108,45 @@ function Invoke-UacpControlledCase {
 }
 
 try {
-    New-Item -ItemType Directory -Path $EvidenceRoot -Force -ErrorAction Stop | Out-Null
+    Test-UacpExecutionAdmission -ReviewedSha $ReviewedSha -EvidenceRoot $EvidenceRoot
+    Initialize-UacpEvidenceRoot -Path $EvidenceRoot
+    $runtimeMetadata = Join-Path $env:RUNNER_TEMP 'uacp-runtime-metadata.json'
+    if (Test-Path -LiteralPath $runtimeMetadata -PathType Leaf) {
+        $metadata = Get-Content -LiteralPath $runtimeMetadata -Raw -ErrorAction Stop | ConvertFrom-Json
+        Write-UacpJson -Path (Join-Path $EvidenceRoot 'runner-metadata.json') -Value $metadata
+    }
     $catalog = Invoke-UacpPython -Interpreter (Get-Command python -ErrorAction Stop).Source -Arguments @(
         (Join-Path $Script:RepositoryRoot 'tests\windows_acceptance\acceptance_assertions.py'), 'catalog') | ConvertFrom-Json
     foreach ($spec in $catalog) {
         $Script:Rows[$spec.id] = @{ id = $spec.id; role = $spec.role; host = $spec.host; expected_result = $spec.expected_result;
                                   expected_sid = ''; observed_sid = ''; outcome = 'not executed'; evidence = @() }
     }
-    if (-not $AuthorizeRunnerProvisioning -or $FixtureResult -ne 'success' -or $WhatIfPreference -or
-        $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-        $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or
-        $env:GITHUB_REPOSITORY -ne 'Alan-VZ/universal-agent-control-plane' -or
-        $env:GITHUB_REF -ne 'refs/heads/review/lifecycle-authority-containment' -or
-        $ReviewedSha -cnotmatch '^[0-9a-f]{40}$' -or $ReviewedSha -cne $env:GITHUB_SHA) {
-        throw 'Acceptance blocked: disposable-runner authorization, passing fixtures and exact reviewed context required'
+    if ($FixtureResult -ne 'success' -or $WhatIfPreference -or -not $AuthorizeRunnerProvisioning) {
+        throw 'Acceptance blocked: passing fixtures and disposable-runner provisioning authorization required'
     }
     $head = & git -C $Script:RepositoryRoot rev-parse HEAD
     if ($LASTEXITCODE -ne 0 -or $head -cne $ReviewedSha) { throw 'Checkout differs from reviewed SHA' }
-    & git -C $Script:RepositoryRoot diff --exit-code '45e7d67ccd60909dc8bac25924b90845fb152c86' -- src
-    if ($LASTEXITCODE -ne 0) { throw 'Production source differs from approved baseline' }
+    $Script:SourceContract.checked_out_sha = [string]$head
+    $workingDiff = @(& git -C $Script:RepositoryRoot diff --name-status $Script:ApprovedSourceRevision -- src)
+    $workingExit = $LASTEXITCODE
+    $committedDiff = @(& git -C $Script:RepositoryRoot diff --name-status $Script:ApprovedSourceRevision $head -- src)
+    $committedExit = $LASTEXITCODE
+    $untrackedSource = @(& git -C $Script:RepositoryRoot ls-files --others --exclude-standard -- src)
+    $untrackedExit = $LASTEXITCODE
+    $Script:SourceContract.working_tree_source_diff = @($workingDiff)
+    $Script:SourceContract.committed_source_diff = @($committedDiff)
+    $Script:SourceContract.untracked_source_files = @($untrackedSource)
+    $Script:SourceContract.working_tree_matches_approved_revision = ($workingExit -eq 0 -and $workingDiff.Count -eq 0 -and $untrackedExit -eq 0 -and $untrackedSource.Count -eq 0)
+    $Script:SourceContract.committed_checkout_matches_approved_revision = ($committedExit -eq 0 -and $committedDiff.Count -eq 0)
+    $Script:SourceContract.source_guard = if (
+        $Script:SourceContract.working_tree_matches_approved_revision -and
+        $Script:SourceContract.committed_checkout_matches_approved_revision
+    ) { 'pass' } else { 'fail' }
+    if ($Script:SourceContract.source_guard -ne 'pass') {
+        throw 'Production source differs from the independently pinned approved source revision'
+    }
     if (-not $PSCmdlet.ShouldProcess('Disposable GitHub runner', 'Provision and test reviewed UACP boundaries')) { throw 'Provisioning was not authorized' }
     Add-Type -TypeDefinition $Script:NativeCode -ErrorAction Stop
-    Set-UacpProtection -Path $EvidenceRoot -Sddl 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
     $coordinator = [UacpAcceptanceNative]::Observe(0)
     if ($coordinator.groups -notcontains 'S-1-5-32-544') { throw 'Administrative coordinator token required' }
     $Script:Identities.coordinator = $coordinator.sid
@@ -1093,15 +1230,23 @@ try {
     Set-UacpProtection -Path (Join-Path $Script:StateRoot 'inventories') -Sddl ('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;' + $Script:Identities.authority + ')')
     $installation = Get-UacpAdministrativeProbe -Action snapshot
     $Script:SourceBefore = $installation.source
-    $expectedSourceCode = 'import hashlib,json,pathlib,sys; root=pathlib.Path(sys.argv[1]); print(json.dumps({str(p.relative_to(root)):hashlib.sha256(p.read_bytes().replace(b"\r\n",b"\n")).hexdigest() for p in sorted(root.rglob("*.py"))}))'
+    $expectedSourceCode = 'import hashlib,json,pathlib,sys; root=pathlib.Path(sys.argv[1]); print(json.dumps({str(p.relative_to(root)).replace("\\","/"):hashlib.sha256(p.read_bytes().replace(b"\r\n",b"\n")).hexdigest() for p in sorted(root.rglob("*.py"))}))'
     $expectedSource = Invoke-UacpPython -Interpreter $buildPython -Arguments @('-I', '-B', '-c', $expectedSourceCode, (Join-Path $Script:RepositoryRoot 'src\universal_agent_control_plane')) | ConvertFrom-Json
-    $sourceMatches = ($expectedSource | ConvertTo-Json -Compress -Depth 5) -ceq ($installation.source.files | ConvertTo-Json -Compress -Depth 5)
+    $approvedSourceCode = 'import hashlib,json,subprocess,sys; repo=sys.argv[1]; revision=sys.argv[2]; prefix="src/universal_agent_control_plane/"; files=subprocess.check_output(["git","-C",repo,"ls-tree","-r","--name-only",revision,"--",prefix],text=True).splitlines(); out={p[len(prefix):].replace("\\","/"):hashlib.sha256(subprocess.check_output(["git","-C",repo,"show",revision+":"+p]).replace(b"\r\n",b"\n")).hexdigest() for p in files if p.startswith(prefix) and p.endswith(".py")}; print(json.dumps(out))'
+    $approvedSource = Invoke-UacpPython -Interpreter $buildPython -Arguments @('-I', '-B', '-c', $approvedSourceCode, $Script:RepositoryRoot, $Script:ApprovedSourceRevision) | ConvertFrom-Json
+    $checkoutSourceMatches = ($expectedSource | ConvertTo-Json -Compress -Depth 5) -ceq ($installation.source.files | ConvertTo-Json -Compress -Depth 5)
+    $approvedSourceMatches = ($approvedSource | ConvertTo-Json -Compress -Depth 5) -ceq ($installation.source.files | ConvertTo-Json -Compress -Depth 5)
+    $sourceMatches = [bool]$checkoutSourceMatches -and [bool]$approvedSourceMatches -and
+        $Script:SourceContract.working_tree_matches_approved_revision -and
+        $Script:SourceContract.committed_checkout_matches_approved_revision
+    $Script:SourceContract.installed_source_matches_approved_revision = [bool]$approvedSourceMatches
+    $Script:SourceContract.installed_source_matches_checked_out_source = [bool]$checkoutSourceMatches
     $descriptors = @()
     foreach ($path in @('C:\', 'C:\Program Files', 'C:\ProgramData', $Script:InstallRoot, $Script:StateRoot, $configPath)) {
         $acl = Get-Acl -LiteralPath $path -ErrorAction Stop
         $descriptors += @{ path = $path; owner_sid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; sddl = $acl.Sddl }
     }
-    Add-UacpObservation -Id P01-install -Passed ([bool]$installation.preflight.ready -and $sourceMatches -and $installation.source.version.StartsWith('3.12.10')) -Proof @{ source = $installation.source; deployment = @{ preflight = $installation.preflight; owners_dacls = $descriptors; expected_source = $expectedSource; wheel_sha256 = $projectHash; configuration = $config; image = $env:ImageVersion; coordinator_token = $coordinator } }
+    Add-UacpObservation -Id P01-install -Passed ([bool]$installation.preflight.ready -and $sourceMatches -and $installation.source.version.StartsWith('3.12.10')) -Proof @{ source = $installation.source; deployment = @{ preflight = $installation.preflight; owners_dacls = $descriptors; expected_source = $expectedSource; approved_source = $approvedSource; wheel_sha256 = $projectHash; configuration = $config; image = $env:ImageVersion; coordinator_token = $coordinator }; source_contract = $Script:SourceContract }
     foreach ($credential in $Script:Credentials.Values) { Enable-LocalUser -Name $credential.UserName -ErrorAction Stop }
     $authority = Start-UacpService -Name UACPAuthority
     Set-UacpQueryPermission
@@ -1274,6 +1419,7 @@ catch {
     $cause = $_.Exception
     while ($cause.InnerException) { $cause = $cause.InnerException }
     if ($cause -is [System.ComponentModel.Win32Exception]) { $message += '; winerror=' + $cause.NativeErrorCode }
+    $Script:EvidenceInitializationError = if (-not $Script:EvidenceInitialized) { $message } else { $null }
     Write-Error -Message $message -ErrorAction Continue
     $Script:Journal.errors += $message
     if ($Script:Rows.ContainsKey($Script:ActiveAssertion) -and $Script:Rows[$Script:ActiveAssertion].outcome -ne 'fail') {
@@ -1355,8 +1501,19 @@ finally {
             } catch { $cleanup.resource_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
         }
     }
-    if (Test-Path -LiteralPath $EvidenceRoot) {
+    if ($Script:AdmissionPassed -and $Script:EvidenceInitialized) {
         Save-UacpFinalEvidence -Cleanup $cleanup -EvidenceRoot $EvidenceRoot -ReviewedSha $ReviewedSha
+    } elseif ($Script:AdmissionPassed -and -not $Script:EvidenceInitialized) {
+        if (-not [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
+            $initFailure = Join-Path $env:RUNNER_TEMP 'uacp-evidence-initialization-failure.json'
+            try {
+                @{ sha = $ReviewedSha; approved_source_revision = $Script:ApprovedSourceRevision;
+                    baseline = $Script:HistoricalBaseline; outcome = 'blocked';
+                    reason = $Script:EvidenceInitializationError } |
+                    ConvertTo-Json -Depth 10 |
+                    Set-Content -LiteralPath $initFailure -Encoding utf8 -ErrorAction Stop
+            } catch {}
+        }
     }
 }
 if ($Script:Journal.errors.Count -gt 0 -or $cleanup.errors.Count -gt 0 -or $Script:ForcedTermination) { exit 1 }
