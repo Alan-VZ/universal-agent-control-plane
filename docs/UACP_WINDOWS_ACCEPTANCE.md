@@ -408,14 +408,16 @@ Keep this operation failure separate from hosted ACL duplication and local
 owner-setting failures. No skip, repair, assertion weakening or automatic rerun
 is justified; native acceptance remains blocked.
 
-## Isolated publication checkpoint (writer integration not authorized)
+<a id="isolated-publication-checkpoint-writer-integration-not-authorized"></a>
 
-The first checkpoint adds `UacpJsonPublication` to the coordinator's embedded C#
-source, but **`Write-UacpJson` remains unchanged and does not call it**. Ordinary
-tests AST-extract and compile that exact literal; they never execute the
-coordinator. This is a local filesystem proof, not deployment or native acceptance.
-Production Authority, generated refusals and native acceptance requirements are
-unchanged.
+## Isolated publication checkpoint (historical; see writer integration below)
+
+This section records the pre-integration helper checkpoint. At that stage,
+`Write-UacpJson` did not call `UacpJsonPublication`. The later integration and its
+local results are recorded in [Writer integration checkpoint](#writer-integration-checkpoint-local-only).
+The helper proofs below remain evidence about the local filesystem mechanism,
+not deployment or native acceptance. Production Authority, generated refusals
+and native acceptance requirements remain unchanged.
 
 ### Native contract and declaration
 
@@ -487,19 +489,23 @@ published destination. Owned staged files and guard/handle disposal are
 accounted for explicitly; cleanup failures remain errors.
 
 Raw `File.Replace` controls have a separate platform-characterization test.
-It accepts preservation or the exact previously observed three-inherited-allow
-duplication: binary ACE type/SID/mask/flags, explicit mirrors, original inherited
-entries and their ordering must match, with unchanged owner/group/protection and
-no subsequent growth. Unknown variations, operation failures, missing or malformed
+It accepts preservation or only the two observed three-inherited-allow
+duplication orderings: the explicit ACEs must match exact binary type, SID, mask,
+flags and multiplicity, and the original inherited ACE sequence must remain
+unchanged. The recognized explicit sequences are SYSTEM/Administrators/OWNER
+RIGHTS or OWNER RIGHTS/SYSTEM/Administrators; no other reordering is accepted.
+Owner/group/protection must remain unchanged, and later generations must not
+grow the ACL. Unknown variations, operation failures, missing or malformed
 records fail. Separate assessment files reference immutable records and hashes;
 recognized duplication still reports a failed permission comparison and is
 **not native acceptance**. Writer security assertions remain mandatory and
-unchanged. Setup-modified raw controls still require their observed preservation.
+strict. Setup-modified raw controls still require their observed preservation.
 
 `UACP_NATIVE_PROOF=` records join the identity-aware ordinary diagnostic manifest.
-The full expectation is now 40 primary identities: the original twelve (raw and
-writer untouched controls explicitly separated), plus 28 native-checkpoint
-test/runtime/scenario identities. Normal-capture nested pytest runs have explicit
+At this checkpoint, the full expectation was 40 primary identities: the original
+twelve (raw and writer untouched controls explicitly separated), plus 28
+native-checkpoint test/runtime/scenario identities. Normal-capture nested pytest
+runs have explicit
 child cwd/config/root/confcut boundaries and only the required fixture plugin.
 Inherited pytest options/plugins do not control their targets.
 
@@ -534,18 +540,21 @@ API success while current destination observation became `indeterminate`.
 All synthetic parent-removal observations had no remaining synthetic ACE.
 Logical file-handle disposal is recorded, not a process-wide handle census.
 
-The full manifest retained all forty primary identities without retention or
-identity errors, including the six partial unchanged-writer records. Twelve
+At the time of this isolated checkpoint, the full manifest retained all forty
+primary identities without retention or identity errors, including the six
+partial unchanged-writer records. Twelve
 separate nested datasets retain their context, source/raw hashes and child
 manifests outside parent case directories. Raw observations remain immutable.
 
 This establishes behavior only for the recorded local runtimes and NTFS
 environment. It does not prove hosted behavior, an Administrators ownership
-transition, a changed-group assignment or the completed application correction.
+transition, a changed-group assignment or the then-unimplemented application
+correction.
 SACL, timestamps and alternate-stream metadata preservation are not proved by
 this content/owner/group/DACL checkpoint. Review the retained results
-before connecting this helper to the writer. Local validation did not publish,
-dispatch, provision or elevate; native acceptance remains blocked.
+before connecting this helper to the writer; that connection is documented
+below. Local validation did not publish, dispatch, provision or elevate; native
+acceptance remains blocked.
 
 ### Independent normal-user checkpoint review
 
@@ -564,9 +573,84 @@ these cases as successful native proofs, infer an ACL defect from them, or broad
 the helper's trust policy to make the review environment pass.
 
 This independent result is separate from the Copilot local proof above and must
-remain visible alongside the hosted investigation. The checkpoint may be
-published for one ordinary-CI investigation run only. The writer remains
-unchanged and disconnected; native acceptance remains blocked.
+remain visible alongside the hosted investigation. It was an investigation
+checkpoint, not an application correction. The writer integration documented
+below supersedes its disconnected-writer status; native acceptance remains
+blocked.
+
+## Writer integration checkpoint (local only)
+
+The coordinator's `Write-UacpJson` now uses the same embedded
+`UacpJsonPublication` implementation exercised by the proof tests. The writer
+continues to serialize JSON with `ConvertTo-Json`, writes UTF-8 without a BOM,
+and honors `ShouldProcess`. Managed destinations below `InstallRoot` or
+`StateRoot` require the Administrators owner SID; evidence destinations below
+`EvidenceRoot` preserve their existing owner. Unsupported paths fail closed,
+with no `File.Replace` fallback.
+
+The writer reports `not_published`, `published` or `indeterminate`, together
+with the phase and native API outcome. It preserves the original failure and
+reports cleanup errors separately. A published destination is never repaired,
+rolled back or deleted after verification failure. Final evidence can be saved
+after an early authorization/preflight refusal: if the native type has not yet
+been loaded, the writer compiles the trusted embedded declaration on its first
+call. Finalization then uses the helper's native filesystem APIs to retain
+evidence; it does not provision accounts or services. A compilation or write
+failure remains explicit and may prevent evidence retention.
+
+Integration tests extract the actual coordinator writer and native source.
+Controlled interference is injected only into a test-extracted writer copy.
+Coverage records staged-security refusal before payload bytes are written,
+post-publication verification failure, indeterminate publication, finalization
+after a writer failure, early finalization before native type initialization,
+and the managed Administrators-owner requirement. The test records the actual
+owner before and after; it does not claim an ownership transition unless the
+observed SIDs differ. Raw `File.Replace` characterization remains separate from
+the mandatory writer security regression.
+
+### Local integration validation and limitations
+
+The complete PowerShell-focused selection was run separately under Windows
+PowerShell **5.1.26100.9818** and bundled PowerShell **7.7.0**: **49 tests each,
+44 passed, five failed, zero skipped**. The five failures on each runtime are:
+
+| Failing test(s) | Reached phase | Result |
+| --- | --- | --- |
+| Native helper `required_owner` proof | `Prepare` / `stage` | `SetSecurityInfo staged file`, Win32 1307; no publication |
+| Integrated writer `managed_owner` | `Prepare` / `stage` | Win32 1307; `not_published`, destination JSON/security unchanged, no temporary file or owner transition |
+| Lifecycle writer cases: `inherited`, `protected_parent`, `protected_file` | Generation 1, `Prepare` / `stage` | Both uninstrumented and instrumented writer calls refused Administrators ownership; the raw direct-replacement control completed all three generations |
+
+These are owner-setting prerequisites, not directory-trust refusals: the records
+show the managed-owner cases reached stage setup after support checks, guard
+acquisition and destination observation. The separate staged-security fault
+tests also reached `stage` and confirmed an empty staged file, unchanged
+destination and no payload before security was established. Deliberate
+unsupported-path, reparse-point, multiple-link, insufficient-permission and
+locked-destination controls reached their respective support, guard or rename
+checks and passed their refusal assertions. No trust-policy broadening or
+permission change was made.
+
+The other focused paths passed, including early finalization, post-publication
+verification/indeterminate outcomes, the actual spaced-path JSON writer and
+strict raw characterization. Raw `File.Replace` preserved the observed DACL
+through generations 1–3 under both runtimes; this is platform characterization,
+not evidence that the raw API satisfies the corrected writer contract. The
+untouched-parent instrumentation test was updated to check the writer's
+prepare/seal/publish/verify phases and passed on both runtimes.
+The separate runtime-independent raw ACE variation selection passed all eight
+cases.
+
+Each runtime's ordinary diagnostic manifest has complete identities and no
+retention errors, but reports incomplete observations because the owner-setting
+failures stop those records before publication. All six nested-pytest records per
+runtime have complete identities and observations with no retention errors.
+No managed-owner success was observed; the success path remains unverified.
+The full Windows diagnostic expectation is 56 primary identities.
+
+These are local focused checks only. They do not establish hosted-runner
+behavior, production deployment acceptance or the success of the managed-owner
+path. No writer rollback/repair, provisioning, elevation, workflow dispatch or
+native acceptance was performed. Native acceptance remains blocked.
 
 ## Files and responsibilities
 

@@ -220,13 +220,25 @@ requires separate authorization after independent review; do not rerun the
 unchanged failed commit. Ordinary
 push/PR/manual-default runs never provision.
 
-### Isolated publication checkpoint
+### Writer integration checkpoint
 
-The shared native publication helper is currently exercised only by synthetic
-ordinary tests; the coordinator's `Write-UacpJson` remains unchanged. See the
-[checkpoint contract](UACP_WINDOWS_ACCEPTANCE.md#isolated-publication-checkpoint-writer-integration-not-authorized)
-for the exact Windows API, ownership guard, supported paths and trust limitations.
-No workflow or native-fixture requirement changes accompany this checkpoint.
+The coordinator's `Write-UacpJson` now uses the shared native publication helper;
+tests extract the actual writer and embedded native source. The writer explicitly
+reports `not_published`, `published` or `indeterminate`, and does not repair or
+roll back a destination after publication. Managed paths require the
+Administrators owner; no local managed-owner success was observed. See the
+[integration result and limitations](UACP_WINDOWS_ACCEPTANCE.md#writer-integration-checkpoint-local-only)
+and the [historical helper contract](UACP_WINDOWS_ACCEPTANCE.md#isolated-publication-checkpoint-writer-integration-not-authorized).
+
+The complete 49-case PowerShell-focused selection ran under Windows PowerShell
+5.1.26100.9818 and PowerShell 7.7.0. Each runtime reported **44 passed, five
+failed, zero skipped**. On both, the required-owner proof and integrated
+managed-owner test failed at `Prepare`/`stage` with Win32 1307 and no publication.
+Three lifecycle-layout tests also stopped during generation 1 staging for the
+same owner-setting prerequisite; raw direct-replacement controls completed.
+There were no unexpected directory-trust refusals. The five failures per runtime
+are explicitly detailed in the acceptance guide; no assertion was weakened and
+no permissions were changed. Native acceptance remains blocked.
 
 Nested retention probes create a fresh child directory and minimal `pytest.ini`.
 Their invocation specifies child cwd, `-c`, `--rootdir`, `--confcutdir`, an
@@ -242,23 +254,29 @@ Raw replacement characterization and mandatory writer security regressions have
 different responsibilities. An exactly recognized raw duplication is reported,
 not mistaken for a corrected writer or native acceptance. Unexpected raw
 behavior, native operation failures and invalid/missing evidence still fail.
-The unchanged writer can still keep this checkpoint's suite red.
+The subsequent local writer integration is documented below; it does not change
+the native acceptance gate.
 
-For a bounded local check with both PowerShell runtimes on process-local PATH,
-the isolated worktree's `src` on process-local `PYTHONPATH`, and a fresh diagnostic
-base:
+To run the complete PowerShell-focused selection separately under both runtimes,
+make both executables available on process-local `PATH`, set the isolated
+worktree's `src` on process-local `PYTHONPATH`, and use a distinct fresh
+diagnostic base for each command:
 
 ```powershell
-python -m pytest tests\windows_acceptance\test_acceptance_assertions.py -k "native_publication_checkpoint or raw_replace_characterization or records_survive_normally or raw_characterization_rejects"
+python -m pytest tests\windows_acceptance\test_acceptance_assertions.py -k "powershell and not pwsh"
+python -m pytest tests\windows_acceptance\test_acceptance_assertions.py -k "powershell and pwsh"
+python -m pytest tests\windows_acceptance\test_acceptance_assertions.py::test_raw_characterization_rejects_unknown_ace_variations
 ```
 
-Report these proof/characterization results separately from a run of the unchanged
-writer regressions. Native records, linked raw assessments and twelve separately
-identified nested-retention datasets use the existing dedicated ordinary
-diagnostic directory. Nested context records bind parent test/runtime/outcome,
-generated-source and raw-record hashes; they survive parent case cleanup.
-No new artifact upload or dispatch is
-required. Publication and writer integration require independent review.
+The two runtime selections each contain 49 cases and include the integrated
+writer, native proofs, raw characterization, lifecycle controls and nested
+retention probes. The eight strict raw ACE mutation cases are runtime-independent.
+All eight mutation cases passed in the separate Python-only run.
+Native records, linked raw assessments and twelve separately identified
+nested-retention datasets use the dedicated diagnostic directory. Nested context
+records bind parent test/runtime/outcome, generated-source and raw-record hashes;
+they survive parent case cleanup. This local validation does not require an
+artifact upload or authorize publication, dispatch or native acceptance.
 
 ### Ordinary ACL diagnostic artifacts (not native evidence)
 

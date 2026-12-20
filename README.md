@@ -144,17 +144,19 @@ underlying Windows cause remains unresolved. The guide records
 the runs and limitations. Ordinary Windows CI is configured to retain raw ACL diagnostics and
 an identity-checked manifest in separate, three-day artifacts even after test
 failures. Untouched-parent writer controls retain the original permission check;
-raw replacement controls are separately characterized. Neither alters the writer.
-The checkpoint is approved for one ordinary-CI investigation run; its helper
-remains disconnected from the writer. Native acceptance remains blocked. An
-[isolated native publication checkpoint](docs/UACP_WINDOWS_ACCEPTANCE.md#isolated-publication-checkpoint-writer-integration-not-authorized)
-adds synthetic proof tests and bounded nested-pytest collection, but leaves
-`Write-UacpJson` unchanged. Raw platform characterization is separate from mandatory
-writer security regressions; the application correction is not complete. Launcher
-privileges, protected roots and query-only cross-account authentication remain
-explicit native gates. Production Authority and containment code are unchanged;
-generated operations stay disabled. Provisioning requires separate cloud-run
-authorization and must never be performed on the developer's computer.
+raw replacement controls are separately characterized. The integrated
+`Write-UacpJson` now uses the shared native publication helper and reports whether
+content was not published, published or indeterminate; it does not repair or roll
+back after publication. The 49-case PowerShell-focused suite ran under Windows
+PowerShell 5.1 and PowerShell 7.7.0: each had 44 passes and five explicit failures,
+with no skips. Both runtimes refused the managed Administrators-owner transition
+at staging with Win32 error 1307; no owner success was observed. The
+[acceptance guide](docs/UACP_WINDOWS_ACCEPTANCE.md) records all failure phases
+and limits. Native acceptance remains blocked.
+Launcher privileges, protected roots and query-only cross-account authentication
+remain explicit native gates. Production Authority and containment code are
+unchanged; generated operations stay disabled. Provisioning requires separate
+cloud-run authorization and must never be performed on the developer's computer.
 
 ## Repository map
 

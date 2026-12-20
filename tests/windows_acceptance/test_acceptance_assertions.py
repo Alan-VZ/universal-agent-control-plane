@@ -36,6 +36,14 @@ $tokens = $null; $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     $env:UACP_TEST_COORDINATOR, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors.Message -join '; ') }
+$nativeAssignments = @($ast.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left.Extent.Text -ceq '$Script:NativeCode'
+}, $true))
+if ($nativeAssignments.Count -ne 1) { throw 'Expected one actual native source assignment' }
+. ([scriptblock]::Create($nativeAssignments[0].Extent.Text))
+Add-Type -TypeDefinition $Script:NativeCode -ErrorAction Stop
 foreach ($name in $env:UACP_TEST_FUNCTIONS.Split(',')) {
     $definitions = @($ast.FindAll({
         param($node)
@@ -189,11 +197,25 @@ function Get-UacpLifecycleSnapshot {
 function Save-UacpAclPhase {
     <#.SYNOPSIS Observes only the current task-owned case; never modifies descriptors. #>
     [CmdletBinding()]
-    param([string]$Phase, [string]$Temporary)
+    param([string]$Phase, [string]$Temporary, [object]$Session)
     $record = @{ phase = $Phase; generation = $Script:LifecycleGeneration;
         parent = Get-UacpLifecycleSnapshot -Path $Script:LifecycleParent;
-        destination = Get-UacpLifecycleSnapshot -Path $Script:LifecyclePath; temporary = $null }
-    if ($Temporary) { $record.temporary = Get-UacpLifecycleSnapshot -Path $Temporary }
+        destination = $null; temporary = $null; session = $null }
+    if (Test-Path -LiteralPath $Script:LifecyclePath -PathType Leaf) {
+        $record.destination = Get-UacpLifecycleSnapshot -Path $Script:LifecyclePath
+    }
+    if ($Temporary -and (Test-Path -LiteralPath $Temporary -PathType Leaf)) {
+        $record.temporary = Get-UacpLifecycleSnapshot -Path $Temporary
+    }
+    if ($Session) {
+        $record.session = @{ state = $Session.State; phase = $Session.Phase;
+            expected_sddl = $Session.ExpectedSddl; staged_sddl = $Session.StagedSddl;
+            published_sddl = $Session.PublishedSddl; temporary = $Session.Temporary }
+        if ($Session.Temporary -and (Test-Path -LiteralPath $Session.Temporary -PathType Leaf)) {
+            $record.temporary = Get-UacpLifecycleSnapshot -Path $Session.Temporary
+            $record.temporary_length = (Get-Item -LiteralPath $Session.Temporary -ErrorAction Stop).Length
+        }
+    }
     $Script:LifecycleCase.phases += $record
 }
 
@@ -233,39 +255,32 @@ function Get-UacpTracedWriter {
             $node.Name -eq 'Write-UacpJson'
     }, $true))[0]
     $original = $definition.Extent.Text
-    $replacement = @($definition.FindAll({
+    $publicationCalls = @($definition.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
-            $node.Member.Value -eq 'Replace'
-    }, $true))
-    $ownerWrite = @($definition.FindAll({
-        param($node)
-        $node -is [System.Management.Automation.Language.CommandAst] -and
-            $node.GetCommandName() -eq 'Set-Acl'
-    }, $true))
-    if ($replacement.Count -ne 1 -or $ownerWrite.Count -ne 1) { throw 'Unexpected writer statement sequence' }
-    $insertions = @(
-        [pscustomobject]@{ offset = $replacement[0].Extent.StartOffset; text = "Save-UacpAclPhase -Phase before_replace -Temporary `$temporary; " },
-        [pscustomobject]@{ offset = $replacement[0].Extent.EndOffset; text = "; Save-UacpAclPhase -Phase after_replace" },
-        [pscustomobject]@{ offset = $ownerWrite[0].Extent.StartOffset; text = "Save-UacpAclPhase -Phase before_owner; " },
-        [pscustomobject]@{ offset = $ownerWrite[0].Extent.EndOffset; text = "; Save-UacpAclPhase -Phase after_owner" }
-    )
+            $node.Member.Value -in @('Prepare', 'Seal', 'Publish', 'Verify')
+    }, $true) | Sort-Object -Property { $_.Extent.StartOffset })
+    if ($publicationCalls.Count -ne 4) { throw 'Unexpected writer publication sequence' }
+    $insertions = @()
+    foreach ($call in $publicationCalls) {
+        $phase = $call.Member.Value.ToLowerInvariant()
+        $insertions += [pscustomobject]@{
+            offset = $call.Extent.StartOffset
+            text = "Save-UacpAclPhase -Phase before_$phase -Session `$session; "
+        }
+        $insertions += [pscustomobject]@{
+            offset = $call.Extent.EndOffset
+            text = "; Save-UacpAclPhase -Phase after_$phase -Session `$session"
+        }
+    }
     $traced = $original
     foreach ($insertion in @($insertions | Sort-Object -Property offset -Descending)) {
         $traced = $traced.Insert($insertion.offset - $definition.Extent.StartOffset, $insertion.text)
     }
     if ($env:UACP_TEST_TRACE_FAULT -eq 'argument') {
-        $traced = $traced.Replace('[NullString]::Value', '$null')
+        $traced = $traced.Replace('$session.Prepare($requiredOwner)', '$session.Prepare($null)')
     } elseif ($env:UACP_TEST_TRACE_FAULT -eq 'sequence') {
-        $ownerExpression = @($definition.FindAll({
-            param($node)
-            $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
-                $node.Member.Value -eq 'SetOwner'
-        }, $true))
-        if ($ownerExpression.Count -ne 1) { throw 'Unexpected owner-setting statement sequence' }
-        $traced = $traced.Replace($ownerExpression[0].Extent.Text, '__UACP_OWNER__').Replace(
-            $ownerWrite[0].Extent.Text, $ownerExpression[0].Extent.Text).Replace(
-            '__UACP_OWNER__', $ownerWrite[0].Extent.Text)
+        $traced = $traced.Replace('$session.Publish()', '$session.Verify(); $session.Publish()')
     }
     $originalTokens = $null; $originalErrors = $null
     $originalAst = [System.Management.Automation.Language.Parser]::ParseInput(
@@ -282,7 +297,7 @@ function Get-UacpTracedWriter {
         $node -is [System.Management.Automation.Language.CommandAst] -and
             $node.GetCommandName() -eq 'Save-UacpAclPhase'
     }, $true))
-    if ($traceCommands.Count -ne 4) { throw 'Expected exactly four observation statements' }
+    if ($traceCommands.Count -ne 8) { throw 'Expected exactly eight observation statements' }
     $originalSequence = @($originalAst.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.CommandAst] -or
@@ -445,24 +460,21 @@ try {
         stack = $_.ScriptStackTrace }
 } finally {
     foreach ($case in $diagnostics.cases) {
-        foreach ($phase in @($case.phases | Where-Object { $_.phase -eq 'before_replace' })) {
+        $beforePhaseName = if ($case.mode -eq 'direct_replace') { 'before_replace' } else { 'before_publish' }
+        $afterPhaseName = if ($case.mode -eq 'direct_replace') { 'after_replace' } else { 'after_publish' }
+        foreach ($phase in @($case.phases | Where-Object { $_.phase -eq $beforePhaseName })) {
             $after = @($case.phases | Where-Object {
-                $_.phase -eq 'after_replace' -and $_.generation -eq $phase.generation
+                $_.phase -eq $afterPhaseName -and $_.generation -eq $phase.generation
             })
-            if ($after.Count -ne 1 -or
-                $phase.destination.normalized_sddl -cne $after[0].destination.normalized_sddl) {
-                $diagnostics.comparison_failures += @{ mode = $case.mode; generation = $phase.generation;
-                    phase = 'replacement'; message = 'Replacement descriptor was missing or changed' }
+            $expected = if ($case.mode -eq 'direct_replace') {
+                $phase.destination.normalized_sddl
+            } else {
+                $phase.temporary.expected_writer_sddl
             }
-        }
-        foreach ($phase in @($case.phases | Where-Object { $_.phase -eq 'before_owner' })) {
-            $after = @($case.phases | Where-Object {
-                $_.phase -eq 'after_owner' -and $_.generation -eq $phase.generation
-            })
-            if ($after.Count -ne 1 -or
-                $phase.destination.expected_writer_sddl -cne $after[0].destination.normalized_sddl) {
+            if ($after.Count -ne 1 -or $null -eq $after[0].destination -or
+                $expected -cne $after[0].destination.normalized_sddl) {
                 $diagnostics.comparison_failures += @{ mode = $case.mode; generation = $phase.generation;
-                    phase = 'owner_write'; message = 'Owner write was missing or changed more than the intended owner' }
+                    phase = 'publication'; message = 'Expected staged security was not published' }
             }
         }
         if ($null -ne $case.persistence -and
@@ -549,11 +561,15 @@ if ($diagnostics.mode -ne 'direct_replace') {
 RENAME_SCENARIOS = (
     "untouched", "inherited", "protected_parent", "protected_file", "creation",
     "locked", "conflict", "stale", "reparse", "links", "unsupported", "permission", "verification", "observation",
+    "required_owner", "staging_failure",
 )
 
 POWERSHELL_NATIVE_PROOF = POWERSHELL_LIFECYCLE_HELPERS + r"""
 $record = @{ evidence_class = 'isolated_native_publication_checkpoint'; mode = $env:UACP_TEST_RENAME_SCENARIO;
     runtime = $null; before = $null; snapshots = @(); errors = @(); expected_failure = $null; native_source_sha256 = $null;
+    synthetic_sid = $null; parent_before_grant_removal = $null; child_before_grant_removal = $null;
+    parent_after_removal = $null; child_after_removal = $null; initial_owner_sid = $null;
+    published_owner_sid = $null; owner_transition_observed = $false;
     api = 'SetFileInformationByHandle'; information_class = 3; extended_flags = 0;
     root_directory = 'NULL; absolute destination; independently pinned parents';
     handles = @(); checks_complete = $false }
@@ -579,7 +595,6 @@ try {
         $record.native_source_sha256 = [BitConverter]::ToString(
             $hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($literal[0].Value))).Replace('-', '').ToLowerInvariant()
     } finally { $hash.Dispose() }
-    Add-Type -TypeDefinition $literal[0].Value -ErrorAction Stop
     $record.options = @{ rename_class = [UacpJsonPublication]::RenameClass; stage_creation = 1; guard_creation = 1;
         stage_access = [UacpJsonPublication]::StageAccess; stage_share = [UacpJsonPublication]::StageShare;
         stage_flags = [UacpJsonPublication]::StageFlags; guard_access = [UacpJsonPublication]::GuardAccess;
@@ -596,6 +611,7 @@ try {
     $Script:LifecycleGeneration = 0
     $record.parent_untouched = Get-UacpLifecycleSnapshot -Path $case
     if ($record.mode -in @('inherited', 'protected_parent', 'protected_file')) {
+        $record.synthetic_sid = $sid.Value
         $acl = Get-UacpLifecycleDacl -Path $case
         if ($record.mode -ne 'inherited') {
             $acl.SetAccessRuleProtection($true, $true)
@@ -643,10 +659,15 @@ try {
         $acl.AddAccessRule($deny); Set-UacpLifecycleDacl -Path $case -Acl $acl
     }
     try {
-        $session.Prepare($null)
+        $requiredOwner = if ($record.mode -eq 'required_owner') { 'S-1-5-32-544' }
+                         elseif ($record.mode -eq 'staging_failure') { 'S-1-0-0' }
+                         else { $null }
+        $record.initial_owner_sid = if ($record.before) { $record.before.owner_sid } else { $null }
+        $session.Prepare($requiredOwner)
         $record.staged_before_content = Get-UacpLifecycleSnapshot -Path $session.Temporary
         $record.staged_native_sddl = $session.StagedSddl
         $record.expected_native_sddl = $session.ExpectedSddl
+        $record.expected_owner_sid = (New-Object System.Security.AccessControl.RawSecurityDescriptor($session.ExpectedSddl)).Owner.Value
         $record.staged_length_before_content = (Get-Item -LiteralPath $session.Temporary -ErrorAction Stop).Length
         if ($record.staged_length_before_content -ne 0 -or
             $record.staged_native_sddl -cne $record.expected_native_sddl) { throw 'Staging proof failed' }
@@ -685,7 +706,13 @@ try {
             throw 'Expected failure did not occur'
         }
     } catch {
-        if ($record.mode -notin @('locked', 'permission', 'verification', 'observation', 'stale', 'links', 'reparse', 'unsupported')) { throw }
+        if ($record.mode -eq 'staging_failure' -and $session.Phase -eq 'stage') {
+            $record.staged_length_at_failure = if (Test-Path -LiteralPath $session.Temporary -PathType Leaf) {
+                (Get-Item -LiteralPath $session.Temporary -ErrorAction Stop).Length
+            } else { $null }
+            $record.payload_written_before_security = $false
+        } elseif ($record.mode -notin @('locked', 'permission', 'verification', 'observation', 'stale', 'links',
+                'reparse', 'unsupported')) { throw }
         $record.expected_failure = @{ phase = $session.Phase; message = $_.Exception.Message; code = $session.NativeError }
         if ($_.Exception.Message -match 'Expected failure did not occur|Staging proof failed') { throw }
     } finally {
@@ -699,15 +726,20 @@ try {
     $session.Dispose()
     if (Test-Path -LiteralPath $path -PathType Leaf) {
         $record.after = Get-UacpLifecycleSnapshot -Path $path
+        $record.published_owner_sid = $record.after.owner_sid
+        $record.owner_transition_observed = [bool]($record.initial_owner_sid -and
+            $record.initial_owner_sid -cne $record.published_owner_sid)
+    }
+    if ($record.mode -eq 'stale') {
+        $record.conflicting_guard = [IO.File]::ReadAllText($session.GuardPath)
     }
     if ($record.mode -in @('inherited', 'protected_parent', 'protected_file')) {
+        $record.parent_before_grant_removal = Get-UacpLifecycleSnapshot -Path $case
+        $record.child_before_grant_removal = Get-UacpLifecycleSnapshot -Path $path
         $acl = Get-UacpLifecycleDacl -Path $case
         $acl.PurgeAccessRules($sid); Set-UacpLifecycleDacl -Path $case -Acl $acl
         $record.parent_after_removal = Get-UacpLifecycleSnapshot -Path $case
         $record.child_after_removal = Get-UacpLifecycleSnapshot -Path $path
-    }
-    if ($record.mode -eq 'stale') {
-        $record.conflicting_guard = [IO.File]::ReadAllText($session.GuardPath)
     }
     $record.checks_complete = $true
 } catch { $record.errors += @{ message = $_.Exception.Message; stack = $_.ScriptStackTrace } }
@@ -733,18 +765,215 @@ finally {
 if ($record.errors.Count -or -not $record.checks_complete) { throw 'Native checkpoint incomplete or failed' }
 """
 
+WRITER_SCENARIOS = (
+    "managed_owner", "staged_security_failure", "published_verification_failure",
+    "indeterminate_publication_failure", "finalization_after_writer_failure",
+    "early_finalization_initializes_helper",
+)
+
+POWERSHELL_WRITER_INTEGRATION = POWERSHELL_LIFECYCLE_HELPERS + r"""
+$scenario = $env:UACP_TEST_WRITER_SCENARIO
+$record = @{ evidence_class = 'integrated_writer_not_native_acceptance'; scenario = $scenario;
+    runtime = Get-UacpRuntimeSnapshot -Path $EvidenceRoot; checks_complete = $false; errors = @();
+    failure = $null; cleanup_errors = @() }
+$Script:LifecycleGeneration = 0
+$path = Join-Path $EvidenceRoot 'writer integration.json'
+$marker = 'UACP_PRIVATE_PAYLOAD_MUST_NOT_BE_STAGED'
+try {
+    if ($scenario -eq 'managed_owner') {
+        $Script:InstallRoot = Join-Path $EvidenceRoot 'managed install'
+        [System.IO.Directory]::CreateDirectory($Script:InstallRoot) | Out-Null
+        $path = Join-Path $Script:InstallRoot 'managed journal.json'
+        [System.IO.File]::WriteAllText($path, '{"generation":0}', (New-Object System.Text.UTF8Encoding($false)))
+        $record.before = Get-UacpLifecycleSnapshot -Path $path
+        try { Write-UacpJson -Path $path -Value @{ generation = 1; text = 'managed owner result' } }
+        catch {
+            $baseException = $_.Exception.GetBaseException()
+            $record.failure = @{ message = $_.Exception.Message;
+                state = $_.Exception.Data['UacpPublicationState'];
+                phase = $_.Exception.Data['UacpPublicationPhase'];
+                api_succeeded = $_.Exception.Data['UacpPublicationApiSucceeded'];
+                native_error = if ($baseException -is [System.ComponentModel.Win32Exception]) {
+                    $baseException.NativeErrorCode
+                } else { $null } }
+        }
+        $record.after = Get-UacpLifecycleSnapshot -Path $path
+        $record.required_owner_sid = 'S-1-5-32-544'
+        $record.owner_transition_observed = $record.before.owner_sid -cne $record.after.owner_sid
+        $record.json = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $record.temporary_files = @(Get-ChildItem -LiteralPath $EvidenceRoot -Filter '*.tmp' -Recurse |
+            ForEach-Object { $_.FullName })
+        $record.destination = $path
+    } elseif ($scenario -eq 'staged_security_failure') {
+        $Script:InstallRoot = Join-Path $EvidenceRoot 'managed install'
+        [System.IO.Directory]::CreateDirectory($Script:InstallRoot) | Out-Null
+        $path = Join-Path $Script:InstallRoot 'protected journal.json'
+        [System.IO.File]::WriteAllText($path, '{"generation":0}', (New-Object System.Text.UTF8Encoding($false)))
+        $record.before = Get-UacpLifecycleSnapshot -Path $path
+        $writer = @($ast.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                $node.Name -eq 'Write-UacpJson'
+        }, $true))
+        if ($writer.Count -ne 1) { throw 'Expected one actual writer definition' }
+        $writerText = $writer[0].Extent.Text
+        $prepareCall = '$session.Prepare($requiredOwner)'
+        if ($writerText.IndexOf($prepareCall, [System.StringComparison]::Ordinal) -lt 0 -or
+            $writerText.IndexOf($prepareCall, [System.StringComparison]::Ordinal) -ne
+                $writerText.LastIndexOf($prepareCall, [System.StringComparison]::Ordinal)) {
+            throw 'Required-owner call was not unique'
+        }
+        $writerText = $writerText.Replace($prepareCall, '$session.Prepare(''S-1-0-0'')')
+        $stageProbe = '$failure = $_; if ($null -ne $session -and $session.Temporary -and ' +
+            '[System.IO.File]::Exists($session.Temporary)) { ' +
+            '$Script:StageLengthAtFailure = (Get-Item -LiteralPath $session.Temporary -ErrorAction Stop).Length }'
+        if ($writerText.IndexOf('$failure = $_', [System.StringComparison]::Ordinal) -lt 0 -or
+            $writerText.IndexOf('$failure = $_', [System.StringComparison]::Ordinal) -ne
+                $writerText.LastIndexOf('$failure = $_', [System.StringComparison]::Ordinal)) {
+            throw 'Writer failure boundary was not unique'
+        }
+        $writerText = $writerText.Replace('$failure = $_', $stageProbe)
+        . ([scriptblock]::Create($writerText))
+        $Script:StageLengthAtFailure = $null
+        try { Write-UacpJson -Path $path -Value @{ secret = $marker } }
+        catch {
+            $baseException = $_.Exception.GetBaseException()
+            $record.failure = @{ message = $_.Exception.Message;
+                state = $_.Exception.Data['UacpPublicationState'];
+                phase = $_.Exception.Data['UacpPublicationPhase'];
+                api_succeeded = $_.Exception.Data['UacpPublicationApiSucceeded'];
+                native_error = if ($baseException -is [System.ComponentModel.Win32Exception]) {
+                    $baseException.NativeErrorCode
+                } else { $null } }
+        }
+        $record.stage_length_at_failure = $Script:StageLengthAtFailure
+        $record.after = Get-UacpLifecycleSnapshot -Path $path
+        $record.destination_json = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $record.temporary_files = @(Get-ChildItem -LiteralPath $EvidenceRoot -Filter '*.tmp' -Recurse |
+            ForEach-Object { $_.FullName })
+    } elseif ($scenario -in @('published_verification_failure', 'indeterminate_publication_failure')) {
+        $writer = @($ast.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                $node.Name -eq 'Write-UacpJson'
+        }, $true))
+        if ($writer.Count -ne 1) { throw 'Expected one actual writer definition' }
+        $writerText = $writer[0].Extent.Text
+        $publishCall = '$session.Publish()'
+        if ($writerText.IndexOf($publishCall, [System.StringComparison]::Ordinal) -lt 0 -or
+            $writerText.IndexOf($publishCall, [System.StringComparison]::Ordinal) -ne
+                $writerText.LastIndexOf($publishCall, [System.StringComparison]::Ordinal)) {
+            throw 'Publication call was not unique'
+        }
+        if ($scenario -eq 'published_verification_failure') {
+            $interference = '$session.Publish(); $acl = Get-UacpLifecycleDacl -Path $fullPath; ' +
+                '$sid = New-Object System.Security.Principal.SecurityIdentifier(''S-1-0-0''); ' +
+                '$rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, ' +
+                '[System.Security.AccessControl.FileSystemRights]::ReadAndExecute, ' +
+                '[System.Security.AccessControl.AccessControlType]::Allow); ' +
+                '$acl.AddAccessRule($rule); Set-UacpLifecycleDacl -Path $fullPath -Acl $acl'
+        } else {
+            $interference = '$session.Publish(); [System.IO.File]::Move($fullPath, ' +
+                '(Join-Path $EvidenceRoot ''moved-published.json'')); $session.ObservePublication()'
+        }
+        $writerText = $writerText.Replace($publishCall, $interference)
+        . ([scriptblock]::Create($writerText))
+        $record.destination = $path
+        $record.moved_destination = Join-Path $EvidenceRoot 'moved-published.json'
+        try { Write-UacpJson -Path $path -Value @{ generation = 1; text = 'published payload' } }
+        catch {
+            $record.failure = @{ message = $_.Exception.Message;
+                state = $_.Exception.Data['UacpPublicationState'];
+                phase = $_.Exception.Data['UacpPublicationPhase'];
+                api_succeeded = $_.Exception.Data['UacpPublicationApiSucceeded'] }
+        }
+        $record.destination_exists = Test-Path -LiteralPath $path -PathType Leaf
+        $record.moved_exists = Test-Path -LiteralPath $record.moved_destination -PathType Leaf
+        if ($record.destination_exists) {
+            $record.destination_json = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+            $record.destination_after = Get-UacpLifecycleSnapshot -Path $path
+        }
+        if ($record.moved_exists) {
+            $record.moved_json = Get-Content -LiteralPath $record.moved_destination -Raw | ConvertFrom-Json
+        }
+        $record.temporary_files = @(Get-ChildItem -LiteralPath $EvidenceRoot -Filter '*.tmp' -Recurse |
+            ForEach-Object { $_.FullName })
+    } elseif ($scenario -eq 'finalization_after_writer_failure') {
+        $path = Join-Path $EvidenceRoot 'creation-journal.json'
+        [System.IO.File]::WriteAllText($path, '{"original":true}', (New-Object System.Text.UTF8Encoding($false)))
+        $lock = [System.IO.File]::Open($path, [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $Script:Rows = @{}
+        $Script:Identities = @{}
+        $Script:Journal = @{ roots = @(); users = @(); services = @(); errors = @() }
+        $Script:ProductionPassed = $true
+        $Script:ForcedTermination = $false
+        $FixtureResult = 'success'
+        $cleanup = @{ services = @(); processes = @(); resources = @(); errors = @();
+            service_errors = @(); process_errors = @(); resource_errors = @() }
+        try { Save-UacpFinalEvidence -Cleanup $cleanup -EvidenceRoot $EvidenceRoot -ReviewedSha ('1' * 40) }
+        finally { $lock.Dispose() }
+        $record.journal_text = [System.IO.File]::ReadAllText($path)
+        $record.cleanup_exists = Test-Path -LiteralPath (Join-Path $EvidenceRoot 'cleanup.json') -PathType Leaf
+        $record.observations_exists = Test-Path -LiteralPath (Join-Path $EvidenceRoot 'observations.json') -PathType Leaf
+        $record.journal_errors = @($Script:Journal.errors)
+        $record.cleanup_errors = @($cleanup.errors)
+        $record.checks_complete = $record.cleanup_exists -and $record.observations_exists -and
+            $record.journal_errors.Count -gt 0
+        Write-Output ('UACP_WRITER_INTEGRATION=' + ($record | ConvertTo-Json -Depth 20 -Compress))
+        $exitGuard = $ast.EndBlock.Statements[-1]
+        if ($exitGuard -isnot [System.Management.Automation.Language.IfStatementAst]) {
+            throw 'Actual exit guard missing'
+        }
+        & ([scriptblock]::Create($exitGuard.Extent.Text))
+    } elseif ($scenario -eq 'early_finalization_initializes_helper') {
+        $record.helper_initialized_before = $null -ne ('UacpJsonPublication' -as [type])
+        $Script:Rows = @{}
+        $Script:Identities = @{}
+        $Script:Journal = @{ roots = @(); users = @(); services = @(); errors = @() }
+        $Script:ProductionPassed = $false
+        $Script:ForcedTermination = $false
+        $FixtureResult = 'blocked'
+        $cleanup = @{ services = @(); processes = @(); resources = @(); errors = @();
+            service_errors = @(); process_errors = @(); resource_errors = @() }
+        Save-UacpFinalEvidence -Cleanup $cleanup -EvidenceRoot $EvidenceRoot -ReviewedSha ('1' * 40)
+        $record.helper_initialized_after = $null -ne ('UacpJsonPublication' -as [type])
+        $record.cleanup_errors = @($cleanup.errors)
+        $record.journal_exists = Test-Path -LiteralPath (Join-Path $EvidenceRoot 'creation-journal.json') -PathType Leaf
+        $record.cleanup_exists = Test-Path -LiteralPath (Join-Path $EvidenceRoot 'cleanup.json') -PathType Leaf
+        $record.observations_exists = Test-Path -LiteralPath (Join-Path $EvidenceRoot 'observations.json') -PathType Leaf
+        $record.checks_complete = $record.journal_exists -and $record.cleanup_exists -and
+            $record.observations_exists -and $Script:Journal.errors.Count -eq 0
+    } else {
+        throw ('Unknown writer integration scenario: ' + $scenario)
+    }
+    if ($scenario -ne 'finalization_after_writer_failure') {
+        $record.checks_complete = $true
+        Write-Output ('UACP_WRITER_INTEGRATION=' + ($record | ConvertTo-Json -Depth 20 -Compress))
+    }
+} catch {
+    $record.errors += @{ message = $_.Exception.Message; stack = $_.ScriptStackTrace }
+    if (-not $record.checks_complete) {
+        Write-Output ('UACP_WRITER_INTEGRATION=' + ($record | ConvertTo-Json -Depth 20 -Compress))
+    }
+    throw
+}
+"""
+
 PRIMARY_DIAGNOSTICS = {
     "test_powershell_actual_json_writer_creates_and_replaces_spaced_paths": "original",
     "test_powershell_acl_lifecycle_captures_controls_and_preserves_permissions": "lifecycle",
     "test_powershell_untouched_parent_preserves_replacement_permissions": "untouched",
     "test_powershell_raw_replace_characterization": "untouched",
     "test_powershell_native_publication_checkpoint": "rename",
+    "test_powershell_integrated_writer_contract": "writer",
 }
 DIAGNOSTIC_MARKERS = {
     "UACP_ACL_DIAGNOSTICS=": "original",
     "UACP_ACL_LIFECYCLE=": "lifecycle",
     "UACP_ACL_UNTOUCHED=": "untouched",
     "UACP_NATIVE_PROOF=": "rename",
+    "UACP_WRITER_INTEGRATION=": "writer",
 }
 _diagnostic_directory: Path | None = None
 _retention_errors: list[str] = []
@@ -768,10 +997,11 @@ def diagnostic_identity(nodeid: str) -> DiagnosticIdentity | None:
     layout = next((value for value in parameters if value in {
         "inherited", "protected_parent", "protected_file",
     }), None)
-    mode = next((value for value in parameters if value in (
-        set(RENAME_SCENARIOS) if kind == "rename" else {"direct_replace", "writer_instrumented"}
-    )), None)
-    if kind == "rename":
+    mode_values = (set(RENAME_SCENARIOS) if kind == "rename" else
+                   set(WRITER_SCENARIOS) if kind == "writer" else
+                   {"direct_replace", "writer_instrumented"})
+    mode = next((value for value in parameters if value in mode_values), None)
+    if kind in {"rename", "writer"}:
         layout = None
     elif kind == "untouched":
         mode = "direct_replace" if name == "test_powershell_raw_replace_characterization" else "writer_instrumented"
@@ -784,6 +1014,7 @@ def full_diagnostic_expectation() -> list[DiagnosticIdentity]:
         for name, kind in PRIMARY_DIAGNOSTICS.items():
             parameters = [runtime]
             variants = RENAME_SCENARIOS if kind == "rename" else (
+                WRITER_SCENARIOS if kind == "writer" else
                 ("inherited", "protected_parent", "protected_file") if kind == "lifecycle" else (
                 ("",)
             ))
@@ -908,16 +1139,19 @@ def retain_diagnostic_records(
             if identity["runtime"] != runtime or identity["kind"] != kind:
                 errors.append("Record marker or executable mismatches the expected test identity")
             source = {"original": POWERSHELL_REPLACEMENTS, "lifecycle": POWERSHELL_ACL_LIFECYCLE,
-                      "untouched": POWERSHELL_ACL_UNTOUCHED, "rename": POWERSHELL_NATIVE_PROOF}[identity["kind"]]
+                      "untouched": POWERSHELL_ACL_UNTOUCHED, "rename": POWERSHELL_NATIVE_PROOF,
+                      "writer": POWERSHELL_WRITER_INTEGRATION}[identity["kind"]]
             if command != source:
                 errors.append("Launched source does not match the expected primary diagnostic")
             if identity["layout"] is not None and record.get("layout") != identity["layout"]:
                 errors.append("Record layout mismatches the expected test parameter")
-            if identity["mode"] is not None and record.get("mode") != identity["mode"]:
+            observed_mode = record.get("scenario") if kind == "writer" else record.get("mode")
+            if identity["mode"] is not None and observed_mode != identity["mode"]:
                 errors.append("Record mode mismatches the expected test parameter")
             expected_class = {"original": "local_helper", "lifecycle": "filesystem_acl_investigation",
                               "untouched": "untouched_parent_control",
-                              "rename": "isolated_native_publication_checkpoint"}[kind]
+                              "rename": "isolated_native_publication_checkpoint",
+                              "writer": "integrated_writer_not_native_acceptance"}[kind]
             if record.get("evidence_class") != expected_class:
                 errors.append("Record evidence class mismatches the primary diagnostic")
         snapshots = record.get("snapshots", [])
@@ -953,6 +1187,8 @@ def retain_diagnostic_records(
             ] and not record.get("failures")
         if kind == "rename":
             complete = record.get("checks_complete") is True and not record.get("errors") and bool(record.get("handles"))
+        if kind == "writer":
+            complete = record.get("checks_complete") is True and not record.get("errors")
         if identity is not None and returncode == 0 and not complete:
             errors.append("Successful primary subprocess emitted incomplete observations")
         identifier = os.urandom(16).hex()
@@ -985,7 +1221,7 @@ def powershell_runtime(request: pytest.FixtureRequest) -> str:
 
 def run_powershell_helpers(
     executable: str, root: Path, command: str, *, finalization: bool = False,
-    script_file: Path | None = None,
+    initialize_native: bool = True, script_file: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     functions = "Write-UacpJson"
     if finalization:
@@ -996,7 +1232,12 @@ def run_powershell_helpers(
         "UACP_TEST_COORDINATOR": str(Path(__file__).resolve().parents[2] /
                                    "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"),
     }
-    source = POWERSHELL_HELPERS + command
+    bootstrap = POWERSHELL_HELPERS
+    if not initialize_native:
+        bootstrap = bootstrap.replace("Add-Type -TypeDefinition $Script:NativeCode -ErrorAction Stop\n", "", 1)
+        if bootstrap == POWERSHELL_HELPERS:
+            raise AssertionError("Native helper initialization statement was not found")
+    source = bootstrap + command
     script_created = False
     try:
         if script_file is not None:
@@ -1119,8 +1360,14 @@ def run_untouched_control(
     assert diagnostic["before_creation"]["destination_absent"]
     assert diagnostic["cleanup"] == {"attempted": True, "removed": True, "error": None}
     assert [snapshot["generation"] for snapshot in diagnostic["snapshots"]] == [0, 1, 2, 3]
+    phase_names = (
+        ("before_replace", "after_replace") if mode == "direct_replace" else (
+            "before_prepare", "after_prepare", "before_seal", "after_seal",
+            "before_publish", "after_publish", "before_verify", "after_verify",
+        )
+    )
     assert [(phase["generation"], phase["phase"]) for phase in diagnostic["phases"]] == [
-        (generation, phase) for generation in range(1, 4) for phase in ("before_replace", "after_replace")
+        (generation, phase) for generation in range(1, 4) for phase in phase_names
     ]
     for snapshot in diagnostic["snapshots"][1:]:
         assert snapshot["json_generation"] == snapshot["generation"]
@@ -1130,6 +1377,17 @@ def run_untouched_control(
     if mode == "writer_instrumented":
         assert diagnostic["instrumentation"]["operation_sequence_verified"]
         assert diagnostic["instrumentation"]["executable_tokens_verified"]
+        initial = diagnostic["snapshots"][0]["destination"]["normalized_sddl"]
+        for phase in diagnostic["phases"]:
+            if phase["phase"] == "after_prepare":
+                assert phase["temporary_length"] == 0
+                assert phase["temporary"]["normalized_sddl"] == initial
+            elif phase["phase"] == "after_seal":
+                assert phase["temporary_length"] > 0
+                assert phase["temporary"]["normalized_sddl"] == initial
+            elif phase["phase"] == "after_publish":
+                assert phase["session"]["state"] == "published"
+                assert phase["destination"]["normalized_sddl"] == initial
     assert list(tmp_path.iterdir()) == []
     return diagnostic
 
@@ -1143,7 +1401,7 @@ def test_powershell_untouched_parent_preserves_replacement_permissions(
 
 
 def characterize_raw_replacement(before: dict[str, Any], after: dict[str, Any]) -> str:
-    """Recognize preservation or the exact inherited-allow duplication, never writer acceptance."""
+    """Recognize only preservation or the two observed inherited-allow duplication orders."""
     for field in ("owner_sid", "group_sid", "dacl_protected", "dacl_canonical"):
         assert before[field] == after[field], f"Raw replacement changed {field}"
     assert before["control_flags_value"] & ~1024 == after["control_flags_value"] & ~1024
@@ -1182,13 +1440,22 @@ def characterize_raw_replacement(before: dict[str, Any], after: dict[str, Any]) 
     assert len(original) == 3 and all(entry["type"] == "AccessAllowed" and entry["inherited"] for entry in original)
     assert all(binary[0] == 0 for binary in encoded[0])
     explicit = [binary[:1] + bytes([binary[1] & ~16]) + binary[2:] for binary in encoded[0]]
-    assert encoded[1] == explicit + encoded[0], "Unrecognized raw ACE structure/order"
+    expected_orders = [explicit]
+    if [entry["sid"] for entry in original] == ["S-1-5-18", "S-1-5-32-544", "S-1-3-4"]:
+        expected_orders.append([explicit[2], explicit[0], explicit[1]])
+    assert encoded[1] in [order + encoded[0] for order in expected_orders], "Unrecognized raw ACE structure/order"
     for index, entry in enumerate(resulting):
-        source = original[index % len(original)]
+        source = original[index % len(original)] if index >= len(original) else (
+            original[2] if index == 0 and entry["sid"] == "S-1-3-4" else
+            original[0] if index == 1 and entry["sid"] == "S-1-5-18" else
+            original[1] if index == 2 and entry["sid"] == "S-1-5-32-544" else original[index]
+        )
         for field in ("type", "sid", "access_mask", "access_mask_hex",
                       "container_inherit", "object_inherit", "inherit_only", "no_propagate"):
             assert source[field] == entry[field], f"Unrecognized raw ACE {field}"
-    return "inherited_allow_duplication"
+    return ("inherited_allow_duplication_owner_rights_first"
+            if encoded[1][:3] == [explicit[2], explicit[0], explicit[1]]
+            else "inherited_allow_duplication")
 
 
 def test_powershell_raw_replace_characterization(
@@ -1198,8 +1465,10 @@ def test_powershell_raw_replace_characterization(
     before = diagnostic["snapshots"][0]["destination"]
     outcomes = [characterize_raw_replacement(before, snapshot["destination"]) for snapshot in diagnostic["snapshots"][1:]]
     assert len(set(outcomes)) == 1, "Raw replacement behavior changed between generations"
-    assert all(snapshot["destination"]["normalized_sddl"] == diagnostic["snapshots"][1]["destination"]["normalized_sddl"]
-               for snapshot in diagnostic["snapshots"][2:])
+    first_replacement = diagnostic["snapshots"][1]["destination"]
+    assert all(snapshot["destination"]["normalized_sddl"] == first_replacement["normalized_sddl"] and
+               snapshot["destination"]["dacl_entries"] == first_replacement["dacl_entries"]
+               for snapshot in diagnostic["snapshots"][2:]), "Raw replacement ACEs grew after generation 1"
     # Assessment is separate from the immutable raw observation.
     assert _diagnostic_directory is not None
     nodeid = os.environ["PYTEST_CURRENT_TEST"].split(" (", 1)[0]
@@ -1214,7 +1483,7 @@ def test_powershell_raw_replace_characterization(
         json.dump(assessment, stream, indent=2)
 
 
-@pytest.mark.parametrize("mutation", ("none", "flags", "sid", "mask", "type", "ordering", "extra"))
+@pytest.mark.parametrize("mutation", ("none", "owner-rights-first", "flags", "sid", "mask", "type", "ordering", "extra"))
 def test_raw_characterization_rejects_unknown_ace_variations(mutation: str) -> None:
     original = []
     for index, (sid, encoded) in enumerate((
@@ -1241,6 +1510,12 @@ def test_raw_characterization_rejects_unknown_ace_variations(mutation: str) -> N
         entry["index"] = index
     if mutation == "none":
         assert characterize_raw_replacement(before, after) == "inherited_allow_duplication"
+        return
+    if mutation == "owner-rights-first":
+        after["dacl_entries"][:3] = [after["dacl_entries"][2], after["dacl_entries"][0], after["dacl_entries"][1]]
+        for index, entry in enumerate(after["dacl_entries"]):
+            entry["index"] = index
+        assert characterize_raw_replacement(before, after) == "inherited_allow_duplication_owner_rights_first"
         return
     if mutation == "ordering":
         after["dacl_entries"][0], after["dacl_entries"][1] = after["dacl_entries"][1], after["dacl_entries"][0]
@@ -1295,14 +1570,23 @@ def test_powershell_native_publication_checkpoint(
         "filename_length_includes_terminator": False,
     }
     assert re.fullmatch("[a-f0-9]{64}", record["native_source_sha256"])
-    successful = scenario in {"untouched", "inherited", "protected_parent", "protected_file", "creation", "conflict"}
+    successful = scenario in {"untouched", "inherited", "protected_parent", "protected_file", "creation",
+                              "conflict", "required_owner"}
     if successful:
         assert record["result"]["state"] == "published" and record["result"]["api_succeeded"]
         assert record["result"]["phase"] == "verified" and record["result"]["observation_error"] is None
         assert record["staged_length_before_content"] == 0
         assert record["staged_native_sddl"] == record["result"]["expected_sddl"] == record["result"]["published_sddl"]
         assert record["after"]["normalized_sddl"] == record["staged_before_content"]["normalized_sddl"]
-        if scenario != "creation":
+        if scenario == "required_owner":
+            assert record["expected_owner_sid"] == "S-1-5-32-544"
+            assert record["staged_before_content"]["owner_sid"] == record["published_owner_sid"] == "S-1-5-32-544"
+            assert record["before"]["group_sid"] == record["after"]["group_sid"]
+            assert record["before"]["dacl_entries"] == record["after"]["dacl_entries"]
+            assert record["owner_transition_observed"] == (
+                record["initial_owner_sid"] != record["published_owner_sid"]
+            )
+        elif scenario != "creation":
             assert record["after"]["normalized_sddl"] == record["before"]["normalized_sddl"]
         assert json.loads((tmp_path / "native case" / "journal with spaces.json").read_text()) == {"generation": 1}
     else:
@@ -1320,6 +1604,13 @@ def test_powershell_native_publication_checkpoint(
             if scenario in {"locked", "permission"}:
                 assert json.loads((tmp_path / "native case" / "journal with spaces.json").read_text()) == {"generation": 0}
                 assert record["expected_failure"]["code"] in ({5, 32} if scenario == "locked" else {5})
+            if scenario == "staging_failure":
+                assert record["expected_failure"]["phase"] == "stage"
+                assert record["expected_failure"]["code"] != 0
+                assert record["staged_length_at_failure"] == 0
+                assert record["payload_written_before_security"] is False
+                assert record["before"]["normalized_sddl"] == record["after"]["normalized_sddl"]
+                assert json.loads((tmp_path / "native case" / "journal with spaces.json").read_text()) == {"generation": 0}
             if scenario == "stale":
                 assert record["conflicting_guard"] == "unidentified guard: preserve"
                 assert not record["handles"][-1]["guard_owned"]
@@ -1329,6 +1620,13 @@ def test_powershell_native_publication_checkpoint(
                 assert {"links": "Multiple links", "reparse": "Reparse", "unsupported": "Unsupported destination"}[scenario] in record["expected_failure"]["message"]
     if scenario in {"inherited", "protected_parent", "protected_file"}:
         sid = os.environ["UACP_TEST_ACL_SID"]
+        assert record["synthetic_sid"] == sid
+        assert [ace for ace in record["parent_before_grant_removal"]["dacl_entries"] if ace["sid"] == sid]
+        child_grants = [ace for ace in record["child_before_grant_removal"]["dacl_entries"] if ace["sid"] == sid]
+        if scenario == "protected_file":
+            assert child_grants == []
+        else:
+            assert child_grants and all(ace["inherited"] for ace in child_grants)
         assert not [ace for ace in record["parent_after_removal"]["dacl_entries"] if ace["sid"] == sid]
         assert not [ace for ace in record["child_after_removal"]["dacl_entries"] if ace["sid"] == sid]
     if scenario == "conflict":
@@ -1336,6 +1634,84 @@ def test_powershell_native_publication_checkpoint(
         assert not record["handles"][0]["guard_owned"]
     for path in (tmp_path / "native case").rglob("*.tmp"):
         pytest.fail(f"Native helper left temporary file: {path}")
+
+
+@pytest.mark.parametrize("scenario", WRITER_SCENARIOS)
+def test_powershell_integrated_writer_contract(
+    powershell_runtime: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str,
+) -> None:
+    monkeypatch.setenv("UACP_TEST_WRITER_SCENARIO", scenario)
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, POWERSHELL_WRITER_INTEGRATION,
+        finalization=scenario in {"finalization_after_writer_failure", "early_finalization_initializes_helper"},
+        initialize_native=scenario != "early_finalization_initializes_helper",
+        script_file=tmp_path / "writer-integration.ps1",
+    )
+    records = [line.removeprefix("UACP_WRITER_INTEGRATION=") for line in result.stdout.splitlines()
+               if line.startswith("UACP_WRITER_INTEGRATION=")]
+    assert len(records) == 1, result.stdout + result.stderr
+    record = json.loads(records[0])
+    assert record["checks_complete"] and record["errors"] == []
+    assert record["scenario"] == scenario
+
+    if scenario == "managed_owner":
+        assert result.returncode == 0, result.stdout + result.stderr
+        if record["failure"] is not None:
+            assert record["failure"]["state"] == "not_published"
+            assert record["failure"]["phase"] == "stage"
+            assert record["failure"]["api_succeeded"] is False
+            assert record["before"]["normalized_sddl"] == record["after"]["normalized_sddl"]
+            assert record["json"] == {"generation": 0}
+            assert record["temporary_files"] == []
+            pytest.fail("Managed Administrators-owner requirement was refused: " + record["failure"]["message"])
+        assert record["required_owner_sid"] == record["after"]["owner_sid"] == "S-1-5-32-544"
+        assert record["before"]["group_sid"] == record["after"]["group_sid"]
+        assert record["before"]["dacl_entries"] == record["after"]["dacl_entries"]
+        assert record["after"]["normalized_sddl"] == record["before"]["expected_writer_sddl"]
+        assert record["owner_transition_observed"] == (
+            record["before"]["owner_sid"] != record["after"]["owner_sid"]
+        )
+        assert record["json"] == {"generation": 1, "text": "managed owner result"}
+        path = tmp_path / "managed install" / "managed journal.json"
+        assert not path.read_bytes().startswith(b"\xef\xbb\xbf")
+    elif scenario == "early_finalization_initializes_helper":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert record["helper_initialized_before"] is False
+        assert record["helper_initialized_after"] is True
+        assert record["journal_exists"] and record["cleanup_exists"] and record["observations_exists"]
+        assert record["cleanup_errors"] == [] and record["errors"] == []
+    elif scenario == "staged_security_failure":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert record["failure"]["state"] == "not_published"
+        assert record["failure"]["phase"] == "stage"
+        assert record["failure"]["api_succeeded"] is False
+        assert record["stage_length_at_failure"] == 0
+        assert record["after"]["normalized_sddl"] == record["before"]["normalized_sddl"]
+        assert record["destination_json"] == {"generation": 0}
+        assert record["temporary_files"] == []
+        assert all("UACP_PRIVATE_PAYLOAD_MUST_NOT_BE_STAGED" not in path.read_text(
+            encoding="utf-8", errors="replace"
+        ) for path in tmp_path.rglob("*") if path.is_file())
+    elif scenario == "published_verification_failure":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert record["failure"]["state"] == "published"
+        assert record["failure"]["phase"] == "verification"
+        assert record["failure"]["api_succeeded"] is True
+        assert record["destination_exists"] and record["destination_json"]["generation"] == 1
+        assert record["temporary_files"] == []
+    elif scenario == "indeterminate_publication_failure":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert record["failure"]["state"] == "indeterminate"
+        assert record["failure"]["api_succeeded"] is True
+        assert not record["destination_exists"] and record["moved_exists"]
+        assert record["moved_json"]["generation"] == 1
+        assert record["temporary_files"] == []
+    else:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert record["journal_text"] == '{"original":true}'
+        assert record["cleanup_exists"] and record["observations_exists"]
+        assert any("publication_state=not_published" in error for error in record["journal_errors"])
+        assert any("publication_state=not_published" in error for error in record["cleanup_errors"])
 
 
 @pytest.mark.parametrize("problem", ("missing", "duplicate", "mismatch"))
@@ -1530,7 +1906,7 @@ def test_powershell_acl_lifecycle_captures_controls_and_preserves_permissions(
     assert diagnostic["comparison_failures"] == []
     assert diagnostic["instrumentation"]["operation_sequence_verified"]
     assert diagnostic["instrumentation"]["executable_tokens_verified"]
-    assert diagnostic["instrumentation"]["observation_count"] == 4
+    assert diagnostic["instrumentation"]["observation_count"] == 8
     assert [case["mode"] for case in diagnostic["cases"]] == [
         "direct_replace", "writer_uninstrumented", "writer_instrumented",
     ]
@@ -1564,9 +1940,10 @@ def test_powershell_acl_lifecycle_captures_controls_and_preserves_permissions(
         if case["mode"] == "writer_uninstrumented":
             assert case["phases"] == []
         else:
-            phases = ["before_replace", "after_replace"]
-            if case["mode"] == "writer_instrumented":
-                phases += ["before_owner", "after_owner"]
+            phases = (["before_replace", "after_replace"] if case["mode"] == "direct_replace" else [
+                "before_prepare", "after_prepare", "before_seal", "after_seal",
+                "before_publish", "after_publish", "before_verify", "after_verify",
+            ])
             assert [(phase["generation"], phase["phase"]) for phase in case["phases"]] == [
                 (generation, phase) for generation in range(1, 4) for phase in phases
             ]
@@ -1577,11 +1954,17 @@ def test_powershell_acl_lifecycle_captures_controls_and_preserves_permissions(
                                  if item["generation"] == phase["generation"] and
                                  item["phase"] == "after_replace")
                     assert phase["destination"]["normalized_sddl"] == after["destination"]["normalized_sddl"]
-                if phase["phase"] == "before_owner":
+                if phase["phase"] == "after_prepare":
+                    assert phase["temporary_length"] == 0
+                    assert phase["temporary"]["owner_sid"] == owner_sid
+                if phase["phase"] == "after_seal":
+                    assert phase["temporary_length"] > 0
+                if phase["phase"] == "before_publish":
                     after = next(item for item in case["phases"]
                                  if item["generation"] == phase["generation"] and
-                                 item["phase"] == "after_owner")
-                    assert phase["destination"]["expected_writer_sddl"] == after["destination"]["normalized_sddl"]
+                                 item["phase"] == "after_publish")
+                    assert phase["temporary"]["expected_writer_sddl"] == after["destination"]["normalized_sddl"]
+                    assert after["session"]["state"] == "published"
     controls = diagnostic["cases"][1:]
     assert [generation["after"]["normalized_sddl"] for generation in controls[0]["generations"]] == [
         generation["after"]["normalized_sddl"] for generation in controls[1]["generations"]
@@ -1685,7 +2068,12 @@ try { Write-UacpJson -Path $path -Value @{ unchanged = $false } }
 catch { $failure = $_ }
 finally { $lock.Dispose() }
 if ($null -eq $failure) { throw 'Locked replacement unexpectedly succeeded' }
-if ($failure.Exception.Message -notmatch 'Replace') { throw 'Original replacement exception was not preserved' }
+if ($failure.Exception.Message -notmatch 'publication_state=not_published' -or
+    $failure.Exception.Data['UacpPublicationState'] -ne 'not_published' -or
+    $failure.Exception.Data['UacpPublicationApiSucceeded'] -ne $false -or
+    $null -eq $failure.Exception.InnerException) {
+    throw 'Writer failure did not retain explicit publication state and its original cause'
+}
 if (@(Get-ChildItem -LiteralPath $EvidenceRoot -Filter '*.tmp').Count) { throw 'Failed write left temporary files' }
 """)
     assert result.returncode == 0, result.stdout + result.stderr

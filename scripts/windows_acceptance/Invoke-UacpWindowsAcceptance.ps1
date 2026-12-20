@@ -273,7 +273,7 @@ public static class UacpAcceptanceNative {
     }
 }
 
-// Checkpoint only: Write-UacpJson does not call this helper.
+// Shared by coordinator writes and isolated filesystem proofs.
 public sealed class UacpJsonPublication : IDisposable {
     public const int RenameClass=3;
     public const uint StageAccess=0xc00f0000,StageShare=5,StageFlags=0x00200000;
@@ -575,21 +575,80 @@ function Write-UacpJson {
     [CmdletBinding(SupportsShouldProcess)]
     param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][object]$Value)
     if ($PSCmdlet.ShouldProcess($Path, 'Write JSON')) {
-        $temporary = $Path + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+        $publicationRoot = $null
+        $requiredOwner = $null
+        $writerPhase = 'path_policy'
+        $session = $null
+        $failure = $null
+        $cleanupErrors = @()
         try {
-            [System.IO.File]::WriteAllText($temporary, ($Value | ConvertTo-Json -Depth 30), (New-Object System.Text.UTF8Encoding($false)))
-            if (Test-Path -LiteralPath $Path) { [System.IO.File]::Replace($temporary, $Path, [NullString]::Value) }
-            else { [System.IO.File]::Move($temporary, $Path) }
-            if ($Path.StartsWith($Script:InstallRoot + '\') -or $Path.StartsWith($Script:StateRoot + '\')) {
-                $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
-                $acl.SetOwner([System.Security.Principal.SecurityIdentifier]'S-1-5-32-544')
-                Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+            $fullPath = [System.IO.Path]::GetFullPath($Path)
+            foreach ($managedRoot in @($Script:InstallRoot, $Script:StateRoot)) {
+                $candidateRoot = [System.IO.Path]::GetFullPath($managedRoot).TrimEnd('\')
+                if ($fullPath.StartsWith($candidateRoot + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $publicationRoot = $candidateRoot
+                    $requiredOwner = 'S-1-5-32-544'
+                    break
+                }
             }
+            if ($null -eq $publicationRoot) {
+                $evidenceRoot = [System.IO.Path]::GetFullPath($EvidenceRoot).TrimEnd('\')
+                if ($fullPath.StartsWith($evidenceRoot + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $publicationRoot = $evidenceRoot
+                }
+            }
+            if ($null -eq $publicationRoot) {
+                throw 'JSON destination is outside the coordinator managed and evidence roots'
+            }
+            if ($null -eq ('UacpJsonPublication' -as [type])) {
+                Add-Type -TypeDefinition $Script:NativeCode -ErrorAction Stop
+            }
+
+            $writerPhase = 'prepare'
+            $session = New-Object UacpJsonPublication($publicationRoot, $fullPath)
+            $json = $Value | ConvertTo-Json -Depth 30
+            $session.Prepare($requiredOwner)
+            $writerPhase = 'seal'
+            $session.Seal($json)
+            $writerPhase = 'publish'
+            $session.Publish()
+            $writerPhase = 'verify'
+            $session.Verify()
         } catch {
             $failure = $_
-            try { [System.IO.File]::Delete($temporary) }
-            catch { Write-Warning -Message ('Temporary JSON cleanup failed: ' + $_.Exception.Message) -WarningAction Continue }
-            throw $failure
+        } finally {
+            if ($null -ne $session) {
+                try { $session.Dispose() }
+                catch { $cleanupErrors += $_.Exception.Message }
+                $cleanupErrors += @($session.CleanupErrors)
+            }
+        }
+
+        $publicationState = if ($null -ne $session) { $session.State } else { 'not_published' }
+        $publicationPhase = if ($null -ne $session) { $session.Phase } else { $writerPhase }
+        $apiSucceeded = $null -ne $session -and $session.ApiSucceeded
+        if ($null -ne $failure) {
+            $message = 'Write-UacpJson failed; publication_state={0}; phase={1}; api_succeeded={2}: {3}' -f `
+                $publicationState, $publicationPhase, $apiSucceeded, $failure.Exception.Message
+            if ($cleanupErrors.Count -gt 0) {
+                $message += '; cleanup_errors=' + ($cleanupErrors -join ' | ')
+            }
+            $exception = New-Object System.InvalidOperationException($message, $failure.Exception)
+            $exception.Data['UacpPublicationState'] = $publicationState
+            $exception.Data['UacpPublicationPhase'] = $publicationPhase
+            $exception.Data['UacpPublicationApiSucceeded'] = $apiSucceeded
+            $exception.Data['UacpPublicationCleanupErrors'] = @($cleanupErrors)
+            throw $exception
+        }
+        if ($cleanupErrors.Count -gt 0) {
+            $message = 'Write-UacpJson completed with publication_state={0}; phase={1}, but cleanup failed: {2}' -f `
+                $publicationState, $publicationPhase, ($cleanupErrors -join ' | ')
+            $exception = New-Object System.InvalidOperationException($message)
+            $exception.Data['UacpPublicationState'] = $publicationState
+            $exception.Data['UacpPublicationPhase'] = $publicationPhase
+            $exception.Data['UacpPublicationApiSucceeded'] = $apiSucceeded
+            $exception.Data['UacpPublicationCleanupErrors'] = @($cleanupErrors)
+            throw $exception
         }
     }
 }
