@@ -867,6 +867,16 @@ Never run the coordinator on the laptop, including as a substitute for cloud tes
   corrected harness run will retain the historical baseline and pinned approved
   source revision as separate provenance fields.
 
+- **Run `50687275091` ordinary-CI correction:** This PR CI run did not dispatch
+  native acceptance. Ubuntu 3.10/3.12/3.13 failed only when the pinned-inventory
+  regression could not find the approved historical commit in a shallow checkout.
+  Windows 3.10/3.12/3.13 exposed missing extracted-finalization script state.
+  These are test-harness defects, not native deployment observations. Ordinary
+  matrix checkouts now obtain full history and explicitly verify the fixed commit;
+  extracted PowerShell helpers initialize only required provenance variables
+  from coordinator AST assignments. PR 4 remains open and the review branch
+  remains unchanged until ordinary CI passes.
+
 - **Admission correction:** `Test-UacpExecutionAdmission` is a top-level coordinator
   function and runs before evidence creation or ACL changes. Successful admission
   is required before evidence initialization, and successful initialization is

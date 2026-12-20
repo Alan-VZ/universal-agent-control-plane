@@ -22,6 +22,56 @@ import native_probe as probe
 from universal_agent_control_plane import authority_windows as production
 
 SHA = "1" * 40
+APPROVED_SOURCE_REVISION = "a4f46bc29f070c8271165d7f34a2ffd2d617cd94"
+
+
+def resolve_pinned_source_revision(
+    repository: Path, *, remote: str = "origin", timeout: float = 30.0,
+) -> str:
+    """Resolve the fixed approved source revision from the fixed repository remote."""
+    if remote != "origin":
+        raise RuntimeError("Pinned source resolution requires the origin remote")
+    if timeout <= 0:
+        raise RuntimeError("Pinned source resolution requires a positive timeout")
+
+    def inspect() -> subprocess.CompletedProcess[str] | None:
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(repository), "cat-file", "-t", APPROVED_SOURCE_REVISION],
+                capture_output=True, text=True, timeout=timeout, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError(f"Pinned commit inspection failed: {error}") from error
+        if result.returncode == 0:
+            return result
+        return None
+
+    inspected = inspect()
+    if inspected is not None and inspected.stdout.strip() != "commit":
+        inspected = None
+    if inspected is None:
+        try:
+            fetched = subprocess.run(
+                ["git", "-C", str(repository), "fetch", "--no-tags", remote, APPROVED_SOURCE_REVISION],
+                capture_output=True, text=True, timeout=timeout, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError(f"Pinned commit fetch failed: {error}") from error
+        if fetched.returncode != 0:
+            raise RuntimeError(
+                "Pinned commit fetch failed: " +
+                (fetched.stderr.strip() or fetched.stdout.strip() or f"exit {fetched.returncode}")
+            )
+        inspected = inspect()
+    if inspected is None:
+        raise RuntimeError("Pinned approved source commit remains unresolved")
+    resolved = subprocess.run(
+        ["git", "-C", str(repository), "rev-parse", f"{APPROVED_SOURCE_REVISION}^{{commit}}"],
+        capture_output=True, text=True, timeout=timeout, check=False,
+    )
+    if resolved.returncode != 0:
+        raise RuntimeError("Pinned approved source commit could not be resolved")
+    return resolved.stdout.strip()
 
 POWERSHELL_HELPERS = r"""
 Set-StrictMode -Version Latest
@@ -44,6 +94,19 @@ $nativeAssignments = @($ast.FindAll({
 if ($nativeAssignments.Count -ne 1) { throw 'Expected one actual native source assignment' }
 . ([scriptblock]::Create($nativeAssignments[0].Extent.Text))
 Add-Type -TypeDefinition $Script:NativeCode -ErrorAction Stop
+foreach ($scriptName in @(
+    'HistoricalBaseline', 'ApprovedSourceRevision', 'SourceContract',
+    'AdmissionPassed', 'EvidenceInitialized', 'EvidenceInitializationError'
+)) {
+    $matches = @($ast.EndBlock.Statements | Where-Object {
+        $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+        $_.Left.Extent.Text -ceq ('$Script:' + $scriptName)
+    })
+    if ($matches.Count -ne 1) {
+        throw "Expected exactly one top-level coordinator assignment for Script:$scriptName"
+    }
+    . ([scriptblock]::Create($matches[0].Extent.Text))
+}
 foreach ($name in $env:UACP_TEST_FUNCTIONS.Split(',')) {
     $topLevelNames = @($ast.EndBlock.Statements |
         Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] } |
@@ -1530,7 +1593,22 @@ $topLevel = @($ast.EndBlock.Statements |
     ForEach-Object { $_.Name })
 $required = @('Test-UacpExecutionAdmission', 'Initialize-UacpEvidenceRoot', 'Set-UacpProtection')
 $missing = @($required | Where-Object { $topLevel -notcontains $_ })
-@{ top_level = $topLevel; required = $required; missing = $missing } |
+$requiredAssignments = @(
+    'HistoricalBaseline', 'ApprovedSourceRevision', 'SourceContract',
+    'AdmissionPassed', 'EvidenceInitialized', 'EvidenceInitializationError'
+)
+$assignmentCounts = @{}
+$missingAssignments = @()
+foreach ($scriptName in $requiredAssignments) {
+    $matches = @($ast.EndBlock.Statements | Where-Object {
+        $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+        $_.Left.Extent.Text -ceq ('$Script:' + $scriptName)
+    })
+    $assignmentCounts[$scriptName] = $matches.Count
+    if ($matches.Count -ne 1) { $missingAssignments += $scriptName }
+}
+@{ top_level = $topLevel; required = $required; missing = $missing;
+    assignment_counts = $assignmentCounts; missing_assignments = $missingAssignments } |
     ConvertTo-Json -Depth 5 -Compress |
     Set-Content -LiteralPath $env:UACP_TEST_AST_RECEIPT -Encoding utf8
 """
@@ -1547,6 +1625,8 @@ $missing = @($required | Where-Object { $topLevel -notcontains $_ })
     assert result.returncode == 0, result.stdout + result.stderr
     receipt = json.loads((tmp_path / "ast-receipt.json").read_text(encoding="utf-8-sig"))
     assert receipt["missing"] == []
+    assert receipt["missing_assignments"] == []
+    assert all(count == 1 for count in receipt["assignment_counts"].values())
     assert "Test-UacpExecutionAdmission" in receipt["top_level"]
     assert "Initialize-UacpEvidenceRoot" in receipt["top_level"]
 
@@ -2540,20 +2620,32 @@ $Script:Identities = @{}
 foreach ($property in $initial.identities.PSObject.Properties) { $Script:Identities[$property.Name] = $property.Value }
 $Script:Journal = @{ roots = @(); users = @(); services = @(); errors = @() }
 if ('FAILED_FILE' -ne 'none') { $Script:Journal.errors += 'Original coordinator failure' }
+$Script:SourceContract = @{
+    historical_baseline = $Script:HistoricalBaseline
+    approved_source_revision = $Script:ApprovedSourceRevision
+    checked_out_sha = $initial.sha
+    source_guard = 'pass'
+    working_tree_source_diff = @()
+    committed_source_diff = @()
+    untracked_source_files = @()
+    working_tree_matches_approved_revision = $true
+    committed_checkout_matches_approved_revision = $true
+    installed_source_matches_approved_revision = $true
+}
 $Script:ProductionPassed = $true
 $Script:ForcedTermination = $false
 $FixtureResult = 'success'
 $cleanup = @{ services = @(); processes = @(); resources = @(); errors = @();
     service_errors = @(); process_errors = @(); resource_errors = @() }
 $Script:Attempts = @()
-$Script:ActualWriter = (Get-Command Write-UacpJson).ScriptBlock
 function Write-UacpJson {
     [CmdletBinding(SupportsShouldProcess)]
     param([string]$Path, [object]$Value)
     $name = [System.IO.Path]::GetFileName($Path)
     $Script:Attempts += $name
     if ($name -eq 'FAILED_FILE') { throw "Injected $name retention failure" }
-    & $Script:ActualWriter -Path $Path -Value $Value
+    $json = $Value | ConvertTo-Json -Depth 30 -Compress
+    [System.IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding($false)))
 }
 Save-UacpFinalEvidence -Cleanup $cleanup -EvidenceRoot $EvidenceRoot -ReviewedSha $initial.sha
 @{ attempts = $Script:Attempts; journal_errors = $Script:Journal.errors; cleanup_errors = $cleanup.errors } |
@@ -2647,10 +2739,11 @@ def test_server_identity_refusal_requires_specific_authentication_result(detail:
 
 def test_pinned_source_inventory_matches_installed_package_snapshot() -> None:
     root = Path(__file__).resolve().parents[2]
+    resolved_revision = resolve_pinned_source_revision(root)
     prefix = "src/universal_agent_control_plane/"
     names = subprocess.check_output(
         ["git", "-C", str(root), "ls-tree", "-r", "--name-only",
-         assertions.APPROVED_SOURCE, "--", prefix],
+         resolved_revision, "--", prefix],
         text=True,
     ).splitlines()
     approved = {}
@@ -2658,7 +2751,7 @@ def test_pinned_source_inventory_matches_installed_package_snapshot() -> None:
         if name.startswith(prefix) and name.endswith(".py"):
             key = name[len(prefix):].replace("\\", "/")
             content = subprocess.check_output(
-                ["git", "-C", str(root), "show", f"{assertions.APPROVED_SOURCE}:{name}"],
+                ["git", "-C", str(root), "show", f"{resolved_revision}:{name}"],
             )
             approved[key] = hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest()
 
@@ -2675,6 +2768,58 @@ def test_pinned_source_inventory_matches_installed_package_snapshot() -> None:
     newly_added = dict(approved)
     newly_added["unexpected.py"] = "1" * 64
     assert assertions.canonical_source_inventory(newly_added) != assertions.canonical_source_inventory(approved)
+
+
+def test_pinned_source_resolver_rejects_unknown_remote() -> None:
+    with pytest.raises(RuntimeError, match="origin"):
+        resolve_pinned_source_revision(Path("."), remote="caller-supplied")
+
+
+def test_pinned_source_resolver_shallow_local_remote_positive(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    resolved = resolve_pinned_source_revision(root)
+    remote = tmp_path / "approved.git"
+    subprocess.run(
+        ["git", "-C", str(root), "clone", "--bare", ".", str(remote)],
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    shallow = tmp_path / "shallow"
+    subprocess.run(
+        ["git", "clone", "--depth=1", remote.as_uri(), str(shallow)],
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    missing = subprocess.run(
+        ["git", "-C", str(shallow), "cat-file", "-t", APPROVED_SOURCE_REVISION],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert missing.returncode != 0
+    assert resolve_pinned_source_revision(shallow) == resolved
+
+
+def test_pinned_source_resolver_shallow_local_remote_negative(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    subprocess.run(["git", "-C", str(work), "init"], capture_output=True, text=True, timeout=30, check=True)
+    subprocess.run(["git", "-C", str(work), "config", "user.name", "UACP Test"], capture_output=True, text=True, timeout=30, check=True)
+    subprocess.run(["git", "-C", str(work), "config", "user.email", "uacp@example.invalid"], capture_output=True, text=True, timeout=30, check=True)
+    (work / "tracked.txt").write_text("local-only", encoding="utf-8")
+    subprocess.run(["git", "-C", str(work), "add", "tracked.txt"], capture_output=True, text=True, timeout=30, check=True)
+    subprocess.run(["git", "-C", str(work), "commit", "-m", "local-only"], capture_output=True, text=True, timeout=30, check=True)
+    remote = tmp_path / "local-only.git"
+    subprocess.run(["git", "-C", str(work), "clone", "--bare", ".", str(remote)], capture_output=True, text=True, timeout=30, check=True)
+    shallow = tmp_path / "shallow"
+    subprocess.run(["git", "clone", "--depth=1", remote.as_uri(), str(shallow)], capture_output=True, text=True, timeout=30, check=True)
+    with pytest.raises(RuntimeError, match="Pinned commit fetch failed|remains unresolved"):
+        resolve_pinned_source_revision(shallow)
+
+
+def test_pinned_source_resolver_timeout_is_explicit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def timeout(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd="git", timeout=kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    with pytest.raises(RuntimeError, match="inspection failed"):
+        resolve_pinned_source_revision(tmp_path)
 
 
 @pytest.fixture

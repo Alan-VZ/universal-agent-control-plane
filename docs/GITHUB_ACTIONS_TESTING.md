@@ -165,6 +165,16 @@ The admission helper is top-level and runs before evidence initialization. Final
 evidence writes are gated by successful admission and successful initialization;
 a failed admission cannot create or modify an evidence directory, including a
 pre-existing directory supplied by a caller.
+Ordinary-CI run [50687275091](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50687275091)
+failed all six matrix jobs before PR 4 could merge. Ubuntu 3.10/3.12/3.13 each
+reported one pinned-inventory test failure because the approved historical commit
+was absent from the shallow PR checkout. Windows 3.10/3.12/3.13 also exposed
+extracted-finalization bootstrap state that omitted new provenance variables.
+The retained Windows diagnostics are separate ordinary-CI evidence, not native
+deployment evidence. The correction makes history-complete ordinary test
+checkouts and explicit pinned-commit verification mandatory, and initializes
+extracted script state from coordinator AST assignments. Native acceptance remains
+skipped and disabled for this run.
 An earlier separately authorized [native run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333)
 tested `8952b57830ebc1a908f35c210dd5369c59436026`. Its fixture job passed with 283
 tests; native acceptance failed at `P01-install` during `support_checks`, before

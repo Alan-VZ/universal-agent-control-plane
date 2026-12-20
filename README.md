@@ -175,6 +175,11 @@ by this finding. The historical baseline, pinned approved source revision, teste
 checkout SHA and full PowerShell runtime metadata remain separate evidence fields.
 The evidence admission helper is top-level and precedes evidence initialization;
 failed admission cannot enter evidence finalization, even for a pre-existing path.
+Ordinary-CI run `50687275091` remains a failed PR-check stage: the pinned
+inventory test required the approved historical commit in shallow PR checkouts,
+and extracted Windows finalization tests omitted new provenance script state.
+The correction makes commit/history and extracted-state prerequisites explicit.
+PR 4 remains open and native acceptance remains blocked until ordinary CI passes.
 
 An earlier separately authorized attempt, [native run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333),
 tested `8952b57830ebc1a908f35c210dd5369c59436026`. Its fixtures passed (283);
