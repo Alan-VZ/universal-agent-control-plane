@@ -147,7 +147,7 @@ commit. The Pages deployment workflow is separate from CI and is not needed here
 Use ordinary CI for regressions. The [Windows acceptance guide](UACP_WINDOWS_ACCEPTANCE.md)
 documents the implemented same-commit reusable workflow, real-account coordinator,
 native probes, test-only SCM hosts, hashed dependency lock and report contract.
-The latest separately authorized [native run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333)
+An earlier separately authorized [native run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333)
 tested `8952b57830ebc1a908f35c210dd5369c59436026`. Its fixture job passed with 283
 tests; native acceptance failed at `P01-install` during `support_checks`, before
 publication. The observations contain one failed mandatory assertion, 46 blocked
@@ -167,6 +167,28 @@ reordered case now establishes the exact administrative-only descriptor using
 the coordinator's extracted protection helper, but local owner-setting is refused
 at `protecting_administrative_state_root` before the writer is invoked. See the
 acceptance guide for the test contract and phase breakdown.
+
+The latest ordinary CI, [run 50587891955](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50587891955),
+passed dispatch validation and all six matrix jobs; native acceptance was skipped.
+The next separately authorized [native run 50588730880](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880)
+tested `9b35b975b3c24a1296474cd086dab2026ec3aa2c`. Its 288 fixtures passed;
+native acceptance failed at `P01-install` during configuration preflight, after
+the configuration was published and protected. `load_config()` checked the
+configuration's parents and rejected `C:\`, owned by TrustedInstaller in the
+retained descriptor. The later `verify_deployment()` parent walk also includes
+`C:\Program Files`, whose retained descriptor has a direct TrustedInstaller
+Full-Control ACE. The emitted error omitted a path; this localization comes from
+the path-check order and captured owner/DACL records, not from an explicit path
+in the error. This differs from run 50577883333's earlier writer refusal. The
+latest run had one failed, 46 blocked and three passed cleanup assertions; all
+11 journalled resources were absent and cleanup reported no errors. Its artifacts
+and hashes are recorded separately in the acceptance guide.
+
+The local fixed-ancestor policy correction is synthetic-test validated only; no
+hosted run has tested it. It allows only exact fixed Windows ancestors, keeps
+TrustedInstaller out of UACP application ownership/writer policy and preserves
+strict UACP path checks. No system ACL repair or generated-operation enablement
+is part of this correction.
 At `48726bbd10df81208e2a2aee7e4c4f45a82881ca`,
 [ordinary run 50513517850](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50513517850)
 passed all six matrix jobs.

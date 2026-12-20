@@ -136,8 +136,9 @@ The [disposable Windows acceptance guide](docs/UACP_WINDOWS_ACCEPTANCE.md)
 describes a same-commit reusable workflow, real-account provisioning coordinator,
 native probes, controlled test-only SCM hosts, hashed dependency lock and mandatory
 evidence validator. Ordinary CI remains the default and never provisions services.
-The initial published infrastructure passed ordinary CI, but its one separately
-authorized native run failed during journal persistence before deployment checks.
+The published infrastructure passed ordinary CI; earlier native attempts failed
+during journal/publication setup. The latest separately authorized attempt is
+documented below.
 Retained ordinary-run controls locate inherited-ACL duplication at `File.Replace`;
 passing setup-modified layouts start with different inheritance flags, while the
 underlying Windows cause remains unresolved. The guide records
@@ -157,11 +158,13 @@ success was observed, and the reordered case's final protected-file assertions
 remain unverified. The [acceptance guide](docs/UACP_WINDOWS_ACCEPTANCE.md) records
 the exact fixture and failure phases. Native acceptance remains blocked.
 Launcher privileges, protected roots and query-only cross-account authentication
-remain explicit native gates. Production Authority and containment code are
-unchanged; generated operations stay disabled. Provisioning requires separate
-cloud-run authorization and must never be performed on the developer's computer.
+remain explicit native gates. The Windows Authority preflight policy is changed
+locally to recognize fixed Windows ancestors without broadening UACP application
+writers; this correction has not been tested in hosted CI. Generated operations
+stay disabled. Provisioning requires separate cloud-run authorization and must
+never be performed on the developer's computer.
 
-The latest separately authorized attempt, [native run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333),
+An earlier separately authorized attempt, [native run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333),
 tested `8952b57830ebc1a908f35c210dd5369c59436026`. Its fixtures passed (283);
 the native job stopped at `P01-install` during `support_checks`, before publication.
 One mandatory assertion failed, 46 downstream assertions were blocked, and three
@@ -171,6 +174,19 @@ to a possible ordering conflict between the Authority service's StateRoot grant
 and publication of `authority.json`; the run did not retain the target path or
 offending ACE, so that cause is not confirmed. The detailed guide links all three
 artifacts and records the local correction and its validation limits.
+
+The latest ordinary CI, [run 50587891955](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50587891955),
+passed all six matrix jobs; native acceptance was skipped. The subsequent
+[native run 50588730880](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880)
+tested `9b35b975b3c24a1296474cd086dab2026ec3aa2c`: 288 fixtures passed, but
+`P01-install` failed in configuration preflight after publication. `load_config()`
+rejected an ancestor localized to TrustedInstaller-owned `C:\` by the validation
+order and owner snapshot; the emitted error omitted the path. `C:\Program Files`
+is also TrustedInstaller-owned and has a direct Full-Control ACE checked later
+by `verify_deployment()`. This is distinct from the earlier writer refusal. The run
+had one failed, 46 blocked and three passed cleanup assertions, with no cleanup
+errors. Its artifacts and the distinction between the run and this local
+correction are recorded in the acceptance guide.
 
 ## Repository map
 

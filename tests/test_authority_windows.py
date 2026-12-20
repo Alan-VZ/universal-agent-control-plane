@@ -1,6 +1,7 @@
 """Transport fixtures are not separate-account Windows service acceptance."""
 
 import json
+import ntpath
 import os
 import sqlite3
 import struct
@@ -36,6 +37,181 @@ def _listener_fixture() -> tuple[Mock, Mock, threading.Event, list[Mock]]:
     config.validator_sid = "S-1-5-80-103"
     native.authenticated_client_sid.return_value = config.submitter_sids[0]
     return native, config, threading.Event(), handles
+
+
+_SYSTEM_ANCESTOR_SDDLS = {
+    "C:\\": (
+        "O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464G:SYD:AI"
+        "(A;OICIIO;SDGXGWGR;;;AU)(A;;LC;;;AU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+        "(A;OICI;0x1200a9;;;BU)(A;;0x1000a1;;;S-1-15-3-65536-1888954469-739942743-"
+        "1668119174-2468466756-4239452838-1296943325-355587736-700089176)"
+    ),
+    "C:\\Program Files": (
+        "O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+        "G:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464D:PAI"
+        "(A;OICIIO;GA;;;CO)(A;OICIIO;GA;;;SY)(A;;0x1301bf;;;SY)(A;OICIIO;GA;;;BA)"
+        "(A;;0x1301bf;;;BA)(A;OICIIO;GXGR;;;BU)(A;;0x1200a9;;;BU)"
+        "(A;CIIO;GA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)"
+        "(A;;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)"
+        "(A;;0x1200a9;;;AC)(A;OICIIO;GXGR;;;AC)"
+        "(A;;0x1200a9;;;S-1-15-2-2)(A;OICIIO;GXGR;;;S-1-15-2-2)"
+    ),
+    "C:\\ProgramData": (
+        "O:SYG:SYD:PAI(A;OICIIO;GA;;;CO)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+        "(A;OICI;0x1200a9;;;BU)(A;CI;DCLCRPCR;;;BU)"
+    ),
+}
+
+
+def _test_windows_path_key(path: Path | str) -> str:
+    value = ntpath.normcase(str(path))
+    drive, tail = ntpath.splitdrive(value)
+    if drive and tail and not tail.strip("\\"):
+        return drive + "\\"
+    return value.rstrip("\\")
+
+
+def _mock_security_descriptor(
+    owner_sid: str, aces: list[tuple[tuple[int, int], int, str]], control: int = 0x1000,
+) -> Mock:
+    descriptor = Mock()
+    descriptor.GetSecurityDescriptorOwner.return_value = owner_sid
+    descriptor.GetSecurityDescriptorControl.return_value = (control, 1)
+    dacl = Mock()
+    dacl.GetAceCount.return_value = len(aces)
+    dacl.GetAce.side_effect = aces.__getitem__
+    descriptor.GetSecurityDescriptorDacl.return_value = dacl
+    return descriptor
+
+
+def _descriptor_from_sddl(sddl: str) -> Mock:
+    import win32security
+
+    descriptor = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        sddl, win32security.SDDL_REVISION_1,
+    )
+    owner_sid = win32security.ConvertSidToStringSid(descriptor.GetSecurityDescriptorOwner())
+    dacl = descriptor.GetSecurityDescriptorDacl()
+    aces = []
+    for index in range(dacl.GetAceCount()):
+        header, mask, sid = dacl.GetAce(index)
+        aces.append((header, mask, win32security.ConvertSidToStringSid(sid)))
+    control, _ = descriptor.GetSecurityDescriptorControl()
+    return _mock_security_descriptor(owner_sid, aces, control)
+
+
+def _mock_path_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Path, "exists", lambda _path: True)
+    monkeypatch.setattr(Path, "is_symlink", lambda _path: False)
+    monkeypatch.setattr(Path, "lstat", lambda _path: SimpleNamespace(st_file_attributes=0))
+
+
+def _native_for_descriptors(descriptors: dict[str, Mock]) -> WindowsSecurity:
+    native = object.__new__(WindowsSecurity)
+    native.security = Mock()
+    native.types = SimpleNamespace(error=OSError)
+    native.security.GetFileSecurity.side_effect = lambda path, _flags: descriptors[
+        _test_windows_path_key(path)
+    ]
+    native.security.ConvertSidToStringSid.side_effect = lambda sid: sid
+    return native
+
+
+def _prepare_preflight(
+    monkeypatch: pytest.MonkeyPatch,
+    descriptor_overrides: dict[str, Mock] | None = None,
+) -> tuple[Any, Path, WindowsSecurity, dict[str, Mock], list[tuple[str, str]], Any]:
+    import universal_agent_control_plane.authority_windows as windows
+    from universal_agent_control_plane.authority_models import AuthorityConfig, AuthorityPolicy
+
+    config = AuthorityConfig(
+        state_root=str(windows.CONFIG_PATH.parent), install_root=str(windows.INSTALL_ROOT),
+        authority_sid="S-1-5-80-104", validator_sid="S-1-5-80-103",
+        submitter_sids=["S-1-5-21-101"], reviewer_sids=["S-1-5-21-102"],
+        validator_toolchain_digest="sha256:" + "0" * 64,
+        policy=AuthorityPolicy(version="fixture"),
+    )
+    config_bytes = config.model_dump_json().encode("utf-8")
+    config_path = windows.CONFIG_PATH
+    state_root = config_path.parent
+    inventory = state_root / "inventories"
+    nested = inventory / "nested"
+    install_root = windows.INSTALL_ROOT
+
+    descriptors = {
+        _test_windows_path_key(Path(path)): _descriptor_from_sddl(sddl)
+        for path, sddl in _SYSTEM_ANCESTOR_SDDLS.items()
+    }
+
+    def ace(sid: str, mask: int) -> tuple[tuple[int, int], int, str]:
+        return (0, 0), mask, sid
+
+    system_admin = [
+        ace("S-1-5-18", 0x1F01FF),
+        ace("S-1-5-32-544", 0x1F01FF),
+    ]
+    app_read = [
+        ace(config.authority_sid, 0x1200A9),
+        ace(config.validator_sid, 0x1200A9),
+        ace(config.submitter_sids[0], 0x1200A9),
+        ace(config.reviewer_sids[0], 0x1200A9),
+    ]
+    app_state = ace(config.authority_sid, 0x1201BF)
+    app_full = ace(config.authority_sid, 0x1F01FF)
+    for path, owner, aces in [
+        (config_path, "S-1-5-32-544", system_admin + app_read),
+        (state_root, "S-1-5-32-544", system_admin + [app_state]),
+        (install_root, "S-1-5-32-544", [
+            ace("S-1-5-18", 0x1301BF), ace("S-1-5-32-544", 0x1301BF),
+        ]),
+        (inventory, config.authority_sid, system_admin + [app_full]),
+        (nested, config.authority_sid, system_admin + [app_full]),
+    ]:
+        descriptors[_test_windows_path_key(path)] = _mock_security_descriptor(owner, aces)
+    if descriptor_overrides:
+        descriptors.update({
+            _test_windows_path_key(path): descriptor
+            for path, descriptor in descriptor_overrides.items()
+        })
+
+    native = _native_for_descriptors(descriptors)
+    native.service_sid = Mock(side_effect=lambda name: {
+        "UACPAuthority": config.authority_sid,
+        "UACPValidator": config.validator_sid,
+    }[name])
+    calls: list[tuple[str, str]] = []
+    protected_path = WindowsSecurity.protected_path
+
+    def tracked_protected_path(path: Path, writers: set[str], **kwargs: Any) -> None:
+        calls.append((str(path), kwargs.get("context", "")))
+        protected_path(native, path, writers, **kwargs)
+
+    native.protected_path = tracked_protected_path
+    monkeypatch.setattr(windows, "WindowsSecurity", Mock(return_value=native))
+    _mock_path_metadata(monkeypatch)
+    monkeypatch.setattr(Path, "stat", lambda _path: SimpleNamespace(st_size=len(config_bytes)))
+    monkeypatch.setattr(Path, "read_bytes", lambda _path: config_bytes)
+    contents = {
+        _test_windows_path_key(state_root): [config_path, inventory],
+        _test_windows_path_key(inventory): [nested],
+        _test_windows_path_key(nested): [],
+        _test_windows_path_key(install_root): [],
+    }
+    directories = set(contents)
+    monkeypatch.setattr(
+        Path, "iterdir",
+        lambda path: iter(contents.get(_test_windows_path_key(path), [])),
+    )
+    monkeypatch.setattr(Path, "is_dir", lambda path: _test_windows_path_key(path) in directories)
+    monkeypatch.setattr(Path, "resolve", lambda path, *args, **kwargs: path)
+    monkeypatch.setattr(windows, "__file__", str(install_root / "authority_windows.py"))
+    monkeypatch.setattr(windows.sys, "executable", str(install_root / "python.exe"))
+    monkeypatch.setattr(windows.sys, "flags", SimpleNamespace(isolated=True))
+    monkeypatch.setattr(windows.sys, "path", [str(install_root)])
+    monkeypatch.setattr(
+        windows, "validator_toolchain_digest", Mock(return_value=config.validator_toolchain_digest),
+    )
+    return windows, config_path, native, descriptors, calls, config
 
 
 class _NativePipeError(Exception):
@@ -418,6 +594,213 @@ def test_native_preflight_refuses_user_owned_configuration(tmp_path: Path) -> No
     result = preflight(path)
     assert result["ready"] is False and result["deployment_accepted"] is False
     assert path.read_bytes() == raw
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows security descriptor fixtures require Windows")
+def test_preflight_accepts_captured_fixed_windows_ancestor_descriptors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    windows, config_path, _native, _descriptors, calls, _config = _prepare_preflight(monkeypatch)
+
+    result = windows.preflight(config_path)
+
+    assert result["ready"] is True and result["deployment_accepted"] is False
+    assert (str(config_path), "load_config.configuration") in calls
+    assert (str(Path("C:\\")), "load_config.ancestor") in calls
+    assert (str(Path("C:\\ProgramData")), "load_config.ancestor") in calls
+    assert (str(Path("C:\\Program Files")), "verify_deployment.authority.ancestor") in calls
+    assert any(context == "verify_deployment.authority.descendant" for _, context in calls)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows security descriptor fixtures require Windows")
+@pytest.mark.parametrize("similar_text", [
+    "C:\\Program Files Backup",
+    "C:\\Program Files\\..",
+    "C:\\ProgramDataBackup",
+])
+def test_fixed_ancestor_policy_matches_case_and_trailing_separator_only(
+    monkeypatch: pytest.MonkeyPatch, similar_text: str,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = _native_for_descriptors({
+        _test_windows_path_key(Path("C:\\Program Files")):
+            _descriptor_from_sddl(_SYSTEM_ANCESTOR_SDDLS["C:\\Program Files"]),
+    })
+    _mock_path_metadata(monkeypatch)
+
+    native.protected_path(
+        Path("c:/PROGRAM FILES/"), {"S-1-5-18", "S-1-5-32-544"},
+        ancestor=True, context="load_config.ancestor",
+    )
+
+    similar = Path(similar_text)
+    native.security.GetFileSecurity.side_effect = lambda _path, _flags: (
+        _mock_security_descriptor(
+            windows.TRUSTED_INSTALLER_SID,
+            [((0, 0), 0x1F01FF, "S-1-5-18")],
+        )
+    )
+    with pytest.raises(AuthorityError) as error:
+        native.protected_path(
+            similar, {"S-1-5-18", "S-1-5-32-544"},
+            ancestor=True, context="verify_deployment.authority.ancestor",
+        )
+    assert "verify_deployment.authority.ancestor" in str(error.value)
+    assert "owner_sid=" + windows.TRUSTED_INSTALLER_SID in str(error.value)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows security descriptor fixtures require Windows")
+@pytest.mark.parametrize(("is_link", "attributes"), [(True, 0), (False, 0x400)])
+def test_fixed_ancestor_policy_does_not_accept_links_or_reparse_points(
+    monkeypatch: pytest.MonkeyPatch, is_link: bool, attributes: int,
+) -> None:
+    path = Path("C:\\Program Files")
+    descriptor = _descriptor_from_sddl(_SYSTEM_ANCESTOR_SDDLS["C:\\Program Files"])
+    native = _native_for_descriptors({_test_windows_path_key(path): descriptor})
+    monkeypatch.setattr(Path, "exists", lambda _path: True)
+    monkeypatch.setattr(Path, "is_symlink", lambda _path: is_link)
+    monkeypatch.setattr(
+        Path, "lstat", lambda _path: SimpleNamespace(st_file_attributes=attributes),
+    )
+
+    with pytest.raises(AuthorityError) as error:
+        native.protected_path(
+            path, {"S-1-5-18", "S-1-5-32-544"},
+            ancestor=True, context="load_config.ancestor",
+        )
+
+    assert "load_config.ancestor" in str(error.value)
+    assert "path=" in str(error.value)
+    native.security.GetFileSecurity.assert_not_called()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows security descriptor fixtures require Windows")
+@pytest.mark.parametrize("unsupported", [False, True])
+def test_fixed_ancestor_policy_preserves_null_and_unsupported_acl_refusals(
+    monkeypatch: pytest.MonkeyPatch, unsupported: bool,
+) -> None:
+    path = Path("C:\\Program Files")
+    if unsupported:
+        descriptor = _mock_security_descriptor(
+            "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+            [((2, 0), 0x1F01FF, "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")],
+        )
+        refusal = "Unsupported ACL entry"
+    else:
+        descriptor = _mock_security_descriptor(
+            "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", [],
+        )
+        descriptor.GetSecurityDescriptorDacl.return_value = None
+        refusal = "NULL DACL"
+    native = _native_for_descriptors({_test_windows_path_key(path): descriptor})
+    _mock_path_metadata(monkeypatch)
+
+    with pytest.raises(AuthorityError) as error:
+        native.protected_path(
+            path, {"S-1-5-18", "S-1-5-32-544"},
+            ancestor=True, context="verify_deployment.authority.ancestor",
+        )
+
+    assert "verify_deployment.authority.ancestor" in str(error.value)
+    assert refusal in str(error.value)
+    assert "owner_sid=" in str(error.value)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows security descriptor fixtures require Windows")
+def test_load_config_reports_unexpected_fixed_ancestor_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _descriptor_from_sddl(_SYSTEM_ANCESTOR_SDDLS["C:\\"])
+    dacl = root.GetSecurityDescriptorDacl()
+    aces = [dacl.GetAce(index) for index in range(dacl.GetAceCount())]
+    descriptors = {
+        _test_windows_path_key(Path("C:\\")): _mock_security_descriptor(
+            "S-1-5-21-999", aces,
+        ),
+    }
+    windows, config_path, _native, _all_descriptors, _calls, _config = _prepare_preflight(
+        monkeypatch, descriptors,
+    )
+
+    result = windows.preflight(config_path)
+
+    assert result["ready"] is False
+    assert "load_config.ancestor" in result["error"]
+    assert "path='C:\\\\'" in result["error"]
+    assert "owner_sid=S-1-5-21-999" in result["error"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows security descriptor fixtures require Windows")
+def test_verify_deployment_rejects_unexpected_program_files_controller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    descriptor = _descriptor_from_sddl(_SYSTEM_ANCESTOR_SDDLS["C:\\Program Files"])
+    dacl = descriptor.GetSecurityDescriptorDacl()
+    aces = [dacl.GetAce(index) for index in range(dacl.GetAceCount())]
+    aces.append(((0, 0), 0x1F01FF, "S-1-5-21-999"))
+    descriptors = {
+        _test_windows_path_key(Path("C:\\Program Files")): _mock_security_descriptor(
+            "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", aces,
+        ),
+    }
+    windows, config_path, _native, _all_descriptors, _calls, _config = _prepare_preflight(
+        monkeypatch, descriptors,
+    )
+
+    result = windows.preflight(config_path)
+
+    assert result["ready"] is False
+    assert "verify_deployment.authority.ancestor" in result["error"]
+    assert "path='C:\\\\Program Files'" in result["error"]
+    assert "ace_sid=S-1-5-21-999" in result["error"]
+    assert "mask=0x001F01FF" in result["error"]
+    assert "flags=0x00" in result["error"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows security descriptor fixtures require Windows")
+@pytest.mark.parametrize(("path_text", "ancestor"), [
+    ("C:\\ProgramData\\UACP\\authority.json", False),
+    ("C:\\ProgramData\\UACP", True),
+    ("C:\\Program Files\\UACP", False),
+    ("C:\\ProgramData\\UACP\\inventories", True),
+    ("C:\\ProgramData\\UACP\\inventories\\nested", True),
+])
+@pytest.mark.parametrize("mode", ["owner", "controller"])
+def test_trustedinstaller_is_not_permitted_on_uacp_paths(
+    monkeypatch: pytest.MonkeyPatch, path_text: str, ancestor: bool, mode: str,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    path = Path(path_text)
+    if mode == "owner":
+        descriptor = _mock_security_descriptor(
+            windows.TRUSTED_INSTALLER_SID,
+            [((0, 0), 0x1F01FF, "S-1-5-18"), ((0, 0), 0x1F01FF, "S-1-5-32-544")],
+        )
+        expected = "unauthorized owner"
+    else:
+        descriptor = _mock_security_descriptor(
+            "S-1-5-32-544",
+            [
+                ((0, 0), 0x1F01FF, "S-1-5-18"),
+                ((0, 0), 0x1F01FF, "S-1-5-32-544"),
+                ((0, 0), 0x1F01FF, windows.TRUSTED_INSTALLER_SID),
+            ],
+        )
+        expected = "grants write/control rights"
+    native = _native_for_descriptors({_test_windows_path_key(path): descriptor})
+    _mock_path_metadata(monkeypatch)
+
+    with pytest.raises(AuthorityError) as error:
+        native.protected_path(
+            path, {"S-1-5-18", "S-1-5-32-544", "S-1-5-80-104"},
+            ancestor=ancestor, context="verify_deployment.authority.descendant",
+        )
+
+    assert expected in str(error.value)
+    assert "verify_deployment.authority.descendant" in str(error.value)
+    assert f"path={str(path)!r}" in str(error.value)
 
 
 @pytest.mark.parametrize("size", [0, MAX_FRAME_BYTES + 1])

@@ -59,6 +59,17 @@ refuses positive approval. Static inventory/syntax evidence is not a scanner,
 runtime attestation or execution permission. See the
 [explicit deployment plan](docs/UACP_AUTHORITY_DEPLOYMENT.md).
 
+Windows preflight selects a fixed-ancestor policy only for exact paths `C:\`,
+`C:\Program Files` and `C:\ProgramData`. TrustedInstaller ownership is allowed
+only on the first two; `C:\ProgramData` retains the SYSTEM/Administrators
+owner/controller policy. TrustedInstaller is not a UACP application writer:
+its captured direct Full-Control ACE is allowed only on `C:\Program Files`,
+while TrustedInstaller ownership and dangerous write/control ACEs remain
+unauthorized on UACP-owned paths.
+Unexpected owners or dangerous grants, reparse points, NULL DACLs and unsupported
+ACL entries remain refusal conditions. This path-specific check does not change
+any Windows system ACL.
+
 ToolGateway handlers are host-registered code. Callers select allowed tools and
 credentials, and host implementations remain responsible for permissions. Gateway
 limits, replay controls and SQLite records do not create a sandbox or guarantee

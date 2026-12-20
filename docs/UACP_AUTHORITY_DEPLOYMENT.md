@@ -5,11 +5,12 @@
 Step 2 provides development code for a Windows Authority service, a separate
 Validator service, strict request/evidence schemas, service-owned records and
 a reviewer client. **Native deployment acceptance has not been established.**
-One separately authorized disposable run failed in the harness journal writer
-before protected Python, services or accounts were provisioned. Cleanup evidence
-was not finalized. No laptop provisioning occurred. See the
-[acceptance guide](UACP_WINDOWS_ACCEPTANCE.md) for the exact run and limitations.
-A VM is optional, not required.
+The latest separately authorized disposable run, [50588730880](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880),
+reached the native preflight but failed `P01-install` on a TrustedInstaller-owned
+Windows ancestor. The earlier journal and publication failures remain distinct
+historical runs. No laptop provisioning occurred. See the
+[acceptance guide](UACP_WINDOWS_ACCEPTANCE.md) for each run, artifacts and
+limitations. A VM is optional, not required.
 
 All positive generated approval, publication and execution paths remain disabled,
 including the new Authority service. An authenticated `Reject` or `RequestChanges`
@@ -164,6 +165,21 @@ repairs accounts, directories, services, ACLs, firewall rules or machine setting
 On an unprovisioned development installation it must report `ready: false` and
 exit 1. Even a passing preflight reports `deployment_accepted: false`.
 
+The fixed-ancestor policy is selected only for exact Windows path matches:
+`C:\`, `C:\Program Files` and `C:\ProgramData`. Matching is case-insensitive
+and treats trailing separators as equivalent; it does not resolve paths before
+the existing link/reparse checks. TrustedInstaller ownership is permitted only
+on `C:\` and `C:\Program Files`; `C:\ProgramData` retains the
+SYSTEM/Administrators owner and controller policy. The captured Windows runner
+descriptor has TrustedInstaller ownership on `C:\` and `C:\Program Files`,
+including one direct TrustedInstaller Full-Control ACE on `C:\Program Files`;
+`C:\ProgramData` is SYSTEM-owned. Owner allowances remain separate from
+controller grants, and that direct ACE is permitted only on the exact Program
+Files ancestor. Other dangerous grants remain refused. TrustedInstaller is not
+added to the application writer set. The configuration, installation/state
+roots and all UACP descendants continue to use their existing role-specific
+owner and ACL checks, including when checked as ancestors.
+
 Startup checks are role-specific. Authority startup and administrative preflight
 inspect authority-private storage, including the inventory root. Validator
 startup verifies its own identity, service SID mappings, protected configuration,
@@ -241,11 +257,17 @@ Passing fixture tests or native API name checks cannot replace deployment tests.
 
 ## Remaining milestones
 
-The published disposable acceptance infrastructure passed ordinary CI, but its
-first authorized native run failed before deployment checks. The bounded
-journal/finalization correction does not establish native acceptance; another
-native dispatch or provisioning run requires separate authorization after review.
-Its native
+The published disposable acceptance infrastructure passed ordinary CI, but the
+latest authorized native run failed at `P01-install` during configuration
+preflight. The configuration publication completed; `load_config()` then rejected
+the first unapproved ancestor, localized to `C:\` by the validation order and
+captured owner snapshot; the emitted error itself omitted the path.
+`verify_deployment()` also checks
+`C:\Program Files`, whose captured descriptor has TrustedInstaller ownership and
+a direct Full-Control ACE. The bounded local policy correction recognizes only
+the exact fixed Windows ancestors and preserves strict UACP-path checks; its
+synthetic regressions do not establish native service-token access or deployment
+acceptance. No later workflow run has tested this correction. The native
 coordinator, dependency lock and evidence/cleanup contract are outside package
 installation and ordinary CI. See [Windows acceptance](UACP_WINDOWS_ACCEPTANCE.md).
 

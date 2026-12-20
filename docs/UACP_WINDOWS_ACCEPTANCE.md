@@ -5,30 +5,126 @@
 Acceptance infrastructure was published at
 `48726bbd10df81208e2a2aee7e4c4f45a82881ca`, passed
 [ordinary CI 50513517850](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50513517850),
-and received one separately authorized disposable native run. **That run failed;
-no native deployment is accepted.** The journal/finalization correction described
+and has since received multiple separately authorized disposable native runs.
+**The latest run failed; no native deployment is accepted.** The journal/finalization correction described
 below was published at `5300ccdfa27e210df5814b9f96360969a2095688`, but
 [ordinary CI 50527639543](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50527639543)
 failed all three Windows jobs. The child-module correction and ACL diagnostics
 were then published at `78297caa5a5e3f67b524e16079e8ef1e6a595e2e`;
 [ordinary CI 50532282966](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50532282966)
 resolved the module-loading failures but failed the permission comparison under
-both PowerShell runtimes. The filesystem-lifecycle diagnostic extension below is
-approved for publication and one ordinary-CI investigation run, not as a passing
-correction. Native acceptance remains blocked; no native workflow run is authorized.
+both PowerShell runtimes. The filesystem-lifecycle diagnostic extension below was
+then tested in later ordinary CI and native runs. Native acceptance remains
+blocked; no additional native workflow run is authorized.
 Local tests
 validate the harness contract and production fixtures, not separate-account
 security, launcher privileges, protected roots or cross-account authentication.
 The proposal and its feasibility review remain the design record in the original
 working directory; this operational guide is not another proposal.
 
-Production Authority, Validator and generated-operation containment code are
-unchanged from `45e7d67ccd60909dc8bac25924b90845fb152c86`.
+The tested commit and this local follow-up are distinct. The latest published
+commit tested here is `9b35b975b3c24a1296474cd086dab2026ec3aa2c`; local changes
+after it have not been tested in hosted CI.
 Generated approval, publication and execution remain disabled even if this
 external acceptance workflow eventually passes. Pages, AppContainer, real
 SkillSpector scans, provider credentials and LM Studio connections are excluded.
 
-## Latest native run: setup checkpoint failed
+## Latest native run: fixed-ancestor preflight failure
+
+[Run 50588730880](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880)
+tested the exact commit `9b35b975b3c24a1296474cd086dab2026ec3aa2c`. The remote
+branch was confirmed at that SHA before dispatch.
+
+| Evidence | Observed result |
+| --- | --- |
+| Runner | Windows Server 2025, image `20261213.340.1`; Python 3.12.10; PowerShell 7 executable path recorded, full version not captured |
+| Fixture job | 288 passed, zero failed/errors/skips; fixture evidence only |
+| First native failure | `P01-install`; configuration publication/protection completed, then configuration preflight failed with `Protected path has an unauthorized owner` |
+| Failure localization | `load_config()` checks the configuration and its parents before `verify_deployment()`. The first rejected parent is `C:\`: `C:\ProgramData` is SYSTEM-owned, then `C:\` is TrustedInstaller-owned. The error omitted the path; this location is cross-referenced from source order and the retained owner/DACL snapshot. |
+| Later fixed ancestor | `verify_deployment()` also checks `C:\Program Files`, whose snapshot shows TrustedInstaller ownership and a direct Full-Control ACE. It was not reached during this failed preflight. |
+| Mandatory observations | 1 failed (`P01-install`), 46 blocked (25 production, 12 token-probe, 9 controlled-native), 3 passed cleanup checks |
+| Production checkpoint | Not passed; the final index was ineligible and generated operations remained disabled |
+| Cleanup | No errors; both services, all five temporary accounts and all four roots absent; no processes remained |
+| Writer diagnostics | No `Write-UacpJson` refusal occurred, so the destination/directory/SID/mask/flags refusal diagnostic was not emitted |
+
+Uploaded evidence:
+
+- [Fixture results, artifact 17351150610](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880/artifacts/17351150610), SHA-256 `0616b8f4aa7007c53765407370ac2a46ad414598de44374d0839b169813ce91f`
+- [Core evidence, artifact 17350629081](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880/artifacts/17350629081), SHA-256 `8105c6be805595bd2e2dee5d850246b65d09dd847d59788682352931d5c404cb`
+- [Final index, artifact 17350987204](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880/artifacts/17350987204), SHA-256 `bb4b9c6e7be431df1b548dfc06a98ef0d36503fa7fc38129261550204d1b722b`
+
+The configuration owner and protected DACL, plus the direct and `OICIIO`
+StateRoot Authority grants, are present in the deployment snapshot. This supports
+that the earlier publication-order correction worked in the coordinator; the
+failure is a separate Windows-ancestor preflight issue, not a writer refusal.
+The final index remains ineligible and explicitly keeps generated operations
+disabled. The local exact-path policy correction below has synthetic regression
+coverage only; no later native run or hosted CI has tested it.
+
+## Local fixed-ancestor policy validation: not deployment evidence
+
+The following checks ran in the isolated worktree based on
+`9b35b975b3c24a1296474cd086dab2026ec3aa2c` before publication; these local
+checks do not establish hosted CI or native acceptance.
+
+| Check | Result |
+| --- | --- |
+| `python -m pytest tests\test_authority_windows.py` | 56 passed |
+| `python -m pytest tests\test_authority.py tests\test_authority_windows.py` | 97 passed |
+| Established focused selection (`test_authority.py`, `test_authority_windows.py`, `test_component_lifecycle.py`, `test_diagrams.py`, `test_acceptance_assertions.py`) | 217 passed, 51 skipped, 40 failed, 1 teardown error |
+| Ruff on changed Python files | Passed |
+| Python AST syntax checks and `git diff --check` | Passed |
+
+All 40 failures were in the unchanged PowerShell acceptance test file. The
+captured first failure shows the writer refusing a temporary parent with an
+inherited local-user mutation grant; this is a local ACL limitation, not a
+failure in the new Python ancestor-policy tests. One teardown error reported
+missing retained evidence after those failures. In this earlier focused run,
+Windows PowerShell 5.1 was available but PowerShell 7 was not discovered on
+`PATH`, so the PowerShell selection covered only 5.1. Independent review
+subsequently verified the bundled PowerShell 7.7.0 runtime. The focused pytest
+runs also emitted the already-observed temporary-tree cleanup warning
+(`WinError 5`). These results do not relax any native gate.
+
+### Independent two-runtime local review
+
+Independent review separately reported 97 Authority/Windows tests passed. Its
+established focused suite, with both PowerShell runtimes available, recorded
+228 passed, 80 failed, zero skipped and zero teardown errors. All 80 failures
+were in the unchanged PowerShell acceptance module. The retained
+`uacp-fixed-ancestor-focused-review.xml` report records 308 cases and these
+outcomes; its SHA-256 is
+`d850b056d4e9e9b6bc7621c349ebb6f9300bf55246de1871a9090b22a6dc29fa`.
+The retained PowerShell records include refusals of inherited mutation grants
+on temporary test parents, alongside owner-setting permission prerequisites.
+Neither observation justifies relaxing the writer's checks.
+
+### Subsequent standalone PowerShell 7.6.6 selection
+
+The standalone PowerShell MSI was then installed and verified at
+`C:\Program Files\PowerShell\7\pwsh.exe`; `PSVersionTable` reported version
+`7.6.6`, edition `Core`, and the running process path was
+`C:\Program Files\PowerShell\7\pwsh.exe`. The test process resolved `pwsh` to
+that exact executable by prepending its directory to `PATH`. Windows PowerShell
+5.1 was not selected in this run.
+
+```powershell
+$env:PATH = 'C:\Program Files\PowerShell\7;' + $env:PATH
+$env:PYTHONPATH = (Resolve-Path .\src).Path
+python -m pytest --collect-only -q tests\windows_acceptance\test_acceptance_assertions.py -k pwsh
+python -m pytest -q tests\windows_acceptance\test_acceptance_assertions.py -k pwsh
+```
+
+Collection selected 51 tests. The standalone 7.6.6 run had 11 passes and 40
+failures. The output confirms child processes used the 7.6.6 executable. The
+first and multiple later failures report the writer refusing temporary
+directories with an inherited local-user mutation grant; other failures include
+dependent evidence-retention assertions after child failures. This is a local
+test-environment result, not native deployment acceptance. Earlier bundled
+PowerShell 7.7.0 results recorded below remain historical and are not attributed
+to this standalone 7.6.6 run.
+
+## Earlier native run: writer publication refusal
 
 [Run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333)
 tested the exact reviewed SHA `8952b57830ebc1a908f35c210dd5369c59436026`.
@@ -55,13 +151,13 @@ Authority service's existing mutation ACE before `authority.json` is written,
 while the publication helper intentionally rejects mutation ACEs for identities
 outside the coordinator/SYSTEM/Administrators trust set. The hosted exception
 retained neither the checked destination path nor the offending ACE, so this is
-not a conclusive localization. The bounded local correction publishes and
-protects the configuration before applying the existing mutable-state ACL and
-adds refusal details for destination, checked directory, SID, mask and ACE flags.
-The trust set, StateRoot permissions, production Authority code and mandatory
-acceptance assertions remain unchanged. Local structural ACE checks do not prove
-effective service-token read access or service startup; those remain native
-acceptance work. This correction is local-only; no follow-up workflow is authorized.
+not a conclusive localization. The ordering correction was later published at
+`9b35b975b3c24a1296474cd086dab2026ec3aa2c`, passed ordinary CI 50587891955 and
+allowed the next native run to publish/protect the configuration before failing
+at a separate ancestor preflight check (see the latest-run section above). The
+writer trust set and StateRoot permissions were not broadened. Local structural
+ACE checks do not prove effective service-token read access or service startup;
+those remain native acceptance work.
 
 ## Failed native attempt: 2026-12-19
 

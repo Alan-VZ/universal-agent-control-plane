@@ -4,12 +4,14 @@ import argparse
 import importlib
 import json
 import logging
+import ntpath
 import os
 import sqlite3
 import struct
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from contextlib import contextmanager
 from collections.abc import Iterator
 from pathlib import Path
@@ -30,12 +32,56 @@ PIPE_NAMES: dict[Channel, str] = {
 }
 SYSTEM_SID = "S-1-5-18"
 ADMIN_SID = "S-1-5-32-544"
+TRUSTED_INSTALLER_SID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 WRITE_RIGHTS = 0x40000000 | 0x10000000 | 0x10000 | 0x40000 | 0x80000 | 0x2 | 0x4 | 0x10 | 0x40 | 0x100
 READ_RIGHTS = 0x80000000 | 0x10000000 | 0x1
 ANCESTOR_RIGHTS = 0x10000000 | 0x10000 | 0x40000 | 0x80000 | 0x40
+FILE_ALL_ACCESS = 0x1F01FF
 CLIENT_PIPE_RIGHTS = 0x1 | 0x2 | 0x100000
 PEER_DISCONNECT_ERRORS = {109, 232, 233}
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _FixedWindowsAncestorPolicy:
+    owner_sids: frozenset[str]
+    controller_sids: frozenset[str]
+    controller_aces: frozenset[tuple[str, int, str, int, int]] = frozenset()
+
+
+def _windows_path_key(path: Path | str) -> str:
+    value = ntpath.normcase(os.fspath(path))
+    drive, tail = ntpath.splitdrive(value)
+    if drive and tail and not tail.strip("\\"):
+        return drive + "\\"
+    return value.rstrip("\\")
+
+
+_FIXED_WINDOWS_ANCESTOR_POLICIES = {
+    _windows_path_key("C:\\"): _FixedWindowsAncestorPolicy(
+        frozenset({SYSTEM_SID, ADMIN_SID, TRUSTED_INSTALLER_SID}),
+        frozenset({SYSTEM_SID, ADMIN_SID}),
+    ),
+    _windows_path_key("C:\\Program Files"): _FixedWindowsAncestorPolicy(
+        frozenset({SYSTEM_SID, ADMIN_SID, TRUSTED_INSTALLER_SID}),
+        frozenset({SYSTEM_SID, ADMIN_SID}),
+        # This exact direct ACE is the only TrustedInstaller DACL allowance.
+        frozenset({
+            (TRUSTED_INSTALLER_SID, 0, TRUSTED_INSTALLER_SID, FILE_ALL_ACCESS, 0),
+        }),
+    ),
+    _windows_path_key("C:\\ProgramData"): _FixedWindowsAncestorPolicy(
+        frozenset({SYSTEM_SID, ADMIN_SID}),
+        frozenset({SYSTEM_SID, ADMIN_SID}),
+    ),
+}
+
+
+def _path_refusal(path: Path, context: str, reason: str, details: str = "") -> AuthorityError:
+    path_text = os.fspath(path)
+    if len(path_text) > 512:
+        path_text = path_text[:509] + "..."
+    return AuthorityError(f"{context[:80]}: {reason} (path={path_text!r}{details})")
 
 
 class IdentityCleanupError(RuntimeError):
@@ -95,35 +141,65 @@ class WindowsSecurity:
 
     def protected_path(
         self, path: Path, writers: set[str], *, ancestor: bool = False,
-        readers: set[str] | None = None,
+        readers: set[str] | None = None, context: str = "protected_path",
     ) -> None:
         if not path.exists() or path.is_symlink():
-            raise AuthorityError("Protected path is missing or is a link")
+            raise _path_refusal(path, context, "Protected path is missing or is a link")
         if path.lstat().st_file_attributes & 0x400:
-            raise AuthorityError("Protected paths cannot be reparse points")
+            raise _path_refusal(path, context, "Protected paths cannot be reparse points")
+        fixed_policy = _FIXED_WINDOWS_ANCESTOR_POLICIES.get(_windows_path_key(path))
         descriptor = self.security.GetFileSecurity(str(path), 0x1 | 0x4)
         owner = self.security.ConvertSidToStringSid(descriptor.GetSecurityDescriptorOwner())
-        if owner not in writers:
-            raise AuthorityError("Protected path has an unauthorized owner")
+        owner_sids = fixed_policy.owner_sids if fixed_policy else writers
+        controller_sids = fixed_policy.controller_sids if fixed_policy else writers
+        if owner not in owner_sids:
+            raise _path_refusal(
+                path, context, "Protected path has an unauthorized owner",
+                f", owner_sid={owner[:184]}",
+            )
         control, _ = descriptor.GetSecurityDescriptorControl()
-        if not ancestor and not control & 0x1000:
-            raise AuthorityError("Protected path must have inheritance disabled")
+        if not ancestor and fixed_policy is None and not control & 0x1000:
+            raise _path_refusal(
+                path, context, "Protected path must have inheritance disabled",
+                f", owner_sid={owner[:184]}",
+            )
         dacl = descriptor.GetSecurityDescriptorDacl()
         if dacl is None:
-            raise AuthorityError("Protected path has a NULL DACL")
+            raise _path_refusal(
+                path, context, "Protected path has a NULL DACL",
+                f", owner_sid={owner[:184]}",
+            )
         for index in range(dacl.GetAceCount()):
             header, mask, sid = dacl.GetAce(index)
             ace_type, flags = header
             if flags & 0x8:
                 continue
+            ace_sid = self.security.ConvertSidToStringSid(sid)
             if ace_type not in {0, 1}:
-                raise AuthorityError("Unsupported ACL entry; protection cannot be verified")
-            if ace_type == 0 and mask & (ANCESTOR_RIGHTS if ancestor else WRITE_RIGHTS):
-                if self.security.ConvertSidToStringSid(sid) not in writers:
-                    raise AuthorityError("Protected path grants write/control rights to another identity")
+                raise _path_refusal(
+                    path, context, "Unsupported ACL entry; protection cannot be verified",
+                    f", owner_sid={owner[:184]}, ace_sid={ace_sid[:184]}, "
+                    f"ace_type={ace_type}, mask=0x{mask:08X}, flags=0x{flags:02X}",
+                )
+            mutation_rights = ANCESTOR_RIGHTS if ancestor or fixed_policy else WRITE_RIGHTS
+            allowed_controller_ace = bool(
+                fixed_policy
+                and (owner, ace_type, ace_sid, mask, flags) in fixed_policy.controller_aces
+            )
+            if ace_type == 0 and mask & mutation_rights:
+                if ace_sid not in controller_sids and not allowed_controller_ace:
+                    raise _path_refusal(
+                        path, context, "Protected path grants write/control rights to another identity",
+                        f", owner_sid={owner[:184]}, ace_sid={ace_sid[:184]}, "
+                        f"mask=0x{mask:08X}, flags=0x{flags:02X}",
+                    )
             if ace_type == 0 and readers is not None and mask & READ_RIGHTS:
-                if self.security.ConvertSidToStringSid(sid) not in readers:
-                    raise AuthorityError("Protected records grant direct read rights to another identity")
+                if ace_sid not in readers:
+                    raise _path_refusal(
+                        path, context, "Protected records grant direct read rights to another identity",
+                        f", owner_sid={owner[:184]}, ace_sid={ace_sid[:184]}, "
+                        f"mask=0x{mask:08X}, flags=0x{flags:02X}",
+                    )
 
     def authenticated_client_sid(self, handle: Any) -> str:
         with self.errors():
@@ -228,9 +304,11 @@ class WindowsSecurity:
 def load_config(path: Path = CONFIG_PATH) -> AuthorityConfig:
     native = WindowsSecurity()
     with native.errors():
-        native.protected_path(path, {SYSTEM_SID, ADMIN_SID})
+        native.protected_path(path, {SYSTEM_SID, ADMIN_SID}, context="load_config.configuration")
         for parent in path.parents:
-            native.protected_path(parent, {SYSTEM_SID, ADMIN_SID}, ancestor=True)
+            native.protected_path(
+                parent, {SYSTEM_SID, ADMIN_SID}, ancestor=True, context="load_config.ancestor",
+            )
         if path.stat().st_size > MAX_FRAME_BYTES:
             raise AuthorityError("Authority configuration exceeds its size limit")
         return AuthorityConfig.model_validate_json(path.read_bytes())
@@ -259,9 +337,13 @@ def verify_deployment(
         native.protected_path(
             root, writers if root == state_root else {SYSTEM_SID, ADMIN_SID},
             readers=writers if root == state_root else None,
+            context=f"verify_deployment.{role}.root",
         )
         for parent in root.parents:
-            native.protected_path(parent, {SYSTEM_SID, ADMIN_SID}, ancestor=True)
+            native.protected_path(
+                parent, {SYSTEM_SID, ADMIN_SID}, ancestor=True,
+                context=f"verify_deployment.{role}.ancestor",
+            )
         pending = [root]
         while pending:
             for child in pending.pop().iterdir():
@@ -269,6 +351,7 @@ def verify_deployment(
                     child, writers if root == state_root and child != CONFIG_PATH
                     else {SYSTEM_SID, ADMIN_SID}, ancestor=True,
                     readers=writers if root == state_root and child != CONFIG_PATH else None,
+                    context=f"verify_deployment.{role}.descendant",
                 )
                 if child.is_dir():
                     pending.append(child)
