@@ -895,15 +895,22 @@ Never run the coordinator on the laptop, including as a substitute for cloud tes
   refuses Windows-only imports. PR 4 remains open; native acceptance remains
   blocked.
 
-- **Run `50699513812` native process/token setup finding:** Fixtures passed
-  342 tests and P01 installation/source/preflight evidence completed. The native
-  run then failed `Set-UacpQueryPermission` with
-  `OpenProcessToken query ACL; winerror=5` after the process DACL update completed.
-  The retained evidence confirms the coordinator SID/groups and privilege names,
-  but it does not prove privilege enabled state or process/token DACL before/after
-  descriptors. Cleanup removed the two services, five accounts and four run roots.
-  This is a harness/native setup blocker, not evidence that production authentication
-  or generated operations passed.
+- **Native process/token setup findings:** Run `50699513812` passed dispatch and
+  342 fixtures and completed P01 installation/source/preflight evidence. Run
+  `50718756214` confirmed the process DACL update/readback and then encountered
+  `OpenProcessToken(..., 0x60008); winerror=5`. It also confirmed
+  `SeDebugPrivilege` was already enabled on the coordinator, so enabling it is not
+  the correction. Cleanup retained evidence and removed the services, accounts and
+  run roots.
+
+- **Local service-owned setup implementation:** The Authority startup code now
+  derives fixed recipients from `AuthorityConfig`, establishes only `0x1000`
+  process-query and `0x8` token-query ACEs, preserves unrelated entries, verifies
+  independent readback, and retains setup evidence under the state root. The
+  native harness no longer performs Authority process/token DACL mutation. This
+  implementation is fixture-validated locally and has not been committed or
+  dispatched as a native run. Source-pin-dependent ordinary-CI checks remain
+  pending until the exact production commit is reviewed and approved.
 
 - Runner: `windows-2025`, x64; record its actual mutable image version.
 - CPython: official NuGet `python` 3.12.10, complete `tools` tree copied beneath
@@ -1084,6 +1091,38 @@ JSON, unchanged owner/group/DACL rules and protection (excluding automatic
 inheritance bookkeeping), locked-file failure cleanup, and independent
 journal/cleanup/observation retention including preserved errors and nonzero exit.
 Successful synthetic finalization remains contract evidence, not native evidence.
+
+## Temporary evidence lifecycle
+
+The pytest temporary path policy retains only failed local runs and retains at
+most one failed temp base. The supported pytest settings in `pyproject.toml` are:
+
+```toml
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
+```
+
+Successful local acceptance-fixture runs remove their
+session diagnostic directory after result capture. A failed local run keeps that
+bounded diagnostic directory and its manifest for inspection.
+
+When `UACP_TEST_DIAGNOSTICS_BASE` is set for ordinary CI, the diagnostic
+directory is retained for the existing artifact-upload step. GitHub Actions runner
+cleanup remains responsible for removing runner-owned temporary state after
+artifacts are uploaded. The test fixture does not recursively clean unrelated
+UACP temp roots or machine directories.
+
+The native coordinator keeps evidence and cleanup in the disposable runner as
+separate records. It retains bounded native evidence for artifact upload and
+removes run-owned services, accounts and roots during cleanup. Native cleanup
+evidence is never inferred from a successful fixture temp directory.
+
+After starting Authority, the native coordinator waits for a bounded
+startup-evidence record bound to the current Authority PID. It rejects stale
+pre-start evidence, service exit or PID change, malformed or partial evidence,
+and timeout before continuing to native setup probes. Optional native
+properties are read with strict-mode-safe defaults so a missing observation does
+not replace the original startup/setup error.
 
 To run only these harmless helper cases:
 

@@ -22,7 +22,7 @@ import native_probe as probe
 from universal_agent_control_plane import authority_windows as production
 
 SHA = "1" * 40
-APPROVED_SOURCE_REVISION = "a4f46bc29f070c8271165d7f34a2ffd2d617cd94"
+APPROVED_SOURCE_REVISION = "8b758f028372b1c8c3d8b9727503f1cb2087a696"
 
 
 def resolve_pinned_source_revision(
@@ -1282,6 +1282,159 @@ def build_diagnostic_manifest(
             )}
 
 
+def finish_diagnostic_retention(directory: Path, *, retain: bool) -> None:
+    """Keep bounded evidence for failures/CI; remove only the session diagnostic directory on local success."""
+    if retain:
+        return
+    if directory.exists():
+        shutil.rmtree(directory)
+
+
+def test_diagnostic_directory_cleanup_distinguishes_success_from_failure(tmp_path: Path) -> None:
+    successful = tmp_path / "successful-run"
+    successful.mkdir()
+    (successful / "manifest.json").write_text("{}\n", encoding="utf-8")
+    finish_diagnostic_retention(successful, retain=False)
+    assert not successful.exists()
+
+    failed = tmp_path / "failed-run"
+    failed.mkdir()
+    (failed / "manifest.json").write_text("{}\n", encoding="utf-8")
+    finish_diagnostic_retention(failed, retain=True)
+    assert (failed / "manifest.json").read_text(encoding="utf-8") == "{}\n"
+
+
+def finalize_diagnostic_directory(
+    directory: Path,
+    expected: list[DiagnosticIdentity],
+    retention_errors: list[str],
+) -> tuple[bool, str | None]:
+    entries = []
+    for path in sorted(directory.glob("*.entry.json")):
+        try:
+            entries.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError) as error:
+            retention_errors.append(f"Cannot read {path.name}: {error}")
+    try:
+        manifest = build_diagnostic_manifest(expected, entries)
+        manifest["retention_errors"] = list(retention_errors)
+        (directory / "manifest.json").write_text(
+            json.dumps(manifest, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        if retention_errors or manifest["identity_issues"]:
+            return False, "Diagnostic retention failed: " + json.dumps({
+                "errors": retention_errors,
+                "identity_issues": manifest["identity_issues"],
+            })
+        return True, None
+    except BaseException as error:
+        return False, f"Diagnostic retention failed: {error}"
+
+
+@pytest.mark.parametrize("finalization_error", (False, True))
+def test_diagnostic_finalization_failure_retains_directory_independent_of_test_failures(
+    tmp_path: Path, finalization_error: bool,
+) -> None:
+    directory = tmp_path / "diagnostic"
+    directory.mkdir()
+    (directory / "manifest.json").write_text("{}\n", encoding="utf-8")
+    pytest_failed_count = 0
+    finalization_succeeded, finalization_error_text = finalize_diagnostic_directory(
+        directory,
+        expected=[],
+        retention_errors=["injected finalization failure"] if finalization_error else [],
+    )
+    retain = (
+        finalization_succeeded is False
+        or pytest_failed_count > 0
+    )
+    finish_diagnostic_retention(directory, retain=retain)
+    assert (directory / "manifest.json").exists() is retain
+
+
+@pytest.mark.parametrize("runtime", ("powershell", "pwsh"))
+def test_partial_malformed_service_evidence_preserves_explicit_unavailable_fields(
+    runtime: str, tmp_path: Path,
+) -> None:
+    executable = shutil.which(runtime)
+    if os.name != "nt" or executable is None:
+        pytest.skip(f"Windows {runtime} runtime is unavailable")
+    source = r"""
+Set-StrictMode -Version Latest
+$partial = [pscustomobject]@{ status = 'failed' }
+$winerror = Get-UacpObjectProperty -Object $partial -Name 'winerror' -Default $null
+$serviceError = Get-UacpObjectProperty -Object $partial -Name 'error' -Default 'original setup error retained'
+$authorityPid = Get-UacpObjectProperty -Object $partial -Name 'authority_pid' -Default 0
+$malformed = $null
+try {
+    $malformed = Get-Content -LiteralPath (Join-Path $EvidenceRoot 'missing.json') -Raw -ErrorAction Stop |
+        ConvertFrom-Json -ErrorAction Stop
+} catch {
+    $malformedError = $_.Exception.Message
+}
+$record = @{
+    winerror = $winerror
+    error = $serviceError
+    authority_pid = $authorityPid
+    malformed_error = $malformedError
+}
+$record | ConvertTo-Json -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'strict-evidence.json') -Encoding utf8
+"""
+    result = run_powershell_helpers(executable, tmp_path, source)
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads((tmp_path / "strict-evidence.json").read_text(encoding="utf-8-sig"))
+    assert record["winerror"] is None
+    assert record["error"] == "original setup error retained"
+    assert record["authority_pid"] == 0
+    assert record["malformed_error"]
+
+
+def test_real_passing_test_followed_by_diagnostic_finalization_failure_retains_evidence(
+    tmp_path: Path,
+) -> None:
+    child = tmp_path / "isolated fixture lifecycle"
+    child.mkdir()
+    (child / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (child / "test_passing_then_finalization.py").write_text(
+        "import test_acceptance_assertions as ta\n"
+        "def test_passes():\n"
+        "    ta.build_diagnostic_manifest = lambda *_args, **_kwargs: (_ for _ in ()).throw("
+        "RuntimeError('injected diagnostic finalization failure'))\n",
+        encoding="utf-8",
+    )
+    retained = tmp_path / "retained diagnostic evidence"
+    retained.mkdir()
+    environment = dict(os.environ)
+    environment["UACP_TEST_DIAGNOSTICS_BASE"] = str(retained)
+    environment["PYTHONPATH"] = os.pathsep.join((
+        str(Path(__file__).resolve().parent),
+        str(Path(__file__).resolve().parents[2] / "src"),
+    ))
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "pytest", "-q",
+            "-c", str(child / "pytest.ini"),
+            "--rootdir", str(child),
+            "--confcutdir", str(child),
+            "--basetemp", str(child / "runtime-temp"),
+            "-p", "test_acceptance_assertions",
+            "test_passing_then_finalization.py",
+        ],
+        env=environment,
+        cwd=child,
+        capture_output=True,
+        text=True,
+        timeout=45,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "injected diagnostic finalization failure" in result.stdout + result.stderr
+    directories = list(retained.glob("uacp-ordinary-diagnostics-*"))
+    assert len(directories) == 1
+
+
 @pytest.fixture(scope="session", autouse=True)
 def ordinary_diagnostic_retention(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory,
@@ -1311,23 +1464,20 @@ def ordinary_diagnostic_retention(
     try:
         yield directory
     finally:
-        entries = []
-        try:
-            for path in sorted(directory.glob("*.entry.json")):
-                try:
-                    entries.append(json.loads(path.read_text(encoding="utf-8")))
-                except (OSError, json.JSONDecodeError) as error:
-                    _retention_errors.append(f"Cannot read {path.name}: {error}")
-            manifest = build_diagnostic_manifest(expected, entries)
-            manifest["retention_errors"] = list(_retention_errors)
-            (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-            if _retention_errors or manifest["identity_issues"]:
-                pytest.fail("Diagnostic retention failed: " + json.dumps({
-                    "errors": _retention_errors, "identity_issues": manifest["identity_issues"],
-                }), pytrace=False)
-        finally:
-            _diagnostic_directory = None
-            _retention_errors.clear()
+        finalization_succeeded, finalization_error = finalize_diagnostic_directory(
+            directory,
+            expected,
+            _retention_errors,
+        )
+        _diagnostic_directory = None
+        retain = (
+            "UACP_TEST_DIAGNOSTICS_BASE" in os.environ
+            or request.session.testsfailed > 0
+            or not finalization_succeeded
+        )
+        finish_diagnostic_retention(directory, retain=retain)
+        if finalization_error is not None:
+            pytest.fail(finalization_error, pytrace=False)
 
 
 def retain_diagnostic_records(
@@ -1451,7 +1601,11 @@ def run_powershell_helpers(
     executable: str, root: Path, command: str, *, finalization: bool = False,
     initialize_native: bool = True, script_file: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    functions = "Write-UacpJson,Set-UacpProtection,Initialize-UacpEvidenceRoot,Test-UacpExecutionAdmission"
+    functions = (
+        "Write-UacpJson,Set-UacpProtection,Initialize-UacpEvidenceRoot,"
+        "Test-UacpExecutionAdmission,Capture-UacpStartupQueryEvidence,"
+        "Get-UacpObjectProperty,Wait-UacpStartupQueryEvidence"
+    )
     if finalization:
         functions += ",Save-UacpJournal,Save-UacpFinalEvidence"
     environment = {
@@ -2815,12 +2969,33 @@ def test_pinned_source_resolver_rejects_unknown_remote() -> None:
         resolve_pinned_source_revision(Path("."), remote="caller-supplied")
 
 
+def test_pinned_source_resolver_shallow_fixture_uses_exact_fetch_not_parent() -> None:
+    source = Path(__file__).read_text(encoding="utf-8")
+    start = source.rfind("def test_pinned_source_resolver_shallow_local_remote_positive")
+    end = source.index("def test_pinned_source_resolver_shallow_local_remote_negative", start)
+    fixture = source[start:end]
+    assert "APPROVED_SOURCE_REVISION}^" not in fixture
+    assert '"fetch"' in fixture
+    assert '"--no-tags"' in fixture
+    assert '"source"' in fixture
+    assert "APPROVED_SOURCE_REVISION" in fixture
+
+
 def test_pinned_source_resolver_shallow_local_remote_positive(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[2]
     resolved = resolve_pinned_source_revision(root)
     remote = tmp_path / "approved.git"
     subprocess.run(
         ["git", "-C", str(root), "clone", "--bare", ".", str(remote)],
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    subprocess.run(
+        ["git", "--git-dir", str(remote), "remote", "add", "source", str(root)],
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    subprocess.run(
+        ["git", "--git-dir", str(remote), "fetch", "--no-tags", "source",
+         APPROVED_SOURCE_REVISION],
         capture_output=True, text=True, timeout=30, check=True,
     )
     shallow = tmp_path / "shallow"
@@ -2926,10 +3101,10 @@ def test_p01_install_evidence_survives_later_process_token_setup_failure(
 ) -> None:
     raw, root = contract_fixture
     raw["setup_diagnostic"] = {
-        "phase": "process_token_query_setup",
+        "phase": "authority_service_owned_query_setup",
         "process_requested_access": "0x61000",
         "process_open_succeeded": True,
-        "process_dacl_update_completed": True,
+        "process_dacl_update_completed": False,
         "token_requested_access": "0x60008",
         "token_open_completed": False,
         "token_open_winerror": 5,
@@ -2941,6 +3116,10 @@ def test_p01_install_evidence_survives_later_process_token_setup_failure(
         "token_handle_close_succeeded": True,
         "original_error": "OpenProcessToken query ACL",
         "diagnostic_evidence_error": None,
+        "service_setup_evidence": {
+            "status": "failed",
+            "error": "OpenProcessToken query ACL",
+        },
     }
     raw["journal_errors"] = ["OpenProcessToken query ACL; winerror=5"]
     raw["production_checkpoint_passed"] = False
@@ -2948,8 +3127,9 @@ def test_p01_install_evidence_survives_later_process_token_setup_failure(
     p01 = next(row for row in report["assertions"] if row["id"] == "P01-install")
     assert p01["outcome"] == "pass"
     assert not report["eligible_for_acceptance"]
-    assert report["setup_diagnostic"]["phase"] == "process_token_query_setup"
-    assert report["setup_diagnostic"]["process_dacl_update_completed"] is True
+    assert report["setup_diagnostic"]["phase"] == "authority_service_owned_query_setup"
+    assert report["setup_diagnostic"]["process_dacl_update_completed"] is False
+    assert report["setup_diagnostic"]["service_setup_evidence"]["status"] == "failed"
     assert report["setup_diagnostic"]["token_open_completed"] is False
 
 
@@ -2962,7 +3142,7 @@ def test_process_token_setup_diagnostic_failures_remain_blocked(
     raw["journal_errors"] = [f"Native setup phase: {phase}; original setup error preserved"]
     raw["production_checkpoint_passed"] = False
     raw["setup_diagnostic"] = {
-        "phase": "process_token_query_setup",
+        "phase": "authority_service_owned_query_setup",
         "process_requested_access": "0x61000",
         "process_open_succeeded": phase not in {"missing", "process-open"},
         "process_open_winerror": 5 if phase == "process-open" else 0,
@@ -2987,10 +3167,104 @@ def test_process_token_setup_diagnostic_failures_remain_blocked(
     assert not report["eligible_for_acceptance"]
 
 
+def test_startup_evidence_wait_is_bounded_pid_bound_and_stale_rejecting() -> None:
+    coordinator = (
+        Path(__file__).resolve().parents[2] / "scripts" /
+        "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    ).read_text(encoding="utf-8")
+    assert "function Wait-UacpStartupQueryEvidence" in coordinator
+    assert "AuthorityPid" in coordinator
+    assert "authority_pid" in coordinator
+    assert "TimeoutSeconds" in coordinator
+    assert "PID changed" in coordinator or "PID does not match" in coordinator
+    assert "stopped before startup evidence" in coordinator
+    assert "did not become ready within timeout" in coordinator
+    assert "Get-UacpObjectProperty" in coordinator
+    assert "$serviceEvidence.status" not in coordinator
+    assert "$serviceEvidence.winerror" not in coordinator
+    assert "$serviceEvidence.error" not in coordinator
+    assert "$serviceEvidencePath = Join-Path $Script:StateRoot 'authority-query-setup.json'" in coordinator
+    assert "Remove-Item -LiteralPath $serviceEvidencePath -Force -ErrorAction Stop" in coordinator
+
+
 def test_native_probe_reports_privilege_enabled_state_without_changing_it() -> None:
     probe = (Path(__file__).resolve().parents[0] / "native_probe.py").read_text(encoding="utf-8")
     assert '"enabled": bool(attributes & 0x2)' in probe
     assert '"privilege_states": privilege_states' in probe
+
+
+@pytest.mark.parametrize("runtime", ("powershell", "pwsh"))
+def test_authority_startup_failure_preserves_p01_and_captures_service_evidence(
+    runtime: str, tmp_path: Path,
+) -> None:
+    executable = shutil.which(runtime)
+    if os.name != "nt" or executable is None:
+        pytest.skip(f"Windows {runtime} runtime is unavailable")
+    source = r"""
+function Write-UacpJson {
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][object]$Value)
+    $parent = Split-Path -Parent $Path
+    New-Item -ItemType Directory -Force -Path $parent -ErrorAction Stop | Out-Null
+    $Value | ConvertTo-Json -Depth 12 -Compress |
+        Set-Content -LiteralPath $Path -Encoding utf8 -ErrorAction Stop
+}
+$Script:Journal = @{ errors = @() }
+$Script:Rows = @{
+    'P01-install' = @{ outcome = 'pass' }
+    'native_query_setup' = @{ outcome = 'not executed' }
+    'P05-consumer' = @{ outcome = 'not executed' }
+}
+New-Item -ItemType Directory -Force -Path $Script:StateRoot -ErrorAction Stop | Out-Null
+Write-UacpJson -Path (Join-Path $Script:StateRoot 'authority-query-setup.json') -Value @{
+    status = 'failed'; phase = 'authority_service_startup_query_setup'
+    error = 'Authority startup setup failed'; winerror = 5
+}
+function Start-UacpService {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    throw 'Authority startup setup failed; winerror=5'
+}
+$Script:SetupDiagnostic.phase = 'authority_service_owned_query_setup'
+$Script:ActiveAssertion = 'native_query_setup'
+try {
+    $authority = Start-UacpService -Name UACPAuthority
+} catch {
+    $message = $_.Exception.Message
+    Capture-UacpStartupQueryEvidence -OriginalError $message
+    foreach ($row in $Script:Rows.Values) {
+        if ($row.outcome -eq 'not executed') { $row.outcome = 'blocked' }
+    }
+}
+$record = @{
+    p01 = $Script:Rows['P01-install'].outcome
+    setup = $Script:Rows['native_query_setup'].outcome
+    downstream = $Script:Rows['P05-consumer'].outcome
+    setup_diagnostic = $Script:SetupDiagnostic
+    retained = Test-Path -LiteralPath (Join-Path $EvidenceRoot 'authority-query-setup.json')
+}
+$record | ConvertTo-Json -Depth 12 -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'startup-failure-control.json') -Encoding utf8
+"""
+    result = run_powershell_helpers(executable, tmp_path, source)
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads((tmp_path / "startup-failure-control.json").read_text(encoding="utf-8-sig"))
+    assert record["p01"] == "pass"
+    assert record["setup"] == "blocked"
+    assert record["downstream"] == "blocked"
+    assert record["retained"] is True
+    assert record["setup_diagnostic"]["phase"] == "authority_service_owned_query_setup"
+    assert record["setup_diagnostic"]["service_setup_evidence"]["status"] == "failed"
+    assert record["setup_diagnostic"]["original_error"] == "Authority startup setup failed; winerror=5"
+
+    coordinator = (
+        Path(__file__).resolve().parents[2] / "scripts" /
+        "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    ).read_text(encoding="utf-8")
+    p01_observation = coordinator.index("Add-UacpObservation -Id P01-install")
+    setup_phase = coordinator.index("$Script:SetupDiagnostic.phase = 'authority_service_owned_query_setup'", p01_observation)
+    active_assertion = coordinator.index("$Script:ActiveAssertion = 'native_query_setup'", setup_phase)
+    authority_start = coordinator.index("Start-UacpService -Name UACPAuthority", active_assertion)
+    assert p01_observation < setup_phase < active_assertion < authority_start
+    assert "Capture-UacpStartupQueryEvidence -OriginalError $message" in coordinator
 
 
 @pytest.mark.parametrize("runtime", ("powershell", "pwsh"))
@@ -3037,7 +3311,9 @@ def test_query_rights_diagnostic_preserves_original_error_and_partial_setup_evid
     assert "ownerGroupDacl" in source
     assert "processHandleCloseSucceeded" in source
     assert "tokenHandleCloseSucceeded" in source
+    assert "public static QueryRightsDiagnosticResult QueryRightsObservation(int pid)" in source
     assert "OpenProcessToken(process,0x60008,out token)" in source
+    assert "Set-UacpQueryPermission" not in source
     assert "processDaclAfter=SecurityDescriptorSnapshot(process)" in source
     assert "tokenDaclAfter=SecurityDescriptorSnapshot(token)" in source
     assert "privilegeStates" in source

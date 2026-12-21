@@ -108,14 +108,20 @@ production-host evidence, and an incompatible ancestor owner/DACL must stop the
 run without changing preflight or broad machine permissions.
 
 Native run `50699513812` reached the process/token setup boundary after P01
-installation/preflight evidence completed. The Authority process DACL update
-completed, but `OpenProcessToken(..., 0x60008)` returned `winerror=5`.
-`0x60008` requests READ_CONTROL, WRITE_DAC and TOKEN_QUERY. This run proves neither
-that production authentication works nor that administrator membership is enough
-to open or change an Authority token DACL. Correcting it requires explicit evidence
-of target process/token ownership and DACL access, coordinator privilege attributes
-and enabled state, and a separately reviewed run-owned setup mechanism. No privilege
-enablement or machine-wide policy change is authorized by this observation.
+installation/preflight evidence completed. Native diagnostic run
+`50718756214` confirmed the process DACL could be read and updated, while
+`OpenProcessToken(..., 0x60008)` was refused with `winerror=5`. The retained
+diagnostics also confirm that the coordinator already had `SeDebugPrivilege`
+enabled, so privilege enablement is not the proposed correction.
+
+The current local implementation moves the bounded setup into
+`run_authority()`. Under the `NT SERVICE\UACPAuthority` identity, startup derives
+fixed recipients from `validator_sid`, `submitter_sids`, and `reviewer_sids`,
+adds only `0x1000` process-query and `0x8` token-query allowed ACEs, preserves
+unrelated DACL entries, and reads back and verifies each descriptor. It creates
+no caller-selected or arbitrary-PID permission mechanism and adds no privilege.
+The setup is retained in the protected state root and does not replace P01.
+It has not been dispatched as a native run.
 
 This is the native authority protocol, not the future newline-delimited worker
 protocol. Larger inventories are rejected; no undocumented short-path workaround
@@ -198,6 +204,18 @@ server over IPC. It neither enumerates private state nor inspects inventories
 directly. Configuration/ancestor read-control and traversal access must be
 provisioned separately; no directory-listing or direct record-read grant to
 Validator is required or authorized by this correction.
+
+After deployment verification and before listener threads start, Authority
+startup performs the bounded process/token query setup under the Authority
+service identity. It refuses broad or different allowed ACEs for configured
+recipients, records owner/group/DACL observations and handle-close outcomes, and
+retains `authority-query-setup.json` under the protected state root. Setup failure
+stops startup and remains separate from P01; it does not broaden process access,
+enable privileges or introduce a runtime permission-changing API.
+The acceptance harness sets its setup phase and active assertion before starting
+Authority, and the catch path retains `authority-query-setup.json` when a service
+startup failure leaves no live process. P01 remains a completed installation
+evidence result, while native setup and downstream assertions become blocked.
 
 After a separately authorized deployment, installed clients would use:
 
