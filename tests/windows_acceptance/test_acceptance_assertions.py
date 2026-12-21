@@ -2826,10 +2826,7 @@ def test_pinned_source_resolver_shallow_local_remote_positive(tmp_path: Path) ->
         ["git", "-C", str(root), "clone", "--bare", ".", str(remote)],
         capture_output=True, text=True, timeout=30, check=True,
     )
-    parent = subprocess.check_output(
-        ["git", "-C", str(root), "rev-parse", f"{APPROVED_SOURCE_REVISION}^"],
-        text=True,
-    ).strip()
+    parent = "aa34c20d6d758f99a612bd5aec9652880df39ebf"
     subprocess.run(
         ["git", "--git-dir", str(remote), "update-ref", "refs/heads/parent", parent],
         capture_output=True, text=True, timeout=30, check=True,
