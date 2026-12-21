@@ -22,7 +22,7 @@ import native_probe as probe
 from universal_agent_control_plane import authority_windows as production
 
 SHA = "1" * 40
-APPROVED_SOURCE_REVISION = "a4f46bc29f070c8271165d7f34a2ffd2d617cd94"
+APPROVED_SOURCE_REVISION = "8b758f028372b1c8c3d8b9727503f1cb2087a696"
 
 
 def resolve_pinned_source_revision(
@@ -2824,6 +2824,18 @@ def test_pinned_source_resolver_shallow_local_remote_positive(tmp_path: Path) ->
     remote = tmp_path / "approved.git"
     subprocess.run(
         ["git", "-C", str(root), "clone", "--bare", ".", str(remote)],
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    parent = subprocess.check_output(
+        ["git", "-C", str(root), "rev-parse", "HEAD^"],
+        text=True,
+    ).strip()
+    subprocess.run(
+        ["git", "--git-dir", str(remote), "update-ref", "refs/heads/parent", parent],
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    subprocess.run(
+        ["git", "--git-dir", str(remote), "symbolic-ref", "HEAD", "refs/heads/parent"],
         capture_output=True, text=True, timeout=30, check=True,
     )
     shallow = tmp_path / "shallow"
