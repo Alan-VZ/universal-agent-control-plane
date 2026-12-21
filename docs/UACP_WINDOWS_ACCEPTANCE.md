@@ -1117,6 +1117,13 @@ separate records. It retains bounded native evidence for artifact upload and
 removes run-owned services, accounts and roots during cleanup. Native cleanup
 evidence is never inferred from a successful fixture temp directory.
 
+After starting Authority, the native coordinator waits for a bounded
+startup-evidence record bound to the current Authority PID. It rejects stale
+pre-start evidence, service exit or PID change, malformed or partial evidence,
+and timeout before continuing to native setup probes. Optional native
+properties are read with strict-mode-safe defaults so a missing observation does
+not replace the original startup/setup error.
+
 To run only these harmless helper cases:
 
 ```powershell

@@ -1353,6 +1353,88 @@ def test_diagnostic_finalization_failure_retains_directory_independent_of_test_f
     assert (directory / "manifest.json").exists() is retain
 
 
+@pytest.mark.parametrize("runtime", ("powershell", "pwsh"))
+def test_partial_malformed_service_evidence_preserves_explicit_unavailable_fields(
+    runtime: str, tmp_path: Path,
+) -> None:
+    executable = shutil.which(runtime)
+    if os.name != "nt" or executable is None:
+        pytest.skip(f"Windows {runtime} runtime is unavailable")
+    source = r"""
+Set-StrictMode -Version Latest
+$partial = [pscustomobject]@{ status = 'failed' }
+$winerror = Get-UacpObjectProperty -Object $partial -Name 'winerror' -Default $null
+$serviceError = Get-UacpObjectProperty -Object $partial -Name 'error' -Default 'original setup error retained'
+$authorityPid = Get-UacpObjectProperty -Object $partial -Name 'authority_pid' -Default 0
+$malformed = $null
+try {
+    $malformed = Get-Content -LiteralPath (Join-Path $EvidenceRoot 'missing.json') -Raw -ErrorAction Stop |
+        ConvertFrom-Json -ErrorAction Stop
+} catch {
+    $malformedError = $_.Exception.Message
+}
+$record = @{
+    winerror = $winerror
+    error = $serviceError
+    authority_pid = $authorityPid
+    malformed_error = $malformedError
+}
+$record | ConvertTo-Json -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'strict-evidence.json') -Encoding utf8
+"""
+    result = run_powershell_helpers(executable, tmp_path, source)
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads((tmp_path / "strict-evidence.json").read_text(encoding="utf-8-sig"))
+    assert record["winerror"] is None
+    assert record["error"] == "original setup error retained"
+    assert record["authority_pid"] == 0
+    assert record["malformed_error"]
+
+
+def test_real_passing_test_followed_by_diagnostic_finalization_failure_retains_evidence(
+    tmp_path: Path,
+) -> None:
+    child = tmp_path / "isolated fixture lifecycle"
+    child.mkdir()
+    (child / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (child / "test_passing_then_finalization.py").write_text(
+        "import test_acceptance_assertions as ta\n"
+        "def test_passes():\n"
+        "    ta.build_diagnostic_manifest = lambda *_args, **_kwargs: (_ for _ in ()).throw("
+        "RuntimeError('injected diagnostic finalization failure'))\n",
+        encoding="utf-8",
+    )
+    retained = tmp_path / "retained diagnostic evidence"
+    retained.mkdir()
+    environment = dict(os.environ)
+    environment["UACP_TEST_DIAGNOSTICS_BASE"] = str(retained)
+    environment["PYTHONPATH"] = os.pathsep.join((
+        str(Path(__file__).resolve().parent),
+        str(Path(__file__).resolve().parents[2] / "src"),
+    ))
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "pytest", "-q",
+            "-c", str(child / "pytest.ini"),
+            "--rootdir", str(child),
+            "--confcutdir", str(child),
+            "--basetemp", str(child / "runtime-temp"),
+            "-p", "test_acceptance_assertions",
+            "test_passing_then_finalization.py",
+        ],
+        env=environment,
+        cwd=child,
+        capture_output=True,
+        text=True,
+        timeout=45,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "injected diagnostic finalization failure" in result.stdout + result.stderr
+    directories = list(retained.glob("uacp-ordinary-diagnostics-*"))
+    assert len(directories) == 1
+
+
 @pytest.fixture(scope="session", autouse=True)
 def ordinary_diagnostic_retention(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory,
@@ -1521,7 +1603,8 @@ def run_powershell_helpers(
 ) -> subprocess.CompletedProcess[str]:
     functions = (
         "Write-UacpJson,Set-UacpProtection,Initialize-UacpEvidenceRoot,"
-        "Test-UacpExecutionAdmission,Capture-UacpStartupQueryEvidence"
+        "Test-UacpExecutionAdmission,Capture-UacpStartupQueryEvidence,"
+        "Get-UacpObjectProperty,Wait-UacpStartupQueryEvidence"
     )
     if finalization:
         functions += ",Save-UacpJournal,Save-UacpFinalEvidence"
@@ -2886,6 +2969,18 @@ def test_pinned_source_resolver_rejects_unknown_remote() -> None:
         resolve_pinned_source_revision(Path("."), remote="caller-supplied")
 
 
+def test_pinned_source_resolver_shallow_fixture_uses_exact_fetch_not_parent() -> None:
+    source = Path(__file__).read_text(encoding="utf-8")
+    start = source.rfind("def test_pinned_source_resolver_shallow_local_remote_positive")
+    end = source.index("def test_pinned_source_resolver_shallow_local_remote_negative", start)
+    fixture = source[start:end]
+    assert "APPROVED_SOURCE_REVISION}^" not in fixture
+    assert '"fetch"' in fixture
+    assert '"--no-tags"' in fixture
+    assert '"source"' in fixture
+    assert "APPROVED_SOURCE_REVISION" in fixture
+
+
 def test_pinned_source_resolver_shallow_local_remote_positive(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[2]
     resolved = resolve_pinned_source_revision(root)
@@ -2894,13 +2989,13 @@ def test_pinned_source_resolver_shallow_local_remote_positive(tmp_path: Path) ->
         ["git", "-C", str(root), "clone", "--bare", ".", str(remote)],
         capture_output=True, text=True, timeout=30, check=True,
     )
-    parent = "aa34c20d6d758f99a612bd5aec9652880df39ebf"
     subprocess.run(
-        ["git", "--git-dir", str(remote), "update-ref", "refs/heads/parent", parent],
+        ["git", "--git-dir", str(remote), "remote", "add", "source", str(root)],
         capture_output=True, text=True, timeout=30, check=True,
     )
     subprocess.run(
-        ["git", "--git-dir", str(remote), "symbolic-ref", "HEAD", "refs/heads/parent"],
+        ["git", "--git-dir", str(remote), "fetch", "--no-tags", "source",
+         APPROVED_SOURCE_REVISION],
         capture_output=True, text=True, timeout=30, check=True,
     )
     shallow = tmp_path / "shallow"
@@ -3070,6 +3165,26 @@ def test_process_token_setup_diagnostic_failures_remain_blocked(
     p01 = next(row for row in report["assertions"] if row["id"] == "P01-install")
     assert p01["outcome"] == "pass"
     assert not report["eligible_for_acceptance"]
+
+
+def test_startup_evidence_wait_is_bounded_pid_bound_and_stale_rejecting() -> None:
+    coordinator = (
+        Path(__file__).resolve().parents[2] / "scripts" /
+        "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    ).read_text(encoding="utf-8")
+    assert "function Wait-UacpStartupQueryEvidence" in coordinator
+    assert "AuthorityPid" in coordinator
+    assert "authority_pid" in coordinator
+    assert "TimeoutSeconds" in coordinator
+    assert "PID changed" in coordinator or "PID does not match" in coordinator
+    assert "stopped before startup evidence" in coordinator
+    assert "did not become ready within timeout" in coordinator
+    assert "Get-UacpObjectProperty" in coordinator
+    assert "$serviceEvidence.status" not in coordinator
+    assert "$serviceEvidence.winerror" not in coordinator
+    assert "$serviceEvidence.error" not in coordinator
+    assert "$serviceEvidencePath = Join-Path $Script:StateRoot 'authority-query-setup.json'" in coordinator
+    assert "Remove-Item -LiteralPath $serviceEvidencePath -Force -ErrorAction Stop" in coordinator
 
 
 def test_native_probe_reports_privilege_enabled_state_without_changing_it() -> None:
