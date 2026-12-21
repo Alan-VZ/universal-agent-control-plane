@@ -187,6 +187,9 @@ def validate_report(raw: dict[str, Any], root: Path, sha: str) -> dict[str, Any]
             errors.append("Untracked source files are prohibited")
     if raw.get("fixture_result") != "success" or raw.get("execution_kind") != "native":
         errors.append("Passing fixtures and native execution classification required")
+    setup_diagnostic = raw.get("setup_diagnostic")
+    if setup_diagnostic is not None and not isinstance(setup_diagnostic, dict):
+        errors.append("Process/token setup diagnostic must be a mapping")
     if raw.get("production_checkpoint_passed") is not True:
         errors.append("Production-host checkpoint did not pass")
     if raw.get("journal_errors"):
@@ -283,6 +286,7 @@ def validate_report(raw: dict[str, Any], root: Path, sha: str) -> dict[str, Any]
     return {"schema_version": 1, "sha": sha, "baseline": BASELINE,
             "approved_source_revision": APPROVED_SOURCE, "tested_checkout_sha": sha,
             "source_contract": source_contract if isinstance(source_contract, dict) else {},
+            "setup_diagnostic": setup_diagnostic if isinstance(setup_diagnostic, dict) else {},
             "eligible_for_acceptance": not errors, "errors": errors, "assertions": rows,
             "generated_operations_enabled": False}
 

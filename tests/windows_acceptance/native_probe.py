@@ -85,10 +85,15 @@ def _token() -> dict[str, Any]:
     try:
         groups = [native.security.ConvertSidToStringSid(sid)
                   for sid, _ in native.security.GetTokenInformation(token, native.security.TokenGroups)]
-        privileges = [native.security.LookupPrivilegeName(None, luid)
-                      for luid, _ in native.security.GetTokenInformation(token, native.security.TokenPrivileges)]
+        privilege_states = []
+        for luid, attributes in native.security.GetTokenInformation(token, native.security.TokenPrivileges):
+            name = native.security.LookupPrivilegeName(None, luid)
+            privilege_states.append({"name": name, "attributes": attributes,
+                                     "enabled": bool(attributes & 0x2)})
         return {"sid": native.current_sid(), "pid": os.getpid(), "groups": groups,
-                "privileges": privileges, "administrator_group_present": ADMIN_SID in groups}
+                "privileges": [state["name"] for state in privilege_states],
+                "privilege_states": privilege_states,
+                "administrator_group_present": ADMIN_SID in groups}
     finally:
         token.Close()
 
@@ -249,7 +254,8 @@ def access_checks(plan: dict[str, Any]) -> dict[str, Any]:
             finally:
                 query.Close()
             for name, mask in (("token_duplicate", 2), ("token_assign", 1),
-                               ("token_adjust", 0x20), ("token_dacl", 0x40000)):
+                               ("token_adjust", 0x20), ("token_dacl", 0x40000),
+                               ("token_setup_query_dacl", 0x60008)):
                 try:
                     token = native.security.OpenProcessToken(process, mask)
                 except native.types.error as exc:
@@ -259,7 +265,8 @@ def access_checks(plan: dict[str, Any]) -> dict[str, Any]:
                     results.append({"access": name, "denied": False})
         finally:
             process.Close()
-        for name, mask in (("process_duplicate", 0x40), ("process_write", 0x20), ("process_dacl", 0x40000)):
+        for name, mask in (("process_duplicate", 0x40), ("process_write", 0x20),
+                           ("process_dacl", 0x40000), ("process_setup_query_dacl", 0x61000)):
             try:
                 process = native.api.OpenProcess(mask, False, pid)
             except native.types.error as exc:

@@ -107,6 +107,16 @@ privileges as unresolved gates. Controlled test-host evidence cannot replace
 production-host evidence, and an incompatible ancestor owner/DACL must stop the
 run without changing preflight or broad machine permissions.
 
+Native run `50699513812` reached the process/token setup boundary after P01
+installation/preflight evidence completed. The Authority process DACL update
+completed, but `OpenProcessToken(..., 0x60008)` returned `winerror=5`.
+`0x60008` requests READ_CONTROL, WRITE_DAC and TOKEN_QUERY. This run proves neither
+that production authentication works nor that administrator membership is enough
+to open or change an Authority token DACL. Correcting it requires explicit evidence
+of target process/token ownership and DACL access, coordinator privilege attributes
+and enabled state, and a separately reviewed run-owned setup mechanism. No privilege
+enablement or machine-wide policy change is authorized by this observation.
+
 This is the native authority protocol, not the future newline-delimited worker
 protocol. Larger inventories are rejected; no undocumented short-path workaround
 or automatic dependency installation is used.

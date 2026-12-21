@@ -184,6 +184,13 @@ Ordinary-CI run `50691532007` then showed a cross-platform dependency: all three
 Windows jobs passed 399 tests, but Ubuntu `win32security` import failed in the
 package-inventory test. The inventory is now separated from Windows-only native
 snapshot metadata so it remains reusable and active on both platforms.
+Native run `50699513812` passed dispatch and 342 fixtures, then reached the
+process/token query-ACL setup. P01 installation/preflight evidence completed, but
+`OpenProcessToken(..., 0x60008)` returned `winerror=5` after the process DACL
+update. The run preserved cleanup evidence and removed both services, five
+accounts and four run roots. It did not establish production authentication or
+native deployment acceptance. This diagnostic run is documented separately from
+the later privilege/permission diagnosis proposed for review.
 
 An earlier separately authorized attempt, [native run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333),
 tested `8952b57830ebc1a908f35c210dd5369c59436026`. Its fixtures passed (283);

@@ -175,6 +175,15 @@ deployment evidence. The correction makes history-complete ordinary test
 checkouts and explicit pinned-commit verification mandatory, and initializes
 extracted script state from coordinator AST assignments. Native acceptance remains
 skipped and disabled for this run.
+Native run [50699513812](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50699513812)
+passed dispatch and all 342 fixtures, then failed at process/token query-ACL setup.
+The retained P01 evidence shows protected installation and pinned/source/preflight
+checks completed. `QueryRights` changed the Authority process DACL before
+`OpenProcessToken(..., 0x60008)` returned access denied `winerror=5`. The current
+evidence records coordinator identity/privilege names, but not privilege enabled
+state or the process/token DACL before/after descriptors. Cleanup removed the
+Authority/Validator services, five accounts and four run roots. These cleanup
+results do not establish deployment acceptance.
 Ordinary-CI run [50691532007](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50691532007)
 then showed a cross-platform test dependency defect: all three Windows jobs passed
 399 tests, but each Ubuntu job reached the pinned inventory test and failed when
