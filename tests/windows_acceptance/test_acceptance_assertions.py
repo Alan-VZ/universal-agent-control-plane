@@ -96,7 +96,8 @@ if ($nativeAssignments.Count -ne 1) { throw 'Expected one actual native source a
 Add-Type -TypeDefinition $Script:NativeCode -ErrorAction Stop
 foreach ($scriptName in @(
     'HistoricalBaseline', 'ApprovedSourceRevision', 'SourceContract',
-    'AdmissionPassed', 'EvidenceInitialized', 'EvidenceInitializationError'
+    'AdmissionPassed', 'EvidenceInitialized', 'EvidenceInitializationError',
+    'SetupDiagnostic'
 )) {
     $matches = @($ast.EndBlock.Statements | Where-Object {
         $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and
@@ -1595,7 +1596,8 @@ $required = @('Test-UacpExecutionAdmission', 'Initialize-UacpEvidenceRoot', 'Set
 $missing = @($required | Where-Object { $topLevel -notcontains $_ })
 $requiredAssignments = @(
     'HistoricalBaseline', 'ApprovedSourceRevision', 'SourceContract',
-    'AdmissionPassed', 'EvidenceInitialized', 'EvidenceInitializationError'
+    'AdmissionPassed', 'EvidenceInitialized', 'EvidenceInitializationError',
+    'SetupDiagnostic'
 )
 $assignmentCounts = @{}
 $missingAssignments = @()
@@ -2917,6 +2919,131 @@ def contract_fixture(tmp_path: Path) -> tuple[dict, Path]:
 def test_complete_contract_fixture_is_eligible_not_native_attestation(contract_fixture: tuple[dict, Path]) -> None:
     raw, root = contract_fixture
     assert assertions.validate_report(raw, root, SHA)["eligible_for_acceptance"]
+
+
+def test_p01_install_evidence_survives_later_process_token_setup_failure(
+    contract_fixture: tuple[dict, Path],
+) -> None:
+    raw, root = contract_fixture
+    raw["setup_diagnostic"] = {
+        "phase": "process_token_query_setup",
+        "process_requested_access": "0x61000",
+        "process_open_succeeded": True,
+        "process_dacl_update_completed": True,
+        "token_requested_access": "0x60008",
+        "token_open_completed": False,
+        "token_open_winerror": 5,
+        "process_handle_acquired": True,
+        "process_handle_close_attempted": True,
+        "process_handle_close_succeeded": True,
+        "token_handle_acquired": False,
+        "token_handle_close_attempted": False,
+        "token_handle_close_succeeded": True,
+        "original_error": "OpenProcessToken query ACL",
+        "diagnostic_evidence_error": None,
+    }
+    raw["journal_errors"] = ["OpenProcessToken query ACL; winerror=5"]
+    raw["production_checkpoint_passed"] = False
+    report = assertions.validate_report(raw, root, SHA)
+    p01 = next(row for row in report["assertions"] if row["id"] == "P01-install")
+    assert p01["outcome"] == "pass"
+    assert not report["eligible_for_acceptance"]
+    assert report["setup_diagnostic"]["phase"] == "process_token_query_setup"
+    assert report["setup_diagnostic"]["process_dacl_update_completed"] is True
+    assert report["setup_diagnostic"]["token_open_completed"] is False
+
+
+@pytest.mark.parametrize("phase", ("missing", "process-open", "process-dacl", "token-open",
+                                  "token-dacl", "diagnostic-retention"))
+def test_process_token_setup_diagnostic_failures_remain_blocked(
+    contract_fixture: tuple[dict, Path], phase: str,
+) -> None:
+    raw, root = contract_fixture
+    raw["journal_errors"] = [f"Native setup phase: {phase}; original setup error preserved"]
+    raw["production_checkpoint_passed"] = False
+    raw["setup_diagnostic"] = {
+        "phase": "process_token_query_setup",
+        "process_requested_access": "0x61000",
+        "process_open_succeeded": phase not in {"missing", "process-open"},
+        "process_open_winerror": 5 if phase == "process-open" else 0,
+        "process_dacl_update_completed": phase not in {"missing", "process-open", "process-dacl"},
+        "process_dacl_update_winerror": 5 if phase == "process-dacl" else 0,
+        "token_requested_access": "0x60008",
+        "token_open_completed": phase not in {"missing", "process-open", "process-dacl", "token-open"},
+        "token_open_winerror": 5 if phase == "token-open" else 0,
+        "token_dacl_update_completed": phase not in {"missing", "process-open", "process-dacl", "token-open", "token-dacl"},
+        "process_handle_acquired": phase not in {"missing", "process-open"},
+        "process_handle_close_attempted": phase not in {"missing", "process-open"},
+        "process_handle_close_succeeded": phase not in {"missing", "process-open"},
+        "token_handle_acquired": phase not in {"missing", "process-open", "process-dacl", "token-open"},
+        "token_handle_close_attempted": phase not in {"missing", "process-open", "process-dacl", "token-open"},
+        "token_handle_close_succeeded": phase not in {"missing", "process-open", "process-dacl", "token-open"},
+        "original_error": "OpenProcessToken query ACL",
+        "diagnostic_evidence_error": "retention failed" if phase == "diagnostic-retention" else None,
+    }
+    report = assertions.validate_report(raw, root, SHA)
+    p01 = next(row for row in report["assertions"] if row["id"] == "P01-install")
+    assert p01["outcome"] == "pass"
+    assert not report["eligible_for_acceptance"]
+
+
+def test_native_probe_reports_privilege_enabled_state_without_changing_it() -> None:
+    probe = (Path(__file__).resolve().parents[0] / "native_probe.py").read_text(encoding="utf-8")
+    assert '"enabled": bool(attributes & 0x2)' in probe
+    assert '"privilege_states": privilege_states' in probe
+
+
+@pytest.mark.parametrize("runtime", ("powershell", "pwsh"))
+def test_query_rights_readback_failure_preserves_intent_separate_from_observation(
+    runtime: str, tmp_path: Path,
+) -> None:
+    executable = shutil.which(runtime)
+    if os.name != "nt" or executable is None:
+        pytest.skip(f"Windows {runtime} runtime is unavailable")
+    source = r"""
+$result = New-Object UacpAcceptanceNative+QueryRightsDiagnosticResult
+$result.processDaclUpdateSucceeded = $true
+$result.processDaclUpdateIntent = 'INTENDED-PROCESS-DACL'
+$result.tokenDaclUpdateSucceeded = $true
+$result.tokenDaclUpdateIntent = 'INTENDED-TOKEN-DACL'
+$result.originalError = 'OpenProcessToken query ACL'
+$result.tokenOpenWinerror = 5
+$result.tokenHandleAcquired = $false
+$result.tokenHandleCloseAttempted = $false
+$result.tokenHandleCloseSucceeded = $false
+$result.diagnosticError = 'token_after=readback unavailable'
+$result | ConvertTo-Json -Depth 10 -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'setup-diagnostic-readback.json') -Encoding utf8
+"""
+    result = run_powershell_helpers(executable, tmp_path, source)
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads((tmp_path / "setup-diagnostic-readback.json").read_text(encoding="utf-8-sig"))
+    assert record["processDaclAfter"] is None
+    assert record["tokenDaclAfter"] is None
+    assert record["processDaclUpdateIntent"] == "INTENDED-PROCESS-DACL"
+    assert record["tokenDaclUpdateIntent"] == "INTENDED-TOKEN-DACL"
+    assert record["originalError"] == "OpenProcessToken query ACL"
+    assert record["tokenOpenWinerror"] == 5
+
+
+def test_query_rights_diagnostic_preserves_original_error_and_partial_setup_evidence() -> None:
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    source = coordinator.read_text(encoding="utf-8")
+    assert "public sealed class QueryRightsDiagnosticResult" in source
+    assert "processDaclUpdateSucceeded" in source
+    assert "tokenOpenWinerror" in source
+    assert "tokenDaclUpdateSucceeded" in source
+    assert "SecurityDescriptorSnapshot" in source
+    assert "ownerGroupDacl" in source
+    assert "processHandleCloseSucceeded" in source
+    assert "tokenHandleCloseSucceeded" in source
+    assert "OpenProcessToken(process,0x60008,out token)" in source
+    assert "processDaclAfter=SecurityDescriptorSnapshot(process)" in source
+    assert "tokenDaclAfter=SecurityDescriptorSnapshot(token)" in source
+    assert "privilegeStates" in source
+    assert "public string[] privilegeStates" in source
+    assert "coordinator_identity" in source
+    assert "authority_identity" in source
 
 
 @pytest.mark.parametrize("mutation", ("missing", "contract-mismatch", "inventory-mismatch"))

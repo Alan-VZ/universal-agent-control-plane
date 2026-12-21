@@ -895,6 +895,16 @@ Never run the coordinator on the laptop, including as a substitute for cloud tes
   refuses Windows-only imports. PR 4 remains open; native acceptance remains
   blocked.
 
+- **Run `50699513812` native process/token setup finding:** Fixtures passed
+  342 tests and P01 installation/source/preflight evidence completed. The native
+  run then failed `Set-UacpQueryPermission` with
+  `OpenProcessToken query ACL; winerror=5` after the process DACL update completed.
+  The retained evidence confirms the coordinator SID/groups and privilege names,
+  but it does not prove privilege enabled state or process/token DACL before/after
+  descriptors. Cleanup removed the two services, five accounts and four run roots.
+  This is a harness/native setup blocker, not evidence that production authentication
+  or generated operations passed.
+
 - Runner: `windows-2025`, x64; record its actual mutable image version.
 - CPython: official NuGet `python` 3.12.10, complete `tools` tree copied beneath
   `C:\Program Files\UACP\Python`. Archive SHA-256:
