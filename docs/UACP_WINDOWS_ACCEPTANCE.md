@@ -1092,6 +1092,31 @@ inheritance bookkeeping), locked-file failure cleanup, and independent
 journal/cleanup/observation retention including preserved errors and nonzero exit.
 Successful synthetic finalization remains contract evidence, not native evidence.
 
+## Temporary evidence lifecycle
+
+The pytest temporary path policy retains only failed local runs and retains at
+most one failed temp base. The supported pytest settings in `pyproject.toml` are:
+
+```toml
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
+```
+
+Successful local acceptance-fixture runs remove their
+session diagnostic directory after result capture. A failed local run keeps that
+bounded diagnostic directory and its manifest for inspection.
+
+When `UACP_TEST_DIAGNOSTICS_BASE` is set for ordinary CI, the diagnostic
+directory is retained for the existing artifact-upload step. GitHub Actions runner
+cleanup remains responsible for removing runner-owned temporary state after
+artifacts are uploaded. The test fixture does not recursively clean unrelated
+UACP temp roots or machine directories.
+
+The native coordinator keeps evidence and cleanup in the disposable runner as
+separate records. It retains bounded native evidence for artifact upload and
+removes run-owned services, accounts and roots during cleanup. Native cleanup
+evidence is never inferred from a successful fixture temp directory.
+
 To run only these harmless helper cases:
 
 ```powershell

@@ -1282,6 +1282,77 @@ def build_diagnostic_manifest(
             )}
 
 
+def finish_diagnostic_retention(directory: Path, *, retain: bool) -> None:
+    """Keep bounded evidence for failures/CI; remove only the session diagnostic directory on local success."""
+    if retain:
+        return
+    if directory.exists():
+        shutil.rmtree(directory)
+
+
+def test_diagnostic_directory_cleanup_distinguishes_success_from_failure(tmp_path: Path) -> None:
+    successful = tmp_path / "successful-run"
+    successful.mkdir()
+    (successful / "manifest.json").write_text("{}\n", encoding="utf-8")
+    finish_diagnostic_retention(successful, retain=False)
+    assert not successful.exists()
+
+    failed = tmp_path / "failed-run"
+    failed.mkdir()
+    (failed / "manifest.json").write_text("{}\n", encoding="utf-8")
+    finish_diagnostic_retention(failed, retain=True)
+    assert (failed / "manifest.json").read_text(encoding="utf-8") == "{}\n"
+
+
+def finalize_diagnostic_directory(
+    directory: Path,
+    expected: list[DiagnosticIdentity],
+    retention_errors: list[str],
+) -> tuple[bool, str | None]:
+    entries = []
+    for path in sorted(directory.glob("*.entry.json")):
+        try:
+            entries.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError) as error:
+            retention_errors.append(f"Cannot read {path.name}: {error}")
+    try:
+        manifest = build_diagnostic_manifest(expected, entries)
+        manifest["retention_errors"] = list(retention_errors)
+        (directory / "manifest.json").write_text(
+            json.dumps(manifest, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        if retention_errors or manifest["identity_issues"]:
+            return False, "Diagnostic retention failed: " + json.dumps({
+                "errors": retention_errors,
+                "identity_issues": manifest["identity_issues"],
+            })
+        return True, None
+    except BaseException as error:
+        return False, f"Diagnostic retention failed: {error}"
+
+
+@pytest.mark.parametrize("finalization_error", (False, True))
+def test_diagnostic_finalization_failure_retains_directory_independent_of_test_failures(
+    tmp_path: Path, finalization_error: bool,
+) -> None:
+    directory = tmp_path / "diagnostic"
+    directory.mkdir()
+    (directory / "manifest.json").write_text("{}\n", encoding="utf-8")
+    pytest_failed_count = 0
+    finalization_succeeded, finalization_error_text = finalize_diagnostic_directory(
+        directory,
+        expected=[],
+        retention_errors=["injected finalization failure"] if finalization_error else [],
+    )
+    retain = (
+        finalization_succeeded is False
+        or pytest_failed_count > 0
+    )
+    finish_diagnostic_retention(directory, retain=retain)
+    assert (directory / "manifest.json").exists() is retain
+
+
 @pytest.fixture(scope="session", autouse=True)
 def ordinary_diagnostic_retention(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory,
@@ -1311,23 +1382,20 @@ def ordinary_diagnostic_retention(
     try:
         yield directory
     finally:
-        entries = []
-        try:
-            for path in sorted(directory.glob("*.entry.json")):
-                try:
-                    entries.append(json.loads(path.read_text(encoding="utf-8")))
-                except (OSError, json.JSONDecodeError) as error:
-                    _retention_errors.append(f"Cannot read {path.name}: {error}")
-            manifest = build_diagnostic_manifest(expected, entries)
-            manifest["retention_errors"] = list(_retention_errors)
-            (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-            if _retention_errors or manifest["identity_issues"]:
-                pytest.fail("Diagnostic retention failed: " + json.dumps({
-                    "errors": _retention_errors, "identity_issues": manifest["identity_issues"],
-                }), pytrace=False)
-        finally:
-            _diagnostic_directory = None
-            _retention_errors.clear()
+        finalization_succeeded, finalization_error = finalize_diagnostic_directory(
+            directory,
+            expected,
+            _retention_errors,
+        )
+        _diagnostic_directory = None
+        retain = (
+            "UACP_TEST_DIAGNOSTICS_BASE" in os.environ
+            or request.session.testsfailed > 0
+            or not finalization_succeeded
+        )
+        finish_diagnostic_retention(directory, retain=retain)
+        if finalization_error is not None:
+            pytest.fail(finalization_error, pytrace=False)
 
 
 def retain_diagnostic_records(
