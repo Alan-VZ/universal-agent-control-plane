@@ -2827,7 +2827,7 @@ def test_pinned_source_resolver_shallow_local_remote_positive(tmp_path: Path) ->
         capture_output=True, text=True, timeout=30, check=True,
     )
     parent = subprocess.check_output(
-        ["git", "-C", str(root), "rev-parse", "HEAD^"],
+        ["git", "-C", str(root), "rev-parse", f"{APPROVED_SOURCE_REVISION}^"],
         text=True,
     ).strip()
     subprocess.run(
