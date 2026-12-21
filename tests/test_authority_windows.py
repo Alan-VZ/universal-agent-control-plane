@@ -898,3 +898,351 @@ def test_preflight_rejects_direct_record_reads_even_without_write_permission(tmp
     with pytest.raises(AuthorityError, match="direct read rights"):
         native.protected_path(path, {"S-1-5-18"}, readers={"S-1-5-18"})
     assert path.read_bytes() == b"harmless"
+
+
+def _kernel_descriptor(owner: str, group: str, aces: list[tuple[tuple[int, int], int, str]]) -> tuple[Mock, Mock]:
+    descriptor = Mock()
+    descriptor.GetSecurityDescriptorOwner.return_value = owner
+    descriptor.GetSecurityDescriptorGroup.return_value = group
+    dacl = Mock()
+    dacl.GetAceCount.return_value = len(aces)
+    dacl.GetAce.side_effect = aces.__getitem__
+    descriptor.GetSecurityDescriptorDacl.return_value = dacl
+    return descriptor, dacl
+
+
+def test_authority_startup_query_setup_is_exact_and_idempotent(tmp_path: Path) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+    from universal_agent_control_plane.authority_models import AuthorityConfig, AuthorityPolicy
+
+    config = AuthorityConfig(
+        state_root=str(tmp_path),
+        install_root=str(tmp_path / "install"),
+        authority_sid="S-1-5-80-104",
+        validator_sid="S-1-5-80-103",
+        submitter_sids=["S-1-5-21-101"],
+        reviewer_sids=["S-1-5-21-102"],
+        validator_toolchain_digest="sha256:" + "0" * 64,
+        policy=AuthorityPolicy(version="fixture"),
+    )
+    native = object.__new__(WindowsSecurity)
+    native.api = Mock()
+    native.security = Mock()
+    native.types = SimpleNamespace(error=OSError)
+    native.api.GetCurrentProcessId.return_value = 4242
+    native.current_sid = Mock(return_value=config.authority_sid)
+    process = Mock()
+    token = Mock()
+    native.api.OpenProcess.return_value = process
+    native.security.OpenProcessToken.return_value = token
+    native.security.ConvertSidToStringSid.side_effect = lambda sid: sid
+    native.security.ConvertStringSidToSid.side_effect = lambda sid: sid
+
+    recipients = [
+        config.validator_sid,
+        config.submitter_sids[0],
+        config.reviewer_sids[0],
+    ]
+    process_before, process_before_dacl = _kernel_descriptor(
+        "S-1-5-18",
+        "S-1-5-18",
+        [],
+    )
+    process_after, _ = _kernel_descriptor(
+        "S-1-5-18",
+        "S-1-5-18",
+        [((0, 0), 0x1000, sid) for sid in recipients],
+    )
+    token_before, token_before_dacl = _kernel_descriptor(
+        "S-1-5-18",
+        "S-1-5-18",
+        [],
+    )
+    token_after, _ = _kernel_descriptor(
+        "S-1-5-18",
+        "S-1-5-18",
+        [((0, 0), 0x8, sid) for sid in recipients],
+    )
+    native.security.GetSecurityInfo.side_effect = [
+        process_before,
+        process_after,
+        token_before,
+        token_after,
+    ]
+
+    evidence = native.configure_authority_query_access(config)
+
+    assert evidence["status"] == "passed"
+    assert evidence["authority_pid"] == 4242
+    assert evidence["recipient_sids"] == recipients
+    assert process_before_dacl.AddAccessAllowedAce.call_count == len(recipients)
+    assert token_before_dacl.AddAccessAllowedAce.call_count == len(recipients)
+    assert native.security.SetSecurityInfo.call_count == 2
+    process.Close.assert_called_once_with()
+    token.Close.assert_called_once_with()
+    retained = json.loads((tmp_path / "authority-query-setup.json").read_text(encoding="utf-8"))
+    assert retained["status"] == "passed"
+    assert retained["process"]["granted_access"] == hex(windows.PROCESS_QUERY_LIMITED_INFORMATION)
+    assert retained["token"]["granted_access"] == hex(windows.TOKEN_QUERY)
+
+
+def test_authority_startup_query_setup_is_idempotent_for_exact_existing_aces() -> None:
+    native = object.__new__(WindowsSecurity)
+    native.security = Mock()
+    native.security.ConvertSidToStringSid.side_effect = lambda sid: sid
+    native.security.ConvertStringSidToSid.side_effect = lambda sid: sid
+    recipients = ["S-1-5-80-103", "S-1-5-21-101", "S-1-5-21-102"]
+    dacl = Mock()
+    dacl.GetAceCount.return_value = len(recipients)
+    dacl.GetAce.side_effect = [
+        ((0, 0), 0x1000, sid) for sid in recipients
+    ].__getitem__
+
+    added = native._ensure_query_dacl(dacl, recipients, 0x1000, "Authority process")
+
+    assert added == []
+    dacl.AddAccessAllowedAce.assert_not_called()
+
+
+def test_authority_startup_query_setup_rejects_broad_existing_ace(tmp_path: Path) -> None:
+    from universal_agent_control_plane.authority_models import AuthorityConfig, AuthorityPolicy
+
+    config = AuthorityConfig(
+        state_root=str(tmp_path),
+        install_root=str(tmp_path / "install"),
+        authority_sid="S-1-5-80-104",
+        validator_sid="S-1-5-80-103",
+        submitter_sids=["S-1-5-21-101"],
+        reviewer_sids=["S-1-5-21-102"],
+        validator_toolchain_digest="sha256:" + "0" * 64,
+        policy=AuthorityPolicy(version="fixture"),
+    )
+    native = object.__new__(WindowsSecurity)
+    native.api = Mock()
+    native.security = Mock()
+    native.types = SimpleNamespace(error=OSError)
+    native.api.GetCurrentProcessId.return_value = 4242
+    native.current_sid = Mock(return_value=config.authority_sid)
+    process = Mock()
+    native.api.OpenProcess.return_value = process
+    native.security.ConvertSidToStringSid.side_effect = lambda sid: sid
+    native.security.ConvertStringSidToSid.side_effect = lambda sid: sid
+    process_before, process_dacl = _kernel_descriptor(
+        "S-1-5-18",
+        "S-1-5-18",
+        [((0, 0), 0x1F0FFF, config.submitter_sids[0])],
+    )
+    native.security.GetSecurityInfo.return_value = process_before
+
+    with pytest.raises(AuthorityError, match="broader or different rights"):
+        native.configure_authority_query_access(config)
+
+    process.Close.assert_called_once_with()
+    native.security.SetSecurityInfo.assert_not_called()
+    retained = json.loads((tmp_path / "authority-query-setup.json").read_text(encoding="utf-8"))
+    assert retained["status"] == "failed"
+    assert "broader or different rights" in retained["error"]
+
+
+def test_authority_startup_query_setup_rejects_broad_inherited_allowed_ace(tmp_path: Path) -> None:
+    from universal_agent_control_plane.authority_models import AuthorityConfig, AuthorityPolicy
+
+    config = AuthorityConfig(
+        state_root=str(tmp_path),
+        install_root=str(tmp_path / "install"),
+        authority_sid="S-1-5-80-104",
+        validator_sid="S-1-5-80-103",
+        submitter_sids=["S-1-5-21-101"],
+        reviewer_sids=["S-1-5-21-102"],
+        validator_toolchain_digest="sha256:" + "0" * 64,
+        policy=AuthorityPolicy(version="fixture"),
+    )
+    native = object.__new__(WindowsSecurity)
+    native.api = Mock()
+    native.security = Mock()
+    native.types = SimpleNamespace(error=OSError)
+    native.api.GetCurrentProcessId.return_value = 4242
+    native.current_sid = Mock(return_value=config.authority_sid)
+    process = Mock()
+    native.api.OpenProcess.return_value = process
+    native.security.ConvertSidToStringSid.side_effect = lambda sid: sid
+    native.security.ConvertStringSidToSid.side_effect = lambda sid: sid
+    process_before, _ = _kernel_descriptor(
+        "S-1-5-18",
+        "S-1-5-18",
+        [((0, 19), 0x1F0FFF, config.submitter_sids[0])],
+    )
+    native.security.GetSecurityInfo.return_value = process_before
+
+    with pytest.raises(AuthorityError, match="inherited or flagged ACE"):
+        native.configure_authority_query_access(config)
+
+    process.Close.assert_called_once_with()
+    native.security.SetSecurityInfo.assert_not_called()
+    retained = json.loads((tmp_path / "authority-query-setup.json").read_text(encoding="utf-8"))
+    assert retained["status"] == "failed"
+    assert "inherited or flagged ACE" in retained["error"]
+
+
+def test_authority_startup_query_setup_rejects_lost_unrelated_ace_and_owner_change() -> None:
+    native = object.__new__(WindowsSecurity)
+    before = {
+        "owner_sid": "S-1-5-18",
+        "group_sid": "S-1-5-18",
+        "aces": [
+            {"type": 0, "flags": 0, "mask": 0x1F01FF, "sid": "S-1-5-18"},
+            {"type": 0, "flags": 0, "mask": 0x1000, "sid": "S-1-5-21-101"},
+        ],
+    }
+    lost_ace = {
+        "owner_sid": "S-1-5-18",
+        "group_sid": "S-1-5-18",
+        "aces": [
+            {"type": 0, "flags": 0, "mask": 0x1000, "sid": "S-1-5-21-101"},
+        ],
+    }
+    with pytest.raises(AuthorityError, match="changed beyond exact query ACE additions"):
+        native._validate_descriptor_preservation(
+            before,
+            lost_ace,
+            ["S-1-5-21-101"],
+            0x1000,
+            [],
+            "Authority process",
+        )
+
+    changed_owner = {
+        "owner_sid": "S-1-5-21-101",
+        "group_sid": "S-1-5-18",
+        "aces": list(before["aces"]),
+    }
+    with pytest.raises(AuthorityError, match="owner changed"):
+        native._validate_descriptor_preservation(
+            before,
+            changed_owner,
+            ["S-1-5-21-101"],
+            0x1000,
+            [],
+            "Authority process",
+        )
+
+    changed_group = {
+        "owner_sid": "S-1-5-18",
+        "group_sid": "S-1-5-21-101",
+        "aces": list(before["aces"]),
+    }
+    with pytest.raises(AuthorityError, match="group changed"):
+        native._validate_descriptor_preservation(
+            before,
+            changed_group,
+            ["S-1-5-21-101"],
+            0x1000,
+            [],
+            "Authority process",
+        )
+
+
+def test_authority_startup_query_setup_preserves_unrelated_aces() -> None:
+    native = object.__new__(WindowsSecurity)
+    before = {
+        "owner_sid": "S-1-5-18",
+        "group_sid": "S-1-5-18",
+        "aces": [
+            {"type": 0, "flags": 0, "mask": 0x1F01FF, "sid": "S-1-5-18"},
+            {"type": 0, "flags": 0, "mask": 0x1F01FF, "sid": "S-1-5-32-544"},
+        ],
+    }
+    after = {
+        "owner_sid": "S-1-5-18",
+        "group_sid": "S-1-5-18",
+        "aces": [
+            {"type": 0, "flags": 0, "mask": 0x1F01FF, "sid": "S-1-5-18"},
+            {"type": 0, "flags": 0, "mask": 0x1F01FF, "sid": "S-1-5-32-544"},
+            {"type": 0, "flags": 0, "mask": 0x1000, "sid": "S-1-5-21-101"},
+        ],
+    }
+    native._validate_descriptor_preservation(
+        before,
+        after,
+        ["S-1-5-21-101"],
+        0x1000,
+        ["S-1-5-21-101"],
+        "Authority process",
+    )
+
+
+def test_authority_startup_query_setup_records_readback_failure(tmp_path: Path) -> None:
+    from universal_agent_control_plane.authority_models import AuthorityConfig, AuthorityPolicy
+
+    config = AuthorityConfig(
+        state_root=str(tmp_path),
+        install_root=str(tmp_path / "install"),
+        authority_sid="S-1-5-80-104",
+        validator_sid="S-1-5-80-103",
+        submitter_sids=["S-1-5-21-101"],
+        reviewer_sids=["S-1-5-21-102"],
+        validator_toolchain_digest="sha256:" + "0" * 64,
+        policy=AuthorityPolicy(version="fixture"),
+    )
+    native = object.__new__(WindowsSecurity)
+    native.api = Mock()
+    native.security = Mock()
+    native.types = SimpleNamespace(error=OSError)
+    native.api.GetCurrentProcessId.return_value = 4242
+    native.current_sid = Mock(return_value=config.authority_sid)
+    process = Mock()
+    token = Mock()
+    native.api.OpenProcess.return_value = process
+    native.security.OpenProcessToken.return_value = token
+    native.security.ConvertSidToStringSid.side_effect = lambda sid: sid
+    native.security.ConvertStringSidToSid.side_effect = lambda sid: sid
+
+    process_before, process_dacl = _kernel_descriptor("S-1-5-18", "S-1-5-18", [])
+    process_after, _ = _kernel_descriptor(
+        "S-1-5-18",
+        "S-1-5-18",
+        [((0, 0), 0x1000, config.submitter_sids[0])],
+    )
+    token_before, token_dacl = _kernel_descriptor("S-1-5-18", "S-1-5-18", [])
+    native.security.GetSecurityInfo.side_effect = [
+        process_before,
+        OSError("fixture readback unavailable"),
+    ]
+
+    with pytest.raises(AuthorityError, match="process/token query setup failed"):
+        native.configure_authority_query_access(config)
+
+    process.Close.assert_called_once_with()
+    retained = json.loads((tmp_path / "authority-query-setup.json").read_text(encoding="utf-8"))
+    assert retained["status"] == "failed"
+    assert "readback unavailable" in retained["error"]
+
+
+def test_authority_startup_runs_query_setup_before_listener_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    sequence: list[str] = []
+    config = Mock()
+    native = Mock(spec=WindowsSecurity)
+    native.errors.return_value = nullcontext()
+    native.configure_authority_query_access.side_effect = lambda _config: sequence.append("setup")
+
+    monkeypatch.setattr(windows, "load_config", lambda: config)
+    monkeypatch.setattr(windows, "WindowsSecurity", Mock(return_value=native))
+    monkeypatch.setattr(
+        windows,
+        "verify_deployment",
+        lambda _config, _native, _role, require_identity: sequence.append("verify"),
+    )
+    monkeypatch.setattr(windows, "AuthorityStore", Mock(return_value=Mock()))
+    monkeypatch.setattr(windows, "AuthorityApplication", Mock(return_value=Mock()))
+
+    def listen(_config: Any, _application: Any, _channel: str, _stop: threading.Event) -> None:
+        sequence.append("listen")
+
+    monkeypatch.setattr(windows, "_listen", listen)
+
+    stop = threading.Event()
+    windows.run_authority(stop)
+
+    assert sequence.index("setup") < sequence.index("listen")

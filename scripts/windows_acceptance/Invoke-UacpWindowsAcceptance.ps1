@@ -295,7 +295,7 @@ public static class UacpAcceptanceNative {
         return new RawSecurityDescriptor(bytes,0).GetSddlForm(AccessControlSections.Owner |
             AccessControlSections.Group | AccessControlSections.Access);
     }
-    public static QueryRightsDiagnosticResult QueryRightsDiagnostic(int pid,string[] sids) {
+    public static QueryRightsDiagnosticResult QueryRightsObservation(int pid) {
         var result=new QueryRightsDiagnosticResult {
             pid=pid, processRequestedAccess=0x61000, tokenRequestedAccess=0x60008
         };
@@ -304,46 +304,26 @@ public static class UacpAcceptanceNative {
             process=OpenProcess(0x61000,false,pid);
             if(process==IntPtr.Zero) {
                 result.processOpenWinerror=Marshal.GetLastWin32Error();
-                result.originalError="OpenProcess query ACL";
                 return result;
             }
             result.processOpenSucceeded=true;
             result.processHandleAcquired=true;
             try { result.processDaclBefore=SecurityDescriptorSnapshot(process); }
             catch(Exception error) { result.diagnosticError="process_before="+error.Message; }
-            try {
-                result.processDaclUpdateIntent=AddQuery(process,0x1000,sids);
-                result.processDaclUpdateSucceeded=true;
-                result.processDaclAfter=null;
-                try { result.processDaclAfter=SecurityDescriptorSnapshot(process); }
-                catch(Exception error) { result.diagnosticError=(result.diagnosticError==null ? "" : result.diagnosticError+"; ")+"process_after="+error.Message; }
-            } catch(Exception error) {
-                result.processDaclUpdateWinerror=(error is Win32Exception) ? ((Win32Exception)error).NativeErrorCode : Marshal.GetLastWin32Error();
-                result.originalError="SetKernelObjectSecurity process query-only";
-                return result;
-            }
+            try { result.processDaclAfter=SecurityDescriptorSnapshot(process); }
+            catch(Exception error) { result.diagnosticError=(result.diagnosticError==null ? "" : result.diagnosticError+"; ")+"process_after="+error.Message; }
             if(!OpenProcessToken(process,0x60008,out token)) {
                 result.tokenOpenWinerror=Marshal.GetLastWin32Error();
-                result.originalError="OpenProcessToken query ACL";
                 return result;
             }
             result.tokenOpenSucceeded=true;
             result.tokenHandleAcquired=true;
             try { result.tokenDaclBefore=SecurityDescriptorSnapshot(token); }
             catch(Exception error) { result.diagnosticError=(result.diagnosticError==null ? "" : result.diagnosticError+"; ")+"token_before="+error.Message; }
-            try {
-                result.tokenDaclUpdateIntent=AddQuery(token,8,sids);
-                result.tokenDaclUpdateSucceeded=true;
-                result.tokenDaclAfter=null;
-                try { result.tokenDaclAfter=SecurityDescriptorSnapshot(token); }
-                catch(Exception error) { result.diagnosticError=(result.diagnosticError==null ? "" : result.diagnosticError+"; ")+"token_after="+error.Message; }
-            } catch(Exception error) {
-                result.tokenDaclUpdateWinerror=(error is Win32Exception) ? ((Win32Exception)error).NativeErrorCode : Marshal.GetLastWin32Error();
-                result.originalError="SetKernelObjectSecurity token query-only";
-            }
+            try { result.tokenDaclAfter=SecurityDescriptorSnapshot(token); }
+            catch(Exception error) { result.diagnosticError=(result.diagnosticError==null ? "" : result.diagnosticError+"; ")+"token_after="+error.Message; }
         } catch(Exception error) {
             result.diagnosticError=(result.diagnosticError==null ? "" : result.diagnosticError+"; ")+error.Message;
-            if(string.IsNullOrEmpty(result.originalError)) result.originalError="QueryRights diagnostic failed";
         } finally {
             if(token!=IntPtr.Zero) {
                 result.tokenHandleCloseAttempted=true;
@@ -1109,6 +1089,40 @@ function Invoke-UacpProbe {
     return Receive-UacpProbe -Probe (Start-UacpProbe -Role $Role -Plan $Plan)
 }
 
+function Capture-UacpStartupQueryEvidence {
+    <#.SYNOPSIS Retains Authority startup query evidence even when no live process remains. #>
+    param([Parameter(Mandatory = $true)][string]$OriginalError)
+    $Script:SetupDiagnostic.phase = 'authority_service_owned_query_setup'
+    $Script:SetupDiagnostic.original_error = $OriginalError
+    $source = Join-Path $Script:StateRoot 'authority-query-setup.json'
+    $retained = Join-Path $EvidenceRoot 'authority-query-setup.json'
+    $serviceEvidence = $null
+    if (Test-Path -LiteralPath $source) {
+        try {
+            Copy-Item -LiteralPath $source -Destination $retained -Force -ErrorAction Stop
+            $serviceEvidence = Get-Content -LiteralPath $source -Raw -ErrorAction Stop |
+                ConvertFrom-Json -ErrorAction Stop
+        } catch {
+            $serviceEvidence = @{
+                status = 'unavailable'
+                error = 'Startup query evidence retention failed: ' + $_.Exception.Message
+            }
+        }
+    } else {
+        $serviceEvidence = @{
+            status = 'unavailable'
+            error = 'Authority startup query evidence file was not retained'
+        }
+    }
+    $Script:SetupDiagnostic.service_setup_evidence = $serviceEvidence
+    try {
+        Write-UacpJson -Path (Join-Path $EvidenceRoot 'query-permissions.json') -Value $Script:SetupDiagnostic
+    } catch {
+        $Script:SetupDiagnostic.diagnostic_evidence_error = $_.Exception.Message
+        $Script:Journal.errors += 'Setup diagnostic evidence retention failed: ' + $_.Exception.Message
+    }
+}
+
 function Start-UacpService {
     <#.SYNOPSIS Starts an owned SCM service and requires a live process within sixty seconds. #>
     [CmdletBinding(SupportsShouldProcess)]
@@ -1141,19 +1155,31 @@ function Stop-UacpService {
     }
 }
 
-function Set-UacpQueryPermission {
-    <#.SYNOPSIS Grants only query rights to declared clients on this Authority process/token. #>
+function Observe-UacpQuerySetup {
+    <#.SYNOPSIS Observes the service-owned Authority query setup without changing DACLs. #>
     [CmdletBinding(SupportsShouldProcess)]
     param()
     $state = [UacpAcceptanceNative]::State('UACPAuthority')
-    $token = [UacpAcceptanceNative]::Observe([int]$state.pid)
-    $coordinator = [UacpAcceptanceNative]::Observe(0)
-    if ($token.sid -ne $Script:Identities.authority) { throw 'Authority service process has wrong SID' }
-    if ($PSCmdlet.ShouldProcess($state.pid, 'Set declared process/token query-only DACLs')) {
-        $clients = @($Script:Identities.consumer, $Script:Identities.other, $Script:Identities.reviewer, $Script:Identities.reviewer_other, $Script:Identities.validator)
-        $nativeDiagnostic = [UacpAcceptanceNative]::QueryRightsDiagnostic([int]$state.pid, $clients)
+    if ($state.pid -eq 0) { throw 'Authority service process is not running' }
+    if ($PSCmdlet.ShouldProcess($state.pid, 'Observe service-owned process/token query setup')) {
+        $authority = [UacpAcceptanceNative]::Observe([int]$state.pid)
+        $coordinator = [UacpAcceptanceNative]::Observe(0)
+        if ($authority.sid -ne $Script:Identities.authority) { throw 'Authority service process has wrong SID' }
+        $nativeDiagnostic = [UacpAcceptanceNative]::QueryRightsObservation([int]$state.pid)
+        $serviceEvidencePath = Join-Path $Script:StateRoot 'authority-query-setup.json'
+        $serviceEvidence = $null
+        if (Test-Path -LiteralPath $serviceEvidencePath) {
+            try {
+                $serviceEvidence = Get-Content -LiteralPath $serviceEvidencePath -Raw -ErrorAction Stop |
+                    ConvertFrom-Json -ErrorAction Stop
+            } catch {
+                $nativeDiagnostic.diagnosticError = 'service_evidence=' + $_.Exception.Message
+            }
+        } else {
+            $nativeDiagnostic.diagnosticError = 'service_evidence=retention file unavailable'
+        }
         $Script:SetupDiagnostic = [ordered]@{
-            phase = 'process_token_query_setup'
+            phase = 'authority_service_owned_query_setup'
             coordinator_identity = @{
                 pid = $coordinator.pid
                 sid = $coordinator.sid
@@ -1161,10 +1187,10 @@ function Set-UacpQueryPermission {
                 privilege_states = $coordinator.privilegeStates
             }
             authority_identity = @{
-                pid = $token.pid
-                sid = $token.sid
-                groups = $token.groups
-                privilege_states = $token.privilegeStates
+                pid = $authority.pid
+                sid = $authority.sid
+                groups = $authority.groups
+                privilege_states = $authority.privilegeStates
             }
             process_requested_access = '0x61000'
             process_open_succeeded = $nativeDiagnostic.processOpenSucceeded
@@ -1192,6 +1218,7 @@ function Set-UacpQueryPermission {
             token_handle_close_winerror = $nativeDiagnostic.tokenHandleCloseWinerror
             original_error = $nativeDiagnostic.originalError
             diagnostic_error = $nativeDiagnostic.diagnosticError
+            service_setup_evidence = $serviceEvidence
         }
         try {
             Write-UacpJson -Path (Join-Path $EvidenceRoot 'query-permissions.json') -Value $Script:SetupDiagnostic
@@ -1199,17 +1226,16 @@ function Set-UacpQueryPermission {
             $Script:SetupDiagnostic.diagnostic_evidence_error = $_.Exception.Message
             $Script:Journal.errors += 'Setup diagnostic evidence retention failed: ' + $_.Exception.Message
         }
-        $success = $Script:SetupDiagnostic.process_dacl_update_completed -and
-            $Script:SetupDiagnostic.token_open_completed -and
-            $Script:SetupDiagnostic.token_dacl_update_completed
+        $servicePassed = $null -ne $serviceEvidence -and $serviceEvidence.status -eq 'passed'
+        $success = $Script:SetupDiagnostic.process_open_succeeded -and
+            $Script:SetupDiagnostic.process_handle_close_succeeded -and $servicePassed
         if (-not $success) {
-            $nativeError = if ($Script:SetupDiagnostic.token_open_winerror) { $Script:SetupDiagnostic.token_open_winerror }
-                           elseif ($Script:SetupDiagnostic.process_dacl_update_winerror) { $Script:SetupDiagnostic.process_dacl_update_winerror }
-                           elseif ($Script:SetupDiagnostic.token_dacl_update_winerror) { $Script:SetupDiagnostic.token_dacl_update_winerror }
-                           elseif ($Script:SetupDiagnostic.process_open_winerror) { $Script:SetupDiagnostic.process_open_winerror }
+            $nativeError = if ($Script:SetupDiagnostic.process_open_winerror) { $Script:SetupDiagnostic.process_open_winerror }
+                           elseif ($serviceEvidence -and $serviceEvidence.winerror) { $serviceEvidence.winerror }
                            else { $null }
-            $message = if ($Script:SetupDiagnostic.original_error) { $Script:SetupDiagnostic.original_error }
-                       else { 'Native process/token query setup failed' }
+            $message = if ($serviceEvidence -and $serviceEvidence.error) { $serviceEvidence.error }
+                       elseif ($Script:SetupDiagnostic.original_error) { $Script:SetupDiagnostic.original_error }
+                       else { 'Authority service-owned process/token query setup failed' }
             if ($null -ne $nativeError) { $message += '; winerror=' + $nativeError }
             throw $message
         }
@@ -1442,10 +1468,10 @@ try {
     }
     Add-UacpObservation -Id P01-install -Passed ([bool]$installation.preflight.ready -and $sourceMatches -and $installation.source.version.StartsWith('3.12.10')) -Proof @{ source = $installation.source; deployment = @{ preflight = $installation.preflight; owners_dacls = $descriptors; expected_source = $expectedSource; approved_source = $approvedSource; wheel_sha256 = $projectHash; configuration = $config; image = $env:ImageVersion; coordinator_token = $coordinator }; source_contract = $Script:SourceContract }
     foreach ($credential in $Script:Credentials.Values) { Enable-LocalUser -Name $credential.UserName -ErrorAction Stop }
-    $authority = Start-UacpService -Name UACPAuthority
-    $Script:SetupDiagnostic.phase = 'process_token_query_setup'
+    $Script:SetupDiagnostic.phase = 'authority_service_owned_query_setup'
     $Script:ActiveAssertion = 'native_query_setup'
-    Set-UacpQueryPermission
+    $authority = Start-UacpService -Name UACPAuthority
+    Observe-UacpQuerySetup
     $validator = Start-UacpService -Name UACPValidator
     foreach ($pair in @(@('authority', $authority.pid), @('validator', $validator.pid))) {
         $token = [UacpAcceptanceNative]::Observe([int]$pair[1])
@@ -1558,7 +1584,7 @@ try {
     $fakeResult = Receive-UacpProbe -Probe $fake
     Add-UacpObservation -Id P06-server-identity -Passed ($forged.data.reply.stage -eq 'server_identity' -and $forged.data.reply.detail -ceq 'Named-pipe server has an unexpected Windows identity' -and -not $forged.data.reply.request_sent -and $fakeResult.data.candidate_bytes_received -eq 0) -Proof @{ token = $forged.token; ipc = @($forged.data, $fakeResult.data); scm = @{ state = [UacpAcceptanceNative]::State('UACPAuthority'); fake_query_descriptors = $fakeDescriptors } }
     Add-UacpObservation -Id P06-squat -Passed $squatFailed -Proof @{ token = $fakeResult.token; scm = [UacpAcceptanceNative]::State('UACPAuthority') }
-    Start-UacpService -Name UACPAuthority | Out-Null; Set-UacpQueryPermission
+    Start-UacpService -Name UACPAuthority | Out-Null
     Start-UacpService -Name UACPValidator | Out-Null
     $Script:ActiveAssertion = 'P06-restart'
     $restart = Invoke-UacpProbe -Role consumer -Plan @{ action = 'request'; channel = 'submission'; request = @{ operation = 'status'; candidate_id = $candidateId }; expect = 'accepted' }
@@ -1569,7 +1595,7 @@ try {
     $validatorOutput = Join-Path $Script:ScratchRoot 'validator\controlled.json'
     [UacpAcceptanceNative]::Configure('UACPAuthority', ('"' + $Script:Python + '" -I -B "' + (Join-Path $Script:HelperRoot 'native_service_host.py') + '" authority --control "' + $Script:AuthorityControl + '" --output "' + $Script:TracePath + '"'))
     [UacpAcceptanceNative]::Configure('UACPValidator', ('"' + $Script:Python + '" -I -B "' + (Join-Path $Script:HelperRoot 'native_service_host.py') + '" validator --control "' + $validatorControl + '" --output "' + $validatorOutput + '"'))
-    Start-UacpService -Name UACPAuthority | Out-Null; Set-UacpQueryPermission
+    Start-UacpService -Name UACPAuthority | Out-Null
     Start-UacpService -Name UACPValidator | Out-Null
     $Script:ActiveAssertion = 'N03-challenge-replay'
     $binding = Invoke-UacpProbe -Role reviewer -Plan @{ action = 'review'; candidate_id = $candidateId }
@@ -1619,8 +1645,9 @@ catch {
     Write-Error -Message $message -ErrorAction Continue
     $Script:Journal.errors += $message
     if ($Script:ActiveAssertion -eq 'native_query_setup') {
-        $Script:SetupDiagnostic.phase = 'process_token_query_setup'
+        $Script:SetupDiagnostic.phase = 'authority_service_owned_query_setup'
         $Script:SetupDiagnostic.original_error = $message
+        Capture-UacpStartupQueryEvidence -OriginalError $message
     }
     if ($Script:Rows.ContainsKey($Script:ActiveAssertion) -and $Script:Rows[$Script:ActiveAssertion].outcome -ne 'fail') {
         $blocked = $message -match 'blocked|[Hh]arness|[Cc]ontrolled.*coordination|remaining.*budget|winerror=(1314|1385)' -or -not $AuthorizeRunnerProvisioning

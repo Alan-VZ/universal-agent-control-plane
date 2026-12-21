@@ -1451,7 +1451,10 @@ def run_powershell_helpers(
     executable: str, root: Path, command: str, *, finalization: bool = False,
     initialize_native: bool = True, script_file: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    functions = "Write-UacpJson,Set-UacpProtection,Initialize-UacpEvidenceRoot,Test-UacpExecutionAdmission"
+    functions = (
+        "Write-UacpJson,Set-UacpProtection,Initialize-UacpEvidenceRoot,"
+        "Test-UacpExecutionAdmission,Capture-UacpStartupQueryEvidence"
+    )
     if finalization:
         functions += ",Save-UacpJournal,Save-UacpFinalEvidence"
     environment = {
@@ -2926,10 +2929,10 @@ def test_p01_install_evidence_survives_later_process_token_setup_failure(
 ) -> None:
     raw, root = contract_fixture
     raw["setup_diagnostic"] = {
-        "phase": "process_token_query_setup",
+        "phase": "authority_service_owned_query_setup",
         "process_requested_access": "0x61000",
         "process_open_succeeded": True,
-        "process_dacl_update_completed": True,
+        "process_dacl_update_completed": False,
         "token_requested_access": "0x60008",
         "token_open_completed": False,
         "token_open_winerror": 5,
@@ -2941,6 +2944,10 @@ def test_p01_install_evidence_survives_later_process_token_setup_failure(
         "token_handle_close_succeeded": True,
         "original_error": "OpenProcessToken query ACL",
         "diagnostic_evidence_error": None,
+        "service_setup_evidence": {
+            "status": "failed",
+            "error": "OpenProcessToken query ACL",
+        },
     }
     raw["journal_errors"] = ["OpenProcessToken query ACL; winerror=5"]
     raw["production_checkpoint_passed"] = False
@@ -2948,8 +2955,9 @@ def test_p01_install_evidence_survives_later_process_token_setup_failure(
     p01 = next(row for row in report["assertions"] if row["id"] == "P01-install")
     assert p01["outcome"] == "pass"
     assert not report["eligible_for_acceptance"]
-    assert report["setup_diagnostic"]["phase"] == "process_token_query_setup"
-    assert report["setup_diagnostic"]["process_dacl_update_completed"] is True
+    assert report["setup_diagnostic"]["phase"] == "authority_service_owned_query_setup"
+    assert report["setup_diagnostic"]["process_dacl_update_completed"] is False
+    assert report["setup_diagnostic"]["service_setup_evidence"]["status"] == "failed"
     assert report["setup_diagnostic"]["token_open_completed"] is False
 
 
@@ -2962,7 +2970,7 @@ def test_process_token_setup_diagnostic_failures_remain_blocked(
     raw["journal_errors"] = [f"Native setup phase: {phase}; original setup error preserved"]
     raw["production_checkpoint_passed"] = False
     raw["setup_diagnostic"] = {
-        "phase": "process_token_query_setup",
+        "phase": "authority_service_owned_query_setup",
         "process_requested_access": "0x61000",
         "process_open_succeeded": phase not in {"missing", "process-open"},
         "process_open_winerror": 5 if phase == "process-open" else 0,
@@ -2991,6 +2999,80 @@ def test_native_probe_reports_privilege_enabled_state_without_changing_it() -> N
     probe = (Path(__file__).resolve().parents[0] / "native_probe.py").read_text(encoding="utf-8")
     assert '"enabled": bool(attributes & 0x2)' in probe
     assert '"privilege_states": privilege_states' in probe
+
+
+@pytest.mark.parametrize("runtime", ("powershell", "pwsh"))
+def test_authority_startup_failure_preserves_p01_and_captures_service_evidence(
+    runtime: str, tmp_path: Path,
+) -> None:
+    executable = shutil.which(runtime)
+    if os.name != "nt" or executable is None:
+        pytest.skip(f"Windows {runtime} runtime is unavailable")
+    source = r"""
+function Write-UacpJson {
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][object]$Value)
+    $parent = Split-Path -Parent $Path
+    New-Item -ItemType Directory -Force -Path $parent -ErrorAction Stop | Out-Null
+    $Value | ConvertTo-Json -Depth 12 -Compress |
+        Set-Content -LiteralPath $Path -Encoding utf8 -ErrorAction Stop
+}
+$Script:Journal = @{ errors = @() }
+$Script:Rows = @{
+    'P01-install' = @{ outcome = 'pass' }
+    'native_query_setup' = @{ outcome = 'not executed' }
+    'P05-consumer' = @{ outcome = 'not executed' }
+}
+New-Item -ItemType Directory -Force -Path $Script:StateRoot -ErrorAction Stop | Out-Null
+Write-UacpJson -Path (Join-Path $Script:StateRoot 'authority-query-setup.json') -Value @{
+    status = 'failed'; phase = 'authority_service_startup_query_setup'
+    error = 'Authority startup setup failed'; winerror = 5
+}
+function Start-UacpService {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    throw 'Authority startup setup failed; winerror=5'
+}
+$Script:SetupDiagnostic.phase = 'authority_service_owned_query_setup'
+$Script:ActiveAssertion = 'native_query_setup'
+try {
+    $authority = Start-UacpService -Name UACPAuthority
+} catch {
+    $message = $_.Exception.Message
+    Capture-UacpStartupQueryEvidence -OriginalError $message
+    foreach ($row in $Script:Rows.Values) {
+        if ($row.outcome -eq 'not executed') { $row.outcome = 'blocked' }
+    }
+}
+$record = @{
+    p01 = $Script:Rows['P01-install'].outcome
+    setup = $Script:Rows['native_query_setup'].outcome
+    downstream = $Script:Rows['P05-consumer'].outcome
+    setup_diagnostic = $Script:SetupDiagnostic
+    retained = Test-Path -LiteralPath (Join-Path $EvidenceRoot 'authority-query-setup.json')
+}
+$record | ConvertTo-Json -Depth 12 -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'startup-failure-control.json') -Encoding utf8
+"""
+    result = run_powershell_helpers(executable, tmp_path, source)
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads((tmp_path / "startup-failure-control.json").read_text(encoding="utf-8-sig"))
+    assert record["p01"] == "pass"
+    assert record["setup"] == "blocked"
+    assert record["downstream"] == "blocked"
+    assert record["retained"] is True
+    assert record["setup_diagnostic"]["phase"] == "authority_service_owned_query_setup"
+    assert record["setup_diagnostic"]["service_setup_evidence"]["status"] == "failed"
+    assert record["setup_diagnostic"]["original_error"] == "Authority startup setup failed; winerror=5"
+
+    coordinator = (
+        Path(__file__).resolve().parents[2] / "scripts" /
+        "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    ).read_text(encoding="utf-8")
+    p01_observation = coordinator.index("Add-UacpObservation -Id P01-install")
+    setup_phase = coordinator.index("$Script:SetupDiagnostic.phase = 'authority_service_owned_query_setup'", p01_observation)
+    active_assertion = coordinator.index("$Script:ActiveAssertion = 'native_query_setup'", setup_phase)
+    authority_start = coordinator.index("Start-UacpService -Name UACPAuthority", active_assertion)
+    assert p01_observation < setup_phase < active_assertion < authority_start
+    assert "Capture-UacpStartupQueryEvidence -OriginalError $message" in coordinator
 
 
 @pytest.mark.parametrize("runtime", ("powershell", "pwsh"))
@@ -3037,7 +3119,9 @@ def test_query_rights_diagnostic_preserves_original_error_and_partial_setup_evid
     assert "ownerGroupDacl" in source
     assert "processHandleCloseSucceeded" in source
     assert "tokenHandleCloseSucceeded" in source
+    assert "public static QueryRightsDiagnosticResult QueryRightsObservation(int pid)" in source
     assert "OpenProcessToken(process,0x60008,out token)" in source
+    assert "Set-UacpQueryPermission" not in source
     assert "processDaclAfter=SecurityDescriptorSnapshot(process)" in source
     assert "tokenDaclAfter=SecurityDescriptorSnapshot(token)" in source
     assert "privilegeStates" in source

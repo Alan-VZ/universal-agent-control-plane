@@ -38,6 +38,14 @@ READ_RIGHTS = 0x80000000 | 0x10000000 | 0x1
 ANCESTOR_RIGHTS = 0x10000000 | 0x10000 | 0x40000 | 0x80000 | 0x40
 FILE_ALL_ACCESS = 0x1F01FF
 CLIENT_PIPE_RIGHTS = 0x1 | 0x2 | 0x100000
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+PROCESS_QUERY_SETUP = 0x61000
+TOKEN_QUERY = 0x8
+TOKEN_QUERY_SETUP = 0x60008
+OWNER_SECURITY_INFORMATION = 0x1
+GROUP_SECURITY_INFORMATION = 0x2
+DACL_SECURITY_INFORMATION = 0x4
+SE_KERNEL_OBJECT = 6
 PEER_DISCONNECT_ERRORS = {109, 232, 233}
 logger = logging.getLogger(__name__)
 
@@ -259,6 +267,316 @@ class WindowsSecurity:
         attributes.SECURITY_DESCRIPTOR = descriptor
         attributes.bInheritHandle = False
         return attributes
+
+    def _authority_query_recipients(self, config: AuthorityConfig) -> list[str]:
+        recipients = list(dict.fromkeys([
+            config.validator_sid,
+            *config.submitter_sids,
+            *config.reviewer_sids,
+        ]))
+        forbidden = {config.authority_sid, SYSTEM_SID, ADMIN_SID}
+        recipients = [sid for sid in recipients if sid not in forbidden]
+        if not recipients:
+            raise AuthorityError("Authority query setup has no protected client recipients")
+        return recipients
+
+    def _kernel_descriptor_snapshot(self, handle: Any) -> tuple[dict[str, Any], Any]:
+        security_info = (
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+        )
+        descriptor = self.security.GetSecurityInfo(handle, SE_KERNEL_OBJECT, security_info)
+        owner = descriptor.GetSecurityDescriptorOwner()
+        group = descriptor.GetSecurityDescriptorGroup()
+        owner_sid = self.security.ConvertSidToStringSid(owner) if owner is not None else None
+        group_sid = self.security.ConvertSidToStringSid(group) if group is not None else None
+        dacl = descriptor.GetSecurityDescriptorDacl()
+        aces: list[dict[str, Any]] = []
+        if dacl is not None:
+            for index in range(dacl.GetAceCount()):
+                header, mask, sid = dacl.GetAce(index)
+                ace_type, ace_flags = header
+                aces.append({
+                    "type": ace_type,
+                    "flags": ace_flags,
+                    "mask": mask,
+                    "sid": self.security.ConvertSidToStringSid(sid),
+                })
+        return {
+            "owner_sid": owner_sid,
+            "group_sid": group_sid,
+            "aces": aces,
+        }, dacl
+
+    def _validate_query_dacl(
+        self,
+        snapshot: dict[str, Any],
+        recipients: list[str],
+        rights: int,
+        object_name: str,
+    ) -> None:
+        direct_allowed: dict[str, int] = {}
+        for ace in snapshot["aces"]:
+            sid = ace["sid"]
+            if sid not in recipients:
+                continue
+            if ace["type"] != 0:
+                raise AuthorityError(
+                    f"{object_name} DACL contains unsupported non-allowed ACE for protected client {sid}"
+                )
+            if ace["flags"] != 0:
+                raise AuthorityError(
+                    f"{object_name} DACL contains unsupported inherited or flagged ACE for protected client {sid}"
+                )
+            if ace["mask"] != rights:
+                raise AuthorityError(
+                    f"{object_name} DACL grants broader or different rights to protected client {sid}"
+                )
+            direct_allowed[sid] = direct_allowed.get(sid, 0) + 1
+        missing = [sid for sid in recipients if direct_allowed.get(sid, 0) == 0]
+        duplicates = [sid for sid, count in direct_allowed.items() if count > 1]
+        if missing:
+            raise AuthorityError(f"{object_name} DACL readback missing exact query ACE for {missing}")
+        if duplicates:
+            raise AuthorityError(f"{object_name} DACL readback contains duplicate query ACE for {duplicates}")
+
+    def _validate_descriptor_preservation(
+        self,
+        before: dict[str, Any],
+        after: dict[str, Any],
+        recipients: list[str],
+        rights: int,
+        added: list[str],
+        object_name: str,
+    ) -> None:
+        if before["owner_sid"] != after["owner_sid"]:
+            raise AuthorityError(f"{object_name} owner changed during query setup")
+        if before["group_sid"] != after["group_sid"]:
+            raise AuthorityError(f"{object_name} group changed during query setup")
+
+        def ace_key(ace: dict[str, Any]) -> tuple[int, int, int, str]:
+            return (ace["type"], ace["flags"], ace["mask"], ace["sid"])
+
+        expected = [ace_key(ace) for ace in before["aces"]]
+        expected.extend((0, 0, rights, sid) for sid in added)
+        observed = [ace_key(ace) for ace in after["aces"]]
+
+        expected_remaining = list(expected)
+        observed_remaining = list(observed)
+        for key in list(expected_remaining):
+            if key in observed_remaining:
+                expected_remaining.remove(key)
+                observed_remaining.remove(key)
+        if observed_remaining or expected_remaining:
+            raise AuthorityError(
+                f"{object_name} DACL changed beyond exact query ACE additions "
+                f"(missing={expected_remaining}, unexpected={observed_remaining})"
+            )
+
+    def _ensure_query_dacl(
+        self,
+        dacl: Any,
+        recipients: list[str],
+        rights: int,
+        object_name: str,
+    ) -> list[str]:
+        if dacl is None:
+            raise AuthorityError(f"{object_name} DACL is NULL")
+        present: set[str] = set()
+        for index in range(dacl.GetAceCount()):
+            header, mask, sid = dacl.GetAce(index)
+            ace_type, ace_flags = header
+            sid_text = self.security.ConvertSidToStringSid(sid)
+            if sid_text not in recipients:
+                continue
+            if ace_type != 0:
+                raise AuthorityError(
+                    f"{object_name} DACL contains unsupported non-allowed ACE for protected client {sid_text}"
+                )
+            if ace_flags != 0:
+                raise AuthorityError(
+                    f"{object_name} DACL contains unsupported inherited or flagged ACE for protected client {sid_text}"
+                )
+            if mask != rights:
+                raise AuthorityError(
+                    f"{object_name} DACL grants broader or different rights to protected client {sid_text}"
+                )
+            present.add(sid_text)
+        added: list[str] = []
+        for sid in recipients:
+            if sid in present:
+                continue
+            dacl.AddAccessAllowedAce(2, rights, self.security.ConvertStringSidToSid(sid))
+            added.append(sid)
+        return added
+
+    def configure_authority_query_access(self, config: AuthorityConfig) -> dict[str, Any]:
+        """Establish only the fixed process/token query grants under the Authority identity."""
+        recipients = self._authority_query_recipients(config)
+        pid = self.api.GetCurrentProcessId()
+        actual_sid = self.current_sid()
+        evidence: dict[str, Any] = {
+            "phase": "authority_service_startup_query_setup",
+            "status": "blocked",
+            "authority_pid": pid,
+            "authority_sid": actual_sid,
+            "recipient_sids": recipients,
+            "process": {
+                "requested_access": hex(PROCESS_QUERY_SETUP),
+                "granted_access": hex(PROCESS_QUERY_LIMITED_INFORMATION),
+            },
+            "token": {
+                "requested_access": hex(TOKEN_QUERY_SETUP),
+                "granted_access": hex(TOKEN_QUERY),
+            },
+        }
+        if actual_sid != config.authority_sid:
+            evidence["status"] = "failed"
+            evidence["error"] = "Authority startup process has an unexpected SID"
+            try:
+                self._retain_authority_query_evidence(config, evidence)
+            except Exception as retention_error:
+                evidence["evidence_retention_error"] = str(retention_error)
+            raise AuthorityError(str(evidence["error"]))
+
+        process = None
+        token = None
+        try:
+            process = self.api.OpenProcess(PROCESS_QUERY_SETUP, False, pid)
+            evidence["process"]["handle_acquired"] = True
+            before, process_dacl = self._kernel_descriptor_snapshot(process)
+            evidence["process"]["dacl_before"] = before
+            added = self._ensure_query_dacl(
+                process_dacl, recipients, PROCESS_QUERY_LIMITED_INFORMATION, "Authority process",
+            )
+            evidence["process"]["aces_added"] = added
+            if added:
+                self.security.SetSecurityInfo(
+                    process,
+                    SE_KERNEL_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    None,
+                    None,
+                    process_dacl,
+                    None,
+                )
+                evidence["process"]["update_completed"] = True
+            else:
+                evidence["process"]["update_completed"] = True
+                evidence["process"]["idempotent"] = True
+            process_after, _ = self._kernel_descriptor_snapshot(process)
+            evidence["process"]["dacl_after"] = process_after
+            self._validate_descriptor_preservation(
+                before,
+                process_after,
+                recipients,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+                added,
+                "Authority process",
+            )
+            self._validate_query_dacl(
+                process_after,
+                recipients,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+                "Authority process",
+            )
+
+            token = self.security.OpenProcessToken(process, TOKEN_QUERY_SETUP)
+            evidence["token"]["handle_acquired"] = True
+            before, token_dacl = self._kernel_descriptor_snapshot(token)
+            evidence["token"]["dacl_before"] = before
+            added = self._ensure_query_dacl(token_dacl, recipients, TOKEN_QUERY, "Authority token")
+            evidence["token"]["aces_added"] = added
+            if added:
+                self.security.SetSecurityInfo(
+                    token,
+                    SE_KERNEL_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    None,
+                    None,
+                    token_dacl,
+                    None,
+                )
+                evidence["token"]["update_completed"] = True
+            else:
+                evidence["token"]["update_completed"] = True
+                evidence["token"]["idempotent"] = True
+            token_after, _ = self._kernel_descriptor_snapshot(token)
+            evidence["token"]["dacl_after"] = token_after
+            self._validate_descriptor_preservation(
+                before,
+                token_after,
+                recipients,
+                TOKEN_QUERY,
+                added,
+                "Authority token",
+            )
+            self._validate_query_dacl(
+                token_after,
+                recipients,
+                TOKEN_QUERY,
+                "Authority token",
+            )
+            evidence["status"] = "passed"
+            return evidence
+        except Exception as exc:
+            evidence["error"] = str(exc)
+            evidence["status"] = "failed"
+            if getattr(exc, "winerror", None) is not None:
+                evidence["winerror"] = exc.winerror
+            if not isinstance(exc, AuthorityError):
+                raise AuthorityError(
+                    f"Authority process/token query setup failed ({getattr(exc, 'winerror', 'unknown')})"
+                ) from exc
+            raise
+        finally:
+            close_error = None
+            if token is not None:
+                evidence["token"]["handle_close_attempted"] = True
+                try:
+                    token.Close()
+                    evidence["token"]["handle_close_succeeded"] = True
+                except Exception as exc:
+                    evidence["token"]["handle_close_succeeded"] = False
+                    evidence["token"]["handle_close_error"] = str(exc)
+                    close_error = "Authority token handle close failed"
+            if process is not None:
+                evidence["process"]["handle_close_attempted"] = True
+                try:
+                    process.Close()
+                    evidence["process"]["handle_close_succeeded"] = True
+                except Exception as exc:
+                    evidence["process"]["handle_close_succeeded"] = False
+                    evidence["process"]["handle_close_error"] = str(exc)
+                    close_error = close_error or "Authority process handle close failed"
+            setup_failed = evidence["status"] == "failed"
+            if close_error is not None and not setup_failed:
+                evidence["status"] = "failed"
+                evidence["error"] = close_error
+            try:
+                self._retain_authority_query_evidence(config, evidence)
+            except Exception as retention_error:
+                evidence["evidence_retention_error"] = str(retention_error)
+                if evidence["status"] == "passed":
+                    evidence["status"] = "failed"
+                    evidence["error"] = "Authority query setup evidence retention failed"
+                    raise AuthorityError(str(evidence["error"])) from retention_error
+            if close_error is not None and not setup_failed:
+                raise AuthorityError(close_error)
+
+    def _retain_authority_query_evidence(
+        self,
+        config: AuthorityConfig,
+        evidence: dict[str, Any],
+    ) -> None:
+        state_root = Path(config.state_root)
+        state_root.mkdir(parents=True, exist_ok=True)
+        evidence_path = state_root / "authority-query-setup.json"
+        temporary = evidence_path.with_suffix(".json.tmp")
+        temporary.write_text(
+            json.dumps(evidence, sort_keys=True, ensure_ascii=True, allow_nan=False),
+            encoding="utf-8",
+        )
+        temporary.replace(evidence_path)
 
     def finish_io(self, handle: Any, overlapped: Any, timeout: float) -> int:
         with self._connection_errors():
@@ -537,6 +855,7 @@ def run_authority(stop: threading.Event) -> None:
     native = WindowsSecurity()
     with native.errors():
         verify_deployment(config, native, "authority", require_identity=True)
+        native.configure_authority_query_access(config)
     application = AuthorityApplication(AuthorityStore(config))
     errors: list[BaseException] = []
 

@@ -185,12 +185,17 @@ Windows jobs passed 399 tests, but Ubuntu `win32security` import failed in the
 package-inventory test. The inventory is now separated from Windows-only native
 snapshot metadata so it remains reusable and active on both platforms.
 Native run `50699513812` passed dispatch and 342 fixtures, then reached the
-process/token query-ACL setup. P01 installation/preflight evidence completed, but
-`OpenProcessToken(..., 0x60008)` returned `winerror=5` after the process DACL
-update. The run preserved cleanup evidence and removed both services, five
-accounts and four run roots. It did not establish production authentication or
-native deployment acceptance. This diagnostic run is documented separately from
-the later privilege/permission diagnosis proposed for review.
+process/token query-ACL setup. Diagnostic run `50718756214` completed P01,
+confirmed process-DACL readback/update, and captured
+`OpenProcessToken(..., 0x60008); winerror=5` for the token boundary. Its evidence
+confirmed the coordinator already had `SeDebugPrivilege` enabled. The retained
+cleanup removed both services, five accounts and four run roots.
+
+A local implementation now performs bounded setup under the Authority service
+identity during startup: it derives fixed recipients from the existing protected
+configuration, grants only `0x1000` process-query and `0x8` token-query rights,
+preserves unrelated entries, readbacks both descriptors, and retains evidence.
+It is not a new privilege or broad-grant mechanism and has not been native-tested.
 
 An earlier separately authorized attempt, [native run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333),
 tested `8952b57830ebc1a908f35c210dd5369c59436026`. Its fixtures passed (283);
