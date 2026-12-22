@@ -997,6 +997,53 @@ unchanged during local review. A reviewed production commit must be established
 before any later pin update; the tested merge SHA is not substituted for that
 approved revision.
 
+The client-open diagnostic runs one bounded no-request matrix before the ordinary
+P05 production submission check. It tests exactly `0x1`, `0x2`, `0x3` and the real
+protocol mask `0x100003` against the existing submission endpoint. Other
+`CreateFile` arguments remain unchanged: share mode zero, no security attributes,
+`OPEN_EXISTING`, `FILE_FLAG_OVERLAPPED` and no template handle.
+
+Successful client handles are closed immediately with zero application bytes
+sent. The unchanged Authority listener observes the resulting peer disconnect.
+Before another attempt, the probe calls `WaitNamedPipe` within one absolute
+two-second readiness deadline, with each wait capped at 250 ms. Winerror 2 and
+231 are retried as transient pipe-absence/busy results during normal listener
+recreation. Winerror 121 from one capped wait is also retryable: it means that
+individual call expired, not that the overall readiness deadline was exhausted.
+None of these retries repeats the `CreateFile` access attempt itself. A
+nontransient error returns immediately; exhausting the absolute deadline is
+recorded as timeout with the actual transient error history and final real error
+retained. This non-consuming readiness result is the recovery condition: it
+indicates that Windows reports a server instance pending `ConnectNamedPipe`.
+A stable service PID or a sleep alone is not treated as recovery proof.
+
+Each failed open retains its original Win32 error and exact arguments on the
+client side; no server PID is claimed for a connection that failed. Close failure,
+readiness timeout, listener failure, service PID/state change, or finalization
+failure invalidates the sequence. Remaining masks are retained as inconclusive
+and are not attempted through an unverified listener state. A later local case
+failure preserves earlier independently valid attempts; only the failing case
+and unattempted remainder receive that invalidation reason. The entire matrix is
+marked inconclusive only for an unlocalized identity or service-context failure
+whose case boundary is unknown.
+
+The coordinator retains the exact `share_mode`, `security_attributes`,
+`creation_disposition`, `flags`, and `template_handle` recorded by the probe
+alongside the desired-access mask. The matrix is diagnostic evidence only and
+cannot replace or pass the ordinary P05 production submission check.
+
+The coordinator materializes a new record instead of mutating properties on the
+`ConvertFrom-Json` `PSCustomObject`; attempt annotations are materialized the
+same way. Service context is valid only when the nonzero Authority PID is
+unchanged and state 4 (`SERVICE_RUNNING`) is observed both before and after the
+matrix.
+
+This client-open experiment is probe/coordinator-only. It does not change
+production `src/`, workflow, validator, pin, DACL, label, access mask, identity
+or privilege. Server-side `GetNamedPipeClientProcessId` is not required to
+interpret denied opens and is deferred unless a later successful connection has
+a specific identity-binding ambiguity.
+
 Configured clients receive only process `0x1000` and primary-token `0x8` query
 rights. Query-only cross-account authentication is **unverified**. Client debug
 privilege is forbidden. Interactive logon refusal, native import errors,
