@@ -1005,20 +1005,29 @@ protocol mask `0x100003` against the existing submission endpoint. Other
 
 Successful client handles are closed immediately with zero application bytes
 sent. The unchanged Authority listener observes the resulting peer disconnect.
-Before another attempt, the probe calls `WaitNamedPipe` with a two-second bound.
-That non-consuming readiness result is the recovery condition: it indicates that
-Windows reports a server instance pending `ConnectNamedPipe`. A stable service
-PID or a sleep alone is not treated as recovery proof.
+Before another attempt, the probe calls `WaitNamedPipe` within one absolute
+two-second readiness deadline. Winerror 2 and 231 are retried as transient
+pipe-absence/busy results during normal listener recreation, without retrying
+the `CreateFile` access attempt itself. A nontransient error returns immediately;
+exhausting the deadline is recorded as timeout with the last real transient
+error retained. This non-consuming readiness result is the recovery condition:
+it indicates that Windows reports a server instance pending `ConnectNamedPipe`.
+A stable service PID or a sleep alone is not treated as recovery proof.
 
 Each failed open retains its original Win32 error and exact arguments on the
 client side; no server PID is claimed for a connection that failed. Close failure,
 readiness timeout, listener failure, service PID/state change, or finalization
 failure invalidates the sequence. Remaining masks are retained as inconclusive
-and are not attempted through an unverified listener state. The matrix is
-diagnostic evidence only and cannot replace or pass the ordinary P05 production
-submission check. If a service change is detected only at final coordinator
-context validation, the entire completed matrix is marked inconclusive because
-the exact case boundary of the change is unknown.
+and are not attempted through an unverified listener state. A later local case
+failure preserves earlier independently valid attempts; only the failing case
+and unattempted remainder receive that invalidation reason. The entire matrix is
+marked inconclusive only for an unlocalized identity or service-context failure
+whose case boundary is unknown.
+
+The coordinator retains the exact `share_mode`, `security_attributes`,
+`creation_disposition`, `flags`, and `template_handle` recorded by the probe
+alongside the desired-access mask. The matrix is diagnostic evidence only and
+cannot replace or pass the ordinary P05 production submission check.
 
 The coordinator materializes a new record instead of mutating properties on the
 `ConvertFrom-Json` `PSCustomObject`; attempt annotations are materialized the

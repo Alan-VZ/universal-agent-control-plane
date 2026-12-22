@@ -1447,23 +1447,24 @@ function Invoke-UacpClientAccessDiagnostic {
     $consumerTokenMatches = $probe.token.sid -ceq $Script:Identities.consumer
     $sequenceValid = [bool](Get-UacpObjectProperty -Object $diagnostic `
         -Name 'sequence_valid' -Default $false)
-    $invalidationReason = ''
+    $invalidationReason = $null
     if (-not $consumerTokenMatches) {
         $invalidationReason = 'consumer token did not match expected identity'
     } elseif (-not $serviceContextMatches) {
         $invalidationReason = 'Authority service PID/state changed or service was not running'
     } else {
-        $invalidationReason = [string](Get-UacpObjectProperty -Object $diagnostic `
-            -Name 'invalidated_reason' -Default '')
+        $invalidationReason = Get-UacpObjectProperty -Object $diagnostic `
+            -Name 'invalidated_reason' -Default $null
     }
     $matrixValid = $sequenceValid -and $serviceContextMatches -and $consumerTokenMatches
+    $globalContextValid = $serviceContextMatches -and $consumerTokenMatches
     $attempts = @()
     foreach ($attempt in @($diagnostic.attempts)) {
         $attemptValid = [bool](Get-UacpObjectProperty -Object $attempt `
             -Name 'sequence_valid' -Default $false)
-        $attemptReason = [string](Get-UacpObjectProperty -Object $attempt `
-            -Name 'inconclusive_reason' -Default '')
-        if (-not $matrixValid) {
+        $attemptReason = Get-UacpObjectProperty -Object $attempt `
+            -Name 'inconclusive_reason' -Default $null
+        if (-not $globalContextValid) {
             $attemptValid = $false
             $attemptReason = $invalidationReason
         }
@@ -1471,6 +1472,11 @@ function Invoke-UacpClientAccessDiagnostic {
             sequence = Get-UacpObjectProperty -Object $attempt -Name 'sequence'
             desired_access = Get-UacpObjectProperty -Object $attempt -Name 'desired_access'
             pipe_name = Get-UacpObjectProperty -Object $attempt -Name 'pipe_name'
+            share_mode = Get-UacpObjectProperty -Object $attempt -Name 'share_mode'
+            security_attributes = Get-UacpObjectProperty -Object $attempt -Name 'security_attributes'
+            creation_disposition = Get-UacpObjectProperty -Object $attempt -Name 'creation_disposition'
+            flags = Get-UacpObjectProperty -Object $attempt -Name 'flags'
+            template_handle = Get-UacpObjectProperty -Object $attempt -Name 'template_handle'
             expected_sid = Get-UacpObjectProperty -Object $attempt -Name 'expected_sid'
             observed_sid = Get-UacpObjectProperty -Object $attempt -Name 'observed_sid'
             identity_matches = Get-UacpObjectProperty -Object $attempt -Name 'identity_matches' -Default $false

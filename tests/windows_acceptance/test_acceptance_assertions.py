@@ -3241,10 +3241,8 @@ def test_client_access_matrix_uses_exact_masks_and_closes_without_writes() -> No
         )
         handles[index].Close.assert_called_once_with()
     for wait in native.pipe.WaitNamedPipe.call_args_list:
-        assert wait.args == (
-            r"\\.\pipe\UACP.Authority.Submission.v1",
-            probe.CLIENT_ACCESS_WAIT_MILLISECONDS,
-        )
+        assert wait.args[0] == r"\\.\pipe\UACP.Authority.Submission.v1"
+        assert 0 < wait.args[1] <= probe.CLIENT_ACCESS_WAIT_MILLISECONDS
     native.file.WriteFile.assert_not_called()
     assert all(attempt["bytes_sent"] == 0 for attempt in result["attempts"])
     assert all(attempt["identity_matches"] for attempt in result["attempts"])
@@ -3256,6 +3254,97 @@ def test_client_access_matrix_uses_exact_masks_and_closes_without_writes() -> No
                for attempt in result["attempts"])
     assert all(attempt["listener_after"]["status"] == "ready"
                for attempt in result["attempts"])
+    assert all(attempt["share_mode"] == 0 for attempt in result["attempts"])
+    assert all(attempt["security_attributes"] is None
+               for attempt in result["attempts"])
+    assert all(attempt["creation_disposition"] == 3 for attempt in result["attempts"])
+    assert all(attempt["flags"] == 0x40000000 for attempt in result["attempts"])
+    assert all(attempt["template_handle"] is None for attempt in result["attempts"])
+
+
+@pytest.mark.parametrize("winerror", [2, 231])
+def test_client_access_wait_retries_transient_pipe_absence(
+    monkeypatch: pytest.MonkeyPatch, winerror: int,
+) -> None:
+    native = _client_access_native([
+        _ClientAccessNativeError(winerror, "transient pipe absence"),
+        True,
+    ], [])
+    monkeypatch.setattr(probe.time, "sleep", Mock())
+
+    readiness = probe._wait_for_pipe(native, r"\\.\pipe\UACP.Authority.Submission.v1")
+
+    assert readiness["status"] == "ready"
+    assert readiness["calls"] == 2
+    assert readiness["transient_errors"] == [{
+        "error_type": "_ClientAccessNativeError",
+        "error": "transient pipe absence",
+        "winerror": winerror,
+        "elapsed_seconds": readiness["transient_errors"][0]["elapsed_seconds"],
+    }]
+    assert readiness["elapsed_seconds"] < 2
+    assert native.pipe.WaitNamedPipe.call_count == 2
+    probe.time.sleep.assert_called()
+
+
+def test_client_access_attempt_retries_readiness_but_not_createfile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handle = Mock()
+    native = _client_access_native(
+        [_ClientAccessNativeError(2, "transient absence"), True, True],
+        handle,
+    )
+    monkeypatch.setattr(probe.time, "sleep", Mock())
+
+    attempt = probe.client_access_attempt(native, 0x1)
+
+    assert attempt["listener_before"]["status"] == "ready"
+    assert attempt["listener_before"]["calls"] == 2
+    assert len(attempt["listener_before"]["transient_errors"]) == 1
+    assert attempt["createfile"]["status"] == "opened"
+    assert native.file.CreateFile.call_count == 1
+    assert native.pipe.WaitNamedPipe.call_count == 3
+    handle.Close.assert_called_once_with()
+
+
+def test_client_access_wait_repeated_absence_exhausts_absolute_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [0.0]
+    native = _client_access_native(
+        _ClientAccessNativeError(2, "pipe absent"),
+        [],
+    )
+    monkeypatch.setattr(probe.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(probe.time, "sleep", lambda seconds: clock.__setitem__(
+        0, clock[0] + seconds,
+    ))
+
+    readiness = probe._wait_for_pipe(native, r"\\.\pipe\UACP.Authority.Submission.v1")
+
+    assert readiness["status"] == "timeout"
+    assert readiness["deadline_exhausted"] is True
+    assert readiness["winerror"] == 2
+    assert readiness["last_error"]["winerror"] == 2
+    assert readiness["calls"] > 1
+    assert readiness["elapsed_seconds"] >= 2
+    assert len(readiness["transient_errors"]) == readiness["calls"]
+
+
+def test_client_access_wait_fails_nontransient_error_immediately() -> None:
+    native = _client_access_native(
+        [_ClientAccessNativeError(5, "access denied")],
+        [],
+    )
+
+    readiness = probe._wait_for_pipe(native, r"\\.\pipe\UACP.Authority.Submission.v1")
+
+    assert readiness["status"] == "listener_failure"
+    assert readiness["winerror"] == 5
+    assert readiness["calls"] == 1
+    assert readiness["transient_errors"] == []
+    assert native.pipe.WaitNamedPipe.call_count == 1
 
 
 def test_client_access_attempt_preserves_failed_open_error() -> None:
@@ -3316,7 +3405,7 @@ def test_client_access_matrix_marks_remaining_inconclusive_after_close_failure()
     ("recovery_error", "expected_status", "inconclusive_reason"),
     [
         (_ClientAccessNativeError(121, "readiness timeout"), "timeout", "timeout"),
-        (_ClientAccessNativeError(2, "listener unavailable"), "listener_failure",
+        (_ClientAccessNativeError(5, "listener unavailable"), "listener_failure",
          "listener_failure"),
     ],
 )
@@ -3339,6 +3428,11 @@ def test_client_access_matrix_invalidates_remaining_after_recovery_failure(
             "sequence": sequence,
             "desired_access": mask,
             "pipe_name": r"\\.\pipe\UACP.Authority.Submission.v1",
+            "share_mode": 0,
+            "security_attributes": None,
+            "creation_disposition": 3,
+            "flags": 0x40000000,
+            "template_handle": None,
             "expected_sid": "S-1-5-21-1003",
             "observed_sid": "S-1-5-21-1003",
             "identity_matches": True,
@@ -3400,6 +3494,11 @@ $probe = @'
         "sequence": 1,
         "desired_access": 1,
         "pipe_name": "\\\\.\\pipe\\UACP.Authority.Submission.v1",
+        "share_mode": 0,
+        "security_attributes": null,
+        "creation_disposition": 3,
+        "flags": 1073741824,
+        "template_handle": null,
         "expected_sid": "S-1-5-21-1003",
         "observed_sid": "S-1-5-21-1003",
         "identity_matches": true,
@@ -3454,6 +3553,11 @@ $saved = Get-Content -LiteralPath (
     assert record["captured"]["acceptance_substitution"] is False
     assert record["captured"]["attempts"][0]["sequence_valid"] is True
     assert record["captured"]["attempts"][0]["inconclusive"] is False
+    assert record["captured"]["attempts"][0]["share_mode"] == 0
+    assert record["captured"]["attempts"][0]["security_attributes"] is None
+    assert record["captured"]["attempts"][0]["creation_disposition"] == 3
+    assert record["captured"]["attempts"][0]["flags"] == 0x40000000
+    assert record["captured"]["attempts"][0]["template_handle"] is None
     assert record["saved"] == record["captured"]
     assert record["result"]["token"]["sid"] == "S-1-5-21-1003"
 
@@ -3579,6 +3683,77 @@ try {
     assert "not running" in record["captured"]["invalidated_reason"]
     assert record["captured"]["attempts"][0]["inconclusive"] is True
     assert "not running" in record["message"]
+
+
+def test_client_access_coordinator_preserves_earlier_valid_attempt_after_later_failure(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, r"""
+$Script:Identities = @{ consumer = 'S-1-5-21-1003' }
+$probe = @'
+{
+  "token": {"sid": "S-1-5-21-1003"},
+  "data": {
+    "diagnostic": {
+      "pipe_name": "\\\\.\\pipe\\UACP.Authority.Submission.v1",
+      "expected_sid": "S-1-5-21-1003",
+      "observed_sid": "S-1-5-21-1003",
+      "identity_matches": true,
+      "masks": [1, 2],
+      "sequence_valid": false,
+      "invalidated_reason": "listener_failure",
+      "bytes_sent": 0,
+      "attempts": [
+        {
+          "sequence": 1,
+          "desired_access": 1,
+          "sequence_valid": true,
+          "inconclusive": false,
+          "inconclusive_reason": null
+        },
+        {
+          "sequence": 2,
+          "desired_access": 2,
+          "sequence_valid": false,
+          "inconclusive": true,
+          "inconclusive_reason": "listener_failure"
+        }
+      ]
+    }
+  }
+}
+'@ | ConvertFrom-Json
+$Script:Captured = $null
+$message = $null
+try {
+    Invoke-UacpClientAccessDiagnostic `
+        -GetAuthorityState { @{ pid = 3528; state = 4 } } `
+        -InvokeProbe { return $probe } `
+        -WriteEvidence { param([object]$Value) $Script:Captured = $Value }
+} catch {
+    $message = $_.Exception.Message
+}
+@{
+    message = $message
+    captured = $Script:Captured
+} | ConvertTo-Json -Depth 12 -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'client-access-later-failure.json') -Encoding utf8
+"""
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads(
+        (tmp_path / "client-access-later-failure.json").read_text(encoding="utf-8-sig"),
+    )
+    assert "listener_failure" in record["message"]
+    attempts = record["captured"]["attempts"]
+    assert attempts[0]["sequence_valid"] is True
+    assert attempts[0]["inconclusive"] is False
+    assert attempts[0]["inconclusive_reason"] is None
+    assert attempts[1]["sequence_valid"] is False
+    assert attempts[1]["inconclusive"] is True
+    assert attempts[1]["inconclusive_reason"] == "listener_failure"
+    assert record["captured"]["sequence_valid"] is False
 
 
 def test_client_access_coordinator_retention_failure_preserves_sequence_error(

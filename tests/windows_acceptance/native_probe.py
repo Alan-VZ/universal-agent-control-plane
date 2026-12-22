@@ -55,27 +55,61 @@ def _native_error(error: BaseException) -> dict[str, Any]:
 
 def _wait_for_pipe(native: WindowsSecurity, endpoint: str) -> dict[str, Any]:
     started = time.monotonic()
-    try:
-        native.pipe.WaitNamedPipe(endpoint, CLIENT_ACCESS_WAIT_MILLISECONDS)
-        return {
-            "status": "ready",
-            "timeout_milliseconds": CLIENT_ACCESS_WAIT_MILLISECONDS,
-            "elapsed_seconds": time.monotonic() - started,
-        }
-    except native.types.error as error:
-        return {
-            "status": "timeout" if error.winerror in {121, 258} else "listener_failure",
-            "timeout_milliseconds": CLIENT_ACCESS_WAIT_MILLISECONDS,
-            "elapsed_seconds": time.monotonic() - started,
-            **_native_error(error),
-        }
-    except (OSError, RuntimeError) as error:
-        return {
-            "status": "listener_failure",
-            "timeout_milliseconds": CLIENT_ACCESS_WAIT_MILLISECONDS,
-            "elapsed_seconds": time.monotonic() - started,
-            **_native_error(error),
-        }
+    deadline = started + (CLIENT_ACCESS_WAIT_MILLISECONDS / 1000)
+    transient_errors: list[dict[str, Any]] = []
+    calls = 0
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            last_error = transient_errors[-1] if transient_errors else None
+            return {
+                "status": "timeout",
+                "timeout_milliseconds": CLIENT_ACCESS_WAIT_MILLISECONDS,
+                "elapsed_seconds": time.monotonic() - started,
+                "calls": calls,
+                "transient_errors": transient_errors,
+                "last_error": last_error,
+                "winerror": last_error["winerror"] if last_error else None,
+                "deadline_exhausted": True,
+            }
+        wait_milliseconds = max(1, min(250, int(remaining * 1000)))
+        calls += 1
+        try:
+            native.pipe.WaitNamedPipe(endpoint, wait_milliseconds)
+            return {
+                "status": "ready",
+                "timeout_milliseconds": CLIENT_ACCESS_WAIT_MILLISECONDS,
+                "elapsed_seconds": time.monotonic() - started,
+                "calls": calls,
+                "transient_errors": transient_errors,
+            }
+        except native.types.error as error:
+            if error.winerror not in {2, 231}:
+                return {
+                    "status": "timeout" if error.winerror == 121 else "listener_failure",
+                    "timeout_milliseconds": CLIENT_ACCESS_WAIT_MILLISECONDS,
+                    "elapsed_seconds": time.monotonic() - started,
+                    "calls": calls,
+                    "transient_errors": transient_errors,
+                    **_native_error(error),
+                }
+            transient_errors.append({
+                "elapsed_seconds": time.monotonic() - started,
+                **_native_error(error),
+            })
+        except (OSError, RuntimeError) as error:
+            return {
+                "status": "listener_failure",
+                "timeout_milliseconds": CLIENT_ACCESS_WAIT_MILLISECONDS,
+                "elapsed_seconds": time.monotonic() - started,
+                "calls": calls,
+                "transient_errors": transient_errors,
+                **_native_error(error),
+            }
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            continue
+        time.sleep(min(0.02, remaining))
 
 
 def client_access_attempt(native: WindowsSecurity, desired_access: int) -> dict[str, Any]:
@@ -87,6 +121,7 @@ def client_access_attempt(native: WindowsSecurity, desired_access: int) -> dict[
         "security_attributes": None,
         "creation_disposition": 3,
         "flags": 0x40000000,
+        "template_handle": None,
         "bytes_sent": 0,
     }
     attempt["listener_before"] = _wait_for_pipe(native, endpoint)
@@ -171,6 +206,11 @@ def client_access_matrix(native: WindowsSecurity, expected_sid: str) -> dict[str
                 "sequence": sequence,
                 "desired_access": mask,
                 "pipe_name": PIPE_NAMES["submission"],
+                "share_mode": 0,
+                "security_attributes": None,
+                "creation_disposition": 3,
+                "flags": 0x40000000,
+                "template_handle": None,
                 "expected_sid": expected_sid,
                 "observed_sid": observed_sid,
                 "identity_matches": False,
@@ -193,6 +233,11 @@ def client_access_matrix(native: WindowsSecurity, expected_sid: str) -> dict[str
                 "sequence": sequence,
                 "desired_access": mask,
                 "pipe_name": PIPE_NAMES["submission"],
+                "share_mode": 0,
+                "security_attributes": None,
+                "creation_disposition": 3,
+                "flags": 0x40000000,
+                "template_handle": None,
                 "expected_sid": expected_sid,
                 "observed_sid": observed_sid,
                 "identity_matches": True,
