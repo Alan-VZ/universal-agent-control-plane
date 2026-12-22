@@ -45,7 +45,12 @@ TOKEN_QUERY_SETUP = 0x60008
 OWNER_SECURITY_INFORMATION = 0x1
 GROUP_SECURITY_INFORMATION = 0x2
 DACL_SECURITY_INFORMATION = 0x4
+LABEL_SECURITY_INFORMATION = 0x10
 SE_KERNEL_OBJECT = 6
+SYSTEM_MANDATORY_LABEL_ACE = 0x11
+PIPE_DACL_SECURITY_INFORMATION = (
+    OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+)
 PEER_DISCONNECT_ERRORS = {109, 232, 233}
 logger = logging.getLogger(__name__)
 
@@ -268,6 +273,165 @@ class WindowsSecurity:
         attributes.bInheritHandle = False
         return attributes
 
+    def _acl_snapshot(self, acl: Any) -> list[dict[str, Any]]:
+        if acl is None:
+            return []
+        aces: list[dict[str, Any]] = []
+        for index in range(acl.GetAceCount()):
+            header, mask, sid = acl.GetAce(index)
+            ace_type, ace_flags = header
+            aces.append({
+                "type": ace_type,
+                "flags": ace_flags,
+                "mask": mask,
+                "sid": self.security.ConvertSidToStringSid(sid),
+            })
+        return aces
+
+    def _dacl_descriptor_snapshot(self, descriptor: Any) -> dict[str, Any]:
+        owner = descriptor.GetSecurityDescriptorOwner()
+        group = descriptor.GetSecurityDescriptorGroup()
+        return {
+            "owner_sid": self.security.ConvertSidToStringSid(owner) if owner is not None else None,
+            "group_sid": self.security.ConvertSidToStringSid(group) if group is not None else None,
+            "aces": self._acl_snapshot(descriptor.GetSecurityDescriptorDacl()),
+        }
+
+    def _mandatory_label_snapshot(self, descriptor: Any) -> dict[str, Any]:
+        sacl = descriptor.GetSecurityDescriptorSacl()
+        labels = [
+            ace for ace in self._acl_snapshot(sacl)
+            if ace["type"] == SYSTEM_MANDATORY_LABEL_ACE
+        ]
+        return {
+            "status": "observed" if labels else "unavailable",
+            "labels": labels,
+        }
+
+    @staticmethod
+    def _observation_failure(error: Exception) -> dict[str, Any]:
+        return {
+            "status": "failed",
+            "error": str(error),
+            "error_type": type(error).__name__,
+            "winerror": getattr(error, "winerror", None),
+        }
+
+    def capture_pipe_security_evidence(
+        self,
+        config: AuthorityConfig,
+        channel: Channel,
+        handle: Any,
+        attributes: Any,
+    ) -> dict[str, Any]:
+        """Observe the live pipe DACL and label without changing security."""
+        evidence: dict[str, Any] = {
+            "phase": "authority_pipe_security_observation",
+            "status": "blocked",
+            "channel": channel,
+            "pipe_name": PIPE_NAMES[channel],
+            "stage": "after_create_before_accept",
+            "requested_security_information": {
+                "dacl": {
+                    "value": hex(PIPE_DACL_SECURITY_INFORMATION),
+                    "names": [
+                        "OWNER_SECURITY_INFORMATION",
+                        "GROUP_SECURITY_INFORMATION",
+                        "DACL_SECURITY_INFORMATION",
+                    ],
+                },
+                "mandatory_label": {
+                    "value": hex(LABEL_SECURITY_INFORMATION),
+                    "names": ["LABEL_SECURITY_INFORMATION"],
+                },
+            },
+            "full_sacl_requested": False,
+            "existing_handle_rights": {
+                "required": "READ_CONTROL",
+                "source": "existing CreateNamedPipe server handle",
+                "status": "not_confirmed",
+            },
+            "intended": {},
+            "observed": {},
+        }
+        descriptor = attributes.SECURITY_DESCRIPTOR
+        try:
+            evidence["intended"]["dacl"] = {
+                "status": "observed",
+                **self._dacl_descriptor_snapshot(descriptor),
+            }
+        except (self.types.error, OSError, AttributeError, TypeError, ValueError) as exc:
+            evidence["intended"]["dacl"] = self._observation_failure(exc)
+        try:
+            evidence["intended"]["mandatory_label"] = self._mandatory_label_snapshot(
+                descriptor,
+            )
+        except (self.types.error, OSError, AttributeError, TypeError, ValueError) as exc:
+            evidence["intended"]["mandatory_label"] = self._observation_failure(exc)
+
+        try:
+            observed = self.security.GetSecurityInfo(
+                handle, SE_KERNEL_OBJECT, PIPE_DACL_SECURITY_INFORMATION,
+            )
+            evidence["observed"]["dacl"] = {
+                "status": "observed",
+                **self._dacl_descriptor_snapshot(observed),
+            }
+            evidence["existing_handle_rights"]["status"] = "confirmed"
+        except (self.types.error, OSError, AttributeError, TypeError, ValueError) as exc:
+            evidence["observed"]["dacl"] = self._observation_failure(exc)
+
+        try:
+            label_descriptor = self.security.GetSecurityInfo(
+                handle, SE_KERNEL_OBJECT, LABEL_SECURITY_INFORMATION,
+            )
+            evidence["observed"]["mandatory_label"] = self._mandatory_label_snapshot(
+                label_descriptor,
+            )
+        except (self.types.error, OSError, AttributeError, TypeError, ValueError) as exc:
+            evidence["observed"]["mandatory_label"] = self._observation_failure(exc)
+
+        observed_outcomes = [
+            evidence["observed"]["dacl"].get("status"),
+            evidence["observed"]["mandatory_label"].get("status"),
+        ]
+        intended_outcomes = [
+            evidence["intended"]["dacl"].get("status"),
+            evidence["intended"]["mandatory_label"].get("status"),
+        ]
+        evidence["status"] = (
+            "complete" if all(status != "failed" for status in observed_outcomes + intended_outcomes)
+            else "partial"
+        )
+        evidence["evidence_retention"] = {"status": "passed"}
+        try:
+            self._retain_pipe_security_evidence(config, channel, evidence)
+        except (OSError, TypeError, ValueError) as exc:
+            evidence["evidence_retention"] = self._observation_failure(exc)
+            evidence["status"] = "partial"
+            logger.warning(
+                "Authority pipe security evidence retention failed for %s: %s",
+                channel,
+                exc,
+            )
+        return evidence
+
+    def _retain_pipe_security_evidence(
+        self,
+        config: AuthorityConfig,
+        channel: Channel,
+        evidence: dict[str, Any],
+    ) -> None:
+        evidence_path = (
+            Path(config.state_root) / f"authority-pipe-{channel}-security.json"
+        )
+        temporary = evidence_path.with_suffix(".json.tmp")
+        temporary.write_text(
+            json.dumps(evidence, sort_keys=True, ensure_ascii=True, allow_nan=False),
+            encoding="utf-8",
+        )
+        temporary.replace(evidence_path)
+
     def _authority_query_recipients(self, config: AuthorityConfig) -> list[str]:
         recipients = list(dict.fromkeys([
             config.validator_sid,
@@ -281,31 +445,11 @@ class WindowsSecurity:
         return recipients
 
     def _kernel_descriptor_snapshot(self, handle: Any) -> tuple[dict[str, Any], Any]:
-        security_info = (
-            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+        descriptor = self.security.GetSecurityInfo(
+            handle, SE_KERNEL_OBJECT, PIPE_DACL_SECURITY_INFORMATION,
         )
-        descriptor = self.security.GetSecurityInfo(handle, SE_KERNEL_OBJECT, security_info)
-        owner = descriptor.GetSecurityDescriptorOwner()
-        group = descriptor.GetSecurityDescriptorGroup()
-        owner_sid = self.security.ConvertSidToStringSid(owner) if owner is not None else None
-        group_sid = self.security.ConvertSidToStringSid(group) if group is not None else None
         dacl = descriptor.GetSecurityDescriptorDacl()
-        aces: list[dict[str, Any]] = []
-        if dacl is not None:
-            for index in range(dacl.GetAceCount()):
-                header, mask, sid = dacl.GetAce(index)
-                ace_type, ace_flags = header
-                aces.append({
-                    "type": ace_type,
-                    "flags": ace_flags,
-                    "mask": mask,
-                    "sid": self.security.ConvertSidToStringSid(sid),
-                })
-        return {
-            "owner_sid": owner_sid,
-            "group_sid": group_sid,
-            "aces": aces,
-        }, dacl
+        return self._dacl_descriptor_snapshot(descriptor), dacl
 
     def _validate_query_dacl(
         self,
@@ -787,10 +931,28 @@ def _listen_native(
         "validator": [config.validator_sid],
     }[channel]
     while not stop.is_set():
+        attributes = native.pipe_descriptor(config.authority_sid, clients)
         handle = native.pipe.CreateNamedPipe(
             PIPE_NAMES[channel], 0x3 | 0x40000000 | 0x80000, 0x8, 1,
-            65536, 65536, 5000, native.pipe_descriptor(config.authority_sid, clients),
+            65536, 65536, 5000, attributes,
         )
+        if channel == "submission":
+            try:
+                observation = native.capture_pipe_security_evidence(
+                    config, channel, handle, attributes,
+                )
+                if observation.get("status") != "complete":
+                    logger.warning(
+                        "Authority pipe security observation incomplete for %s: %s",
+                        channel,
+                        observation,
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Authority pipe security diagnostic failed before accept for %s: %s",
+                    channel,
+                    exc,
+                )
         connection = native.types.OVERLAPPED()
         connection.hEvent = native.event.CreateEvent(None, True, False, None)
         try:
