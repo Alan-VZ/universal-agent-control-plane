@@ -9,7 +9,7 @@ on:
     inputs:
       test_stage:
         type: choice
-        options: [ordinary, windows-acceptance]
+        options: [ordinary, windows-acceptance, four-case-reproduction]
         default: ordinary
       reviewed_sha:
         type: string
@@ -38,15 +38,15 @@ jobs:
           python3 - <<'PY'
           import os, re
           e = os.environ
-          if e["STAGE"] not in {"ordinary", "windows-acceptance"}:
+          if e["STAGE"] not in {"ordinary", "windows-acceptance", "four-case-reproduction"}:
               raise SystemExit("Unknown manual test stage")
-          if e["STAGE"] == "windows-acceptance":
+          if e["STAGE"] in {"windows-acceptance", "four-case-reproduction"}:
               if (e["EVENT_REPOSITORY"] != "Alan-VZ/universal-agent-control-plane"
                   or e["EVENT_REF"] != "refs/heads/review/lifecycle-authority-containment"
                   or e["AUTHORIZED"] != "true"
                   or not re.fullmatch("[0-9a-f]{40}", e["REVIEWED_SHA"])
                   or e["REVIEWED_SHA"] != e["EVENT_SHA"]):
-                  raise SystemExit("Acceptance requires explicit confirmation and the exact reviewed branch SHA")
+                  raise SystemExit("Native execution requires explicit confirmation and the exact reviewed branch SHA")
           PY
 
   test:
@@ -119,3 +119,18 @@ jobs:
     with:
       reviewed_sha: ${{ inputs.reviewed_sha }}
       authorize_runner_provisioning: ${{ inputs.authorize_runner_provisioning }}
+
+  four_case_reproduction:
+    needs: validate_dispatch
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.test_stage == 'four-case-reproduction' &&
+      github.repository == 'Alan-VZ/universal-agent-control-plane' &&
+      github.ref == 'refs/heads/review/lifecycle-authority-containment' &&
+      inputs.authorize_runner_provisioning == true &&
+      inputs.reviewed_sha == github.sha
+    uses: ./.github/workflows/windows-deployment-acceptance.yml
+    with:
+      reviewed_sha: ${{ inputs.reviewed_sha }}
+      authorize_runner_provisioning: ${{ inputs.authorize_runner_provisioning }}
+      four_case_reproduction: true

@@ -9,6 +9,10 @@ on:
       authorize_runner_provisioning:
         required: true
         type: boolean
+      four_case_reproduction:
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -83,7 +87,8 @@ jobs:
         run: >-
           python -m pytest tests\test_authority.py tests\test_authority_windows.py
           tests\test_component_lifecycle.py tests\test_diagrams.py
-          tests\windows_acceptance\test_acceptance_assertions.py --junitxml=fixture-results.xml
+          tests\windows_acceptance\test_acceptance_assertions.py
+          tests\windows_acceptance\test_pipe_reproduction.py --junitxml=fixture-results.xml
       - name: Retain fixture evidence
         id: upload
         if: always()
@@ -98,7 +103,7 @@ jobs:
 
   native_acceptance:
     needs: fixtures
-    if: always()
+    if: ${{ always() && !inputs.four_case_reproduction }}
     runs-on: windows-2025
     timeout-minutes: 40
     env:
@@ -215,3 +220,77 @@ jobs:
             --input (Join-Path $env:RUNNER_TEMP 'uacp-acceptance-index\index.json') --sha $env:REVIEWED_SHA `
             --index-outcome "$env:INDEX_UPLOAD" --index-id "$env:INDEX_ID" --index-digest "$env:INDEX_DIGEST"
           if ($LASTEXITCODE -ne 0) { throw 'No Windows deployment acceptance' }
+
+  four_case_reproduction:
+    needs: fixtures
+    if: >-
+      inputs.four_case_reproduction &&
+      needs.fixtures.result == 'success' &&
+      needs.fixtures.outputs.upload_outcome == 'success'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+      AUTHORIZED: ${{ inputs.authorize_runner_provisioning }}
+      FIXTURE_RESULT: ${{ needs.fixtures.result }}
+    steps:
+      - name: Capture runner and PowerShell metadata
+        shell: pwsh
+        run: |
+          $metadata = @{
+              captured_at = [DateTime]::UtcNow.ToString('o')
+              runner_image = $env:ImageOS
+              runner_os = $env:RUNNER_OS
+              runner_arch = $env:RUNNER_ARCH
+              powershell_executable = (Get-Process -Id $PID).Path
+              powershell_version = $PSVersionTable.PSVersion.ToString()
+              powershell_edition = $PSVersionTable.PSEdition
+              powershell_git_commit = $PSVersionTable.GitCommitId
+              clr_version = if ($PSVersionTable.CLRVersion) { $PSVersionTable.CLRVersion.ToString() } else { $null }
+          }
+          $metadata | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'uacp-runtime-metadata.json') -Encoding utf8
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.reviewed_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12.10"
+      - name: Run separately authorized four-case reproduction
+        shell: pwsh
+        run: |
+          & .\scripts\windows_acceptance\Invoke-UacpWindowsAcceptance.ps1 `
+            -ReviewedSha $env:REVIEWED_SHA -FixtureResult $env:FIXTURE_RESULT `
+            -AuthorizeRunnerProvisioning ($env:AUTHORIZED -eq 'true') `
+            -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'uacp-acceptance-evidence') `
+            -FourCaseReproduction
+          if ($LASTEXITCODE -ne 0) { throw 'Four-case reproduction did not complete successfully' }
+      - name: Record missing diagnostic evidence
+        if: always()
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'uacp-acceptance-evidence'
+          $required = @('four-case-report.json', 'creation-journal.json', 'cleanup.json')
+          $missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root $_) -PathType Leaf) })
+          if ($missing.Count -gt 0) {
+            @{ sha = $env:REVIEWED_SHA; status = 'incomplete'; missing = $missing } |
+              ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'four-case-collection-failure.json') -Encoding utf8
+            throw ('Missing diagnostic evidence: ' + ($missing -join ', '))
+          }
+          $report = Get-Content -LiteralPath (Join-Path $root 'four-case-report.json') -Raw | ConvertFrom-Json
+          if ($report.status -ne 'complete' -or $report.acceptance_verdict -ne 'not evaluated') {
+            throw 'Four-case diagnostic evidence is incomplete or incorrectly classified'
+          }
+      - name: Upload four-case evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-four-case-reproduction-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/uacp-acceptance-evidence
+            ${{ runner.temp }}/uacp-evidence-initialization-failure.json
+            ${{ runner.temp }}/uacp-runtime-metadata.json
+            ${{ runner.temp }}/four-case-collection-failure.json
+          if-no-files-found: error
+          retention-days: 7

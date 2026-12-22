@@ -1044,6 +1044,84 @@ or privilege. Server-side `GetNamedPipeClientProcessId` is not required to
 interpret denied opens and is deferred unless a later successful connection has
 a specific identity-binding ambiguity.
 
+### Four-case pipe reproduction
+
+The separately selected `-FourCaseReproduction` coordinator mode uses the
+existing disposable-runner setup, verified credentialed launcher, service
+identity, and cleanup. It does not run the production acceptance sequence or
+write an acceptance verdict. Its service host creates four distinct first-instance
+pipes, all with the same server settings and the discovered Authority and
+configured-consumer SIDs:
+
+| Case | Client | Consumer ACE | Client request |
+| --- | --- | --- | --- |
+| A | Configured consumer | `0x100003` | `0x100003` |
+| B | Configured consumer | `0x100083` | `0x100003` |
+| C | Configured consumer | `0x100083` | `0x100083` |
+| D | Unconfigured user | `0x100083` for configured consumer only | `0x100003` |
+
+A/B/C use one consumer process; D uses a separate verified standard-user
+process. Each pipe also has the same `0x1F01FF` Authority service ACE.
+The host queries the live DACL and mandatory label independently using
+`SE_FILE_OBJECT`; a missing returned label is recorded as unavailable, not
+proof that no label applies. No label or privilege is added. Each client waits
+for readiness with the existing bounded helper, calls `CreateFile` at most once,
+sends no payload, and closes any acquired handle. The server closes its
+handles after the clients; cancellation waits are bounded. The report retains
+identities, arguments, errors, close outcomes, and final harness cleanup.
+Client progress is retained after each attempt so a later failure does not erase
+earlier observations.
+Incomplete evidence is not a successful reproduction. Unexpected open results
+remain observations, not failures imposed by a predicted outcome.
+
+The coordinator retains a process handle acquired while the diagnostic service
+is running and checks that the same SCM PID remains active. Cleanup records a
+bounded wait on that handle and its closure. Complete evidence requires a
+confirmed exit of that exact process and a closed witness handle. If cancellation
+cannot be confirmed, deferred pipe/event closure and the original failure remain
+in the report; a later confirmed process exit does not relabel those handles as
+explicitly closed, and the reproduction remains incomplete.
+
+The hypothesis that adding `0x80` changes the consumer result, and the
+expectation that D is denied, require a separately authorized native run.
+Mocked tests cannot establish Windows behavior or UACP acceptance:
+
+```powershell
+python -m pytest tests\windows_acceptance\test_pipe_reproduction.py -q
+```
+
+For a future, separately authorized GitHub-hosted Windows run, dispatch the
+`CI` workflow (`.github/workflows/ci.yml`) with:
+
+- Branch: `review/lifecycle-authority-containment`
+- `test_stage`: `four-case-reproduction`
+- `reviewed_sha`: the exact 40-character SHA of the reviewed commit selected
+  by that dispatch, matching `github.sha`
+- `authorize_runner_provisioning`: `true`
+
+The change itself does not authorize or start a run. The caller validates the
+repository, branch, authorization, and SHA. The diagnostic job starts only
+after the fixtures and their evidence upload succeed; the production acceptance
+job, report, index, and gate do not run. On that admitted runner, the diagnostic
+step runs:
+
+```powershell
+& .\scripts\windows_acceptance\Invoke-UacpWindowsAcceptance.ps1 `
+  -ReviewedSha $env:GITHUB_SHA -FixtureResult 'success' `
+  -AuthorizeRunnerProvisioning $true `
+  -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'uacp-acceptance-evidence') `
+  -FourCaseReproduction
+if ($LASTEXITCODE -ne 0) { throw 'Four-case reproduction incomplete' }
+```
+
+The `windows-four-case-reproduction-<run_id>-<run_attempt>` artifact is uploaded
+even on failure and retains the report, security observations, creation journal,
+runtime metadata, cleanup evidence, and any initialization or collection failure
+record available. The separate `windows-acceptance-fixtures-<run_id>-<run_attempt>`
+artifact retains fixture results and runtime metadata. Missing required files
+make the diagnostic incomplete. Do not execute this command on a developer
+machine.
+
 Configured clients receive only process `0x1000` and primary-token `0x8` query
 rights. Query-only cross-account authentication is **unverified**. Client debug
 privilege is forbidden. Interactive logon refusal, native import errors,
