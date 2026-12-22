@@ -125,9 +125,137 @@ public static class UacpAcceptanceNative {
         public string originalError;
         public string diagnosticError;
     }
+    public sealed class ChildCleanupState {
+        public int pid;
+        public bool launchFailed;
+        public bool aliveQueryAttempted;
+        public bool aliveQuerySucceeded;
+        public bool alive;
+        public bool terminationAttempted;
+        public bool terminationSucceeded;
+        public bool threadCloseAttempted;
+        public bool threadCloseSucceeded;
+        public bool threadHandleRetained;
+        public bool processCloseAttempted;
+        public bool processCloseSucceeded;
+        public bool processHandleRetained;
+        public bool surviving;
+        public bool survivalUnknown;
+        public string[] errors = new string[0];
+    }
+    public interface IChildNative {
+        Snapshot Observe(Child child);
+        bool Alive(IntPtr process);
+        void Terminate(IntPtr process);
+        bool Close(IntPtr handle,out int winerror);
+        void Resume(IntPtr thread);
+    }
+    public sealed class ChildNativeOutcomes : IChildNative {
+        public Snapshot observation;
+        public string observationError;
+        public bool alive = true;
+        public bool aliveAfterTermination;
+        public string aliveError;
+        public string terminateError;
+        public bool threadCloseSucceeded = true;
+        public bool processCloseSucceeded = true;
+        public int closeWinerror = 6;
+        public int observeCalls;
+        public int aliveCalls;
+        public int terminateCalls;
+        public int threadCloseCalls;
+        public int processCloseCalls;
+        public int resumeCalls;
+        bool terminated;
+        public Snapshot Observe(Child child) {
+            observeCalls++;
+            if(!string.IsNullOrEmpty(observationError))
+                throw new InvalidOperationException(observationError);
+            return observation;
+        }
+        public bool Alive(IntPtr process) {
+            aliveCalls++;
+            if(!string.IsNullOrEmpty(aliveError))
+                throw new InvalidOperationException(aliveError);
+            return terminated ? aliveAfterTermination : alive;
+        }
+        public void Terminate(IntPtr process) {
+            terminateCalls++;
+            if(!string.IsNullOrEmpty(terminateError))
+                throw new InvalidOperationException(terminateError);
+            terminated=true;
+        }
+        public bool Close(IntPtr handle,out int winerror) {
+            bool succeeded;
+            if(handle==new IntPtr(202)) {
+                threadCloseCalls++;
+                succeeded=threadCloseSucceeded;
+            } else {
+                processCloseCalls++;
+                succeeded=processCloseSucceeded;
+            }
+            winerror=succeeded ? 0 : closeWinerror;
+            return succeeded;
+        }
+        public void Resume(IntPtr thread) { resumeCalls++; }
+    }
+    sealed class NativeChildOperations : IChildNative {
+        public Snapshot Observe(Child child) {
+            IntPtr observed;
+            if(!OpenProcessToken(child.process,8,out observed)) Error("OpenProcessToken suspended child");
+            try { return TokenSnapshot(observed,child.pid); }
+            finally { CloseHandle(observed); }
+        }
+        public bool Alive(IntPtr process) {
+            uint result=WaitForSingleObject(process,0);
+            if(result==0) return false;
+            if(result==258) return true;
+            if(result==0xffffffff) Error("WaitForSingleObject child");
+            throw new InvalidOperationException("WaitForSingleObject child returned "+result.ToString());
+        }
+        public void Terminate(IntPtr process) {
+            if(!TerminateProcess(process,1)) Error("TerminateProcess");
+        }
+        public bool Close(IntPtr handle,out int winerror) {
+            bool succeeded=NativeCloseHandle(handle);
+            winerror=succeeded ? 0 : Marshal.GetLastWin32Error();
+            return succeeded;
+        }
+        public void Resume(IntPtr thread) {
+            if(ResumeThread(thread)==0xffffffff) Error("ResumeThread");
+        }
+    }
     public sealed class Child : IDisposable {
         public IntPtr process,thread; public int pid; public Snapshot token;
-        public void Resume() { if (ResumeThread(thread)==0xffffffff) Error("ResumeThread"); }
+        readonly IChildNative native;
+        readonly List<string> cleanupErrors=new List<string>();
+        readonly ChildCleanupState cleanup=new ChildCleanupState();
+        internal Child(IChildNative native,IntPtr process,IntPtr thread,int pid) {
+            this.native=native;
+            this.process=process;
+            this.thread=thread;
+            this.pid=pid;
+            cleanup.pid=pid;
+            cleanup.threadHandleRetained=thread!=IntPtr.Zero;
+            cleanup.processHandleRetained=process!=IntPtr.Zero;
+        }
+        public ChildCleanupState CleanupState {
+            get {
+                cleanup.errors=cleanupErrors.ToArray();
+                cleanup.threadHandleRetained=thread!=IntPtr.Zero;
+                cleanup.processHandleRetained=process!=IntPtr.Zero;
+                cleanup.surviving=cleanup.aliveQuerySucceeded && cleanup.alive && process!=IntPtr.Zero;
+                cleanup.survivalUnknown=!cleanup.aliveQuerySucceeded && process!=IntPtr.Zero;
+                return cleanup;
+            }
+        }
+        void CleanupError(string error) { cleanupErrors.Add(error); }
+        public void MarkLaunchFailed() { cleanup.launchFailed=true; }
+        public void Resume() { native.Resume(thread); }
+        public void VerifyAndResume(string expectedSid) {
+            VerifyCredentialChild(token,expectedSid);
+            Resume();
+        }
         public uint Wait(int milliseconds) {
             long created,exited,kernel,user;
             if(!GetProcessTimes(process,out created,out exited,out kernel,out user)) Error("GetProcessTimes");
@@ -140,12 +268,80 @@ public static class UacpAcceptanceNative {
             if(exited>limit) throw new TimeoutException("Owned probe exceeded its absolute deadline");
             uint code; if (!GetExitCodeProcess(process,out code)) Error("GetExitCodeProcess"); return code;
         }
-        public bool Alive() { return process!=IntPtr.Zero && WaitForSingleObject(process,0)==258; }
-        public void Terminate() { if (!TerminateProcess(process,1)) Error("TerminateProcess"); }
-        public void Dispose() {
-            if(thread!=IntPtr.Zero) { CloseHandle(thread); thread=IntPtr.Zero; }
-            if(process!=IntPtr.Zero) { CloseHandle(process); process=IntPtr.Zero; }
+        public bool Alive() {
+            if(process==IntPtr.Zero) return false;
+            cleanup.aliveQueryAttempted=true;
+            cleanup.aliveQuerySucceeded=false;
+            try {
+                cleanup.alive=native.Alive(process);
+                cleanup.aliveQuerySucceeded=true;
+                return cleanup.alive;
+            } catch(Exception error) {
+                CleanupError("Alive: "+error.Message);
+                throw;
+            }
         }
+        public void Terminate() {
+            cleanup.terminationAttempted=true;
+            try {
+                native.Terminate(process);
+                cleanup.terminationSucceeded=true;
+            } catch(Exception error) {
+                cleanup.terminationSucceeded=false;
+                CleanupError("TerminateProcess: "+error.Message);
+                throw;
+            }
+        }
+        void Close(ref IntPtr handle,string name,bool threadHandle) {
+            if(handle==IntPtr.Zero) return;
+            if(threadHandle) {
+                cleanup.threadCloseAttempted=true;
+            } else {
+                cleanup.processCloseAttempted=true;
+            }
+            int winerror;
+            if(native.Close(handle,out winerror)) {
+                handle=IntPtr.Zero;
+                if(threadHandle) cleanup.threadCloseSucceeded=true;
+                else cleanup.processCloseSucceeded=true;
+                return;
+            }
+            CleanupError("CloseHandle("+name+"); winerror="+winerror.ToString());
+            if(threadHandle) cleanup.threadCloseSucceeded=false;
+            else cleanup.processCloseSucceeded=false;
+            throw new Win32Exception(winerror,"CloseHandle("+name+")");
+        }
+        public void CloseThreadHandle() { Close(ref thread,"thread",true); }
+        public void CloseProcessHandle() { Close(ref process,"process",false); }
+        public void Dispose() {
+            int initialErrors=cleanupErrors.Count;
+            try { CloseThreadHandle(); } catch { }
+            bool alive=true,known=false;
+            try { alive=Alive(); known=true; } catch { }
+            if(known && !alive) {
+                try { CloseProcessHandle(); } catch { }
+            } else if(known) {
+                CleanupError("Dispose: process remains alive; process handle retained");
+            }
+            if(cleanupErrors.Count>initialErrors)
+                throw new InvalidOperationException(string.Join("; ",cleanupErrors.GetRange(initialErrors,cleanupErrors.Count-initialErrors).ToArray()));
+        }
+    }
+    public sealed class ChildLaunchException : Exception {
+        public Child child;
+        public Exception original;
+        public string[] CleanupErrors {
+            get { return child==null ? new string[0] : child.CleanupState.errors; }
+        }
+        public ChildLaunchException(Child child,Exception original)
+            : base(original.Message+"; child cleanup retained separately",original) {
+            this.child=child;
+            this.original=original;
+        }
+    }
+    public sealed class ChildLaunchFixtureResult {
+        public Child child;
+        public Exception error;
     }
     public sealed class Gate : IDisposable {
         public IntPtr handle;
@@ -155,7 +351,9 @@ public static class UacpAcceptanceNative {
     }
     static void Error(string api) { throw new Win32Exception(Marshal.GetLastWin32Error(),api); }
     [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
-    static extern bool LogonUserW(string user,string domain,IntPtr password,int type,int provider,out IntPtr token);
+    static extern bool CreateProcessWithLogonW(string user,string domain,IntPtr password,uint logonFlags,
+        string application,StringBuilder command,uint flags,IntPtr environment,string directory,
+        ref STARTUPINFO startup,out PROCESS_INFORMATION information);
     [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
     static extern bool CreateProcessAsUserW(IntPtr token,string application,StringBuilder command,
         IntPtr processAttributes,IntPtr threadAttributes,bool inherit,uint flags,IntPtr environment,
@@ -240,7 +438,54 @@ public static class UacpAcceptanceNative {
             return TokenSnapshot(token,pid==0 ? System.Diagnostics.Process.GetCurrentProcess().Id : pid);
         } finally { if(token!=IntPtr.Zero) CloseHandle(token); if(pid!=0) CloseHandle(process); }
     }
-    static Child Launch(IntPtr token,string executable,string arguments,string directory,string[] environment) {
+    static Exception CleanupFailedChild(Child child,Exception original) {
+        child.MarkLaunchFailed();
+        bool alive=false,known=false;
+        try {
+            alive=child.Alive();
+            known=true;
+            if(alive) {
+                try { child.Terminate(); }
+                catch { }
+            }
+        } catch { }
+        if(child.CleanupState.terminationSucceeded) {
+            try {
+                alive=child.Alive();
+                known=true;
+            } catch {
+                known=false;
+            }
+        }
+        try { child.CloseThreadHandle(); } catch { }
+        if(known && !alive) {
+            try { child.CloseProcessHandle(); } catch { }
+        }
+        return new ChildLaunchException(child,original);
+    }
+    static void VerifyCredentialChild(Snapshot snapshot,string expectedSid) {
+        if(snapshot==null || snapshot.sid==null)
+            throw new InvalidOperationException("Suspended credential child identity unavailable");
+        if(!string.Equals(snapshot.sid,expectedSid,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Suspended credential child identity mismatch");
+        if(snapshot.groups!=null && Array.IndexOf(snapshot.groups,"S-1-5-32-544")>=0)
+            throw new InvalidOperationException("Suspended credential child is a member of Administrators");
+        if(snapshot.privileges!=null && Array.IndexOf(snapshot.privileges,"SeDebugPrivilege")>=0)
+            throw new InvalidOperationException("Suspended credential child holds SeDebugPrivilege");
+    }
+    static Child CompleteLaunch(
+        PROCESS_INFORMATION information,int pid,string expectedSid,IChildNative native
+    ) {
+        Child child=new Child(native,information.process,information.thread,pid);
+        try {
+            child.token=native.Observe(child);
+            if(expectedSid!=null) VerifyCredentialChild(child.token,expectedSid);
+            return child;
+        } catch(Exception original) {
+            throw CleanupFailedChild(child,original);
+        }
+    }
+    static Child LaunchWithToken(IntPtr token,string executable,string arguments,string directory,string[] environment) {
         string block=String.Join("\0",environment)+"\0";
         IntPtr env=Marshal.StringToHGlobalUni(block);
         STARTUPINFO startup=new STARTUPINFO(); startup.cb=Marshal.SizeOf(typeof(STARTUPINFO)); startup.desktop="";
@@ -249,17 +494,23 @@ public static class UacpAcceptanceNative {
             if(!CreateProcessAsUserW(token,executable,new StringBuilder("\""+executable+"\" "+arguments),
                 IntPtr.Zero,IntPtr.Zero,false,0x08000404,env,directory,ref startup,out information)) Error("CreateProcessAsUserW");
         } finally { Marshal.FreeHGlobal(env); }
-        Child child=new Child {process=information.process,thread=information.thread,pid=(int)information.pid};
-        try {
-            IntPtr observed;
-            if(!OpenProcessToken(child.process,8,out observed)) Error("OpenProcessToken suspended child");
-            try { child.token=TokenSnapshot(observed,child.pid); } finally { CloseHandle(observed); }
-            return child;
-        } catch { child.Terminate(); child.Dispose(); throw; }
+        return CompleteLaunch(information,(int)information.pid,null,new NativeChildOperations());
     }
-    public static Child Credential(string user,IntPtr password,string executable,string arguments,string directory,string[] environment) {
-        IntPtr token; if(!LogonUserW(user,".",password,2,0,out token)) Error("LogonUserW");
-        try { return Launch(token,executable,arguments,directory,environment); } finally { CloseHandle(token); }
+    public static Child Credential(
+        string user,string expectedSid,IntPtr password,string executable,string arguments,
+        string directory,string[] environment
+    ) {
+        string block=String.Join("\0",environment)+"\0";
+        IntPtr env=Marshal.StringToHGlobalUni(block);
+        STARTUPINFO startup=new STARTUPINFO(); startup.cb=Marshal.SizeOf(typeof(STARTUPINFO)); startup.desktop="";
+        PROCESS_INFORMATION information;
+        try {
+            if(!CreateProcessWithLogonW(user,".",password,0,executable,new StringBuilder("\""+executable+"\" "+arguments),
+                0x08000404,env,directory,ref startup,out information)) Error("CreateProcessWithLogonW");
+        } finally { Marshal.FreeHGlobal(env); }
+        return CompleteLaunch(
+            information,(int)information.pid,expectedSid,new NativeChildOperations()
+        );
     }
     public static Child ServiceToken(int pid,string executable,string arguments,string directory,string[] environment) {
         IntPtr process=OpenProcess(0x1000,false,pid), token=IntPtr.Zero, duplicate=IntPtr.Zero;
@@ -267,8 +518,32 @@ public static class UacpAcceptanceNative {
         try {
             if(!OpenProcessToken(process,0xb,out token)) Error("OpenProcessToken service duplicate");
             if(!DuplicateTokenEx(token,0xb,IntPtr.Zero,2,1,out duplicate)) Error("DuplicateTokenEx");
-            return Launch(duplicate,executable,arguments,directory,environment);
+            return LaunchWithToken(duplicate,executable,arguments,directory,environment);
         } finally { if(duplicate!=IntPtr.Zero) CloseHandle(duplicate); if(token!=IntPtr.Zero) CloseHandle(token); CloseHandle(process); }
+    }
+    public static ChildLaunchFixtureResult ExerciseCredentialLaunch(
+        ChildNativeOutcomes outcomes,string expectedSid
+    ) {
+        PROCESS_INFORMATION information=new PROCESS_INFORMATION {
+            process=new IntPtr(101),thread=new IntPtr(202),pid=424242,tid=424243
+        };
+        ChildLaunchFixtureResult result=new ChildLaunchFixtureResult();
+        try {
+            result.child=CompleteLaunch(information,(int)information.pid,expectedSid,outcomes);
+            result.child.VerifyAndResume(expectedSid);
+        } catch(Exception error) {
+            result.error=error;
+            ChildLaunchException launchError=error as ChildLaunchException;
+            if(launchError!=null) result.child=launchError.child;
+            else if(result.child!=null) {
+                try { throw CleanupFailedChild(result.child,error); }
+                catch(Exception cleanupError) {
+                    result.error=cleanupError;
+                    result.child=((ChildLaunchException)cleanupError).child;
+                }
+            }
+        }
+        return result;
     }
     static string AddQuery(IntPtr handle,int access,string[] sids) {
         uint required; GetKernelObjectSecurity(handle,4,null,0,out required);
@@ -1051,24 +1326,76 @@ function Start-UacpProbe {
                      'PATH=' + (Split-Path $Script:Python -Parent) + ';' + (Join-Path $env:SystemRoot 'System32'))
     if (-not $PSCmdlet.ShouldProcess($Role, 'Launch verified standard-identity probe')) { throw 'Probe launch was not authorized' }
     $Script:Journal.processes += @{ request = $id; role = $Role; launched = $false }; Save-UacpJournal
-    if ($Role -in @('validator', 'authority')) {
-        $serviceName = if ($Role -eq 'authority') { 'UACPAuthority' } else { 'UACPValidator' }
-        $child = [UacpAcceptanceNative]::ServiceToken([int]([UacpAcceptanceNative]::State($serviceName).pid),
-                                                    $Script:Python, $arguments, $scratch, $environment)
-    } else {
-        $credential = $Script:Credentials[$Role]
-        $buffer = [System.Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($credential.Password)
-        try { $child = [UacpAcceptanceNative]::Credential($credential.UserName, $buffer, $Script:Python, $arguments, $scratch, $environment) }
-        finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($buffer) }
+    $child = $null
+    try {
+        if ($Role -in @('validator', 'authority')) {
+            $serviceName = if ($Role -eq 'authority') { 'UACPAuthority' } else { 'UACPValidator' }
+            $child = [UacpAcceptanceNative]::ServiceToken(
+                [int]([UacpAcceptanceNative]::State($serviceName).pid),
+                $Script:Python, $arguments, $scratch, $environment)
+        } else {
+            $credential = $Script:Credentials[$Role]
+            $buffer = [System.Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($credential.Password)
+            try {
+                $child = [UacpAcceptanceNative]::Credential(
+                    $credential.UserName, $Script:Identities[$Role],
+                    $buffer, $Script:Python, $arguments, $scratch, $environment)
+            } finally {
+                [System.Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($buffer)
+            }
+        }
+        $Script:Launches.Add($child)
+        $Script:Journal.processes[-1].pid = $child.pid
+        $child.VerifyAndResume($Script:Identities[$Role])
+        $Script:Journal.processes[-1].launched = $true
+        Save-UacpJournal
+        return @{ child = $child; output = $outputPath; role = $Role }
+    } catch {
+        $exception = $_.Exception
+        $launchFailure = $null
+        $candidate = $exception
+        while ($candidate) {
+            if ($candidate -is [UacpAcceptanceNative+ChildLaunchException]) {
+                $launchFailure = $candidate
+                break
+            }
+            $candidate = $candidate.InnerException
+        }
+        $original = if ($launchFailure) { $launchFailure.original } else { $exception }
+        $cause = $original
+        while ($cause.InnerException) { $cause = $cause.InnerException }
+        $winerror = if ($cause -is [System.ComponentModel.Win32Exception]) {
+            $cause.NativeErrorCode
+        } else {
+            $null
+        }
+        if ($launchFailure -and $launchFailure.child) {
+            $child = $launchFailure.child
+            if (-not $Script:Launches.Contains($child)) { $Script:Launches.Add($child) }
+        }
+        if ($child) {
+            $child.MarkLaunchFailed()
+            $Script:Journal.processes[-1].pid = $child.pid
+            $Script:Journal.processes[-1].cleanup = $child.CleanupState
+        }
+        $cleanupErrors = if ($launchFailure) {
+            @($launchFailure.CleanupErrors)
+        } else {
+            @()
+        }
+        $Script:Journal.processes[-1].launch_error = @{
+            role = $Role; message = $original.Message; winerror = $winerror;
+            cleanup_errors = $cleanupErrors; exception_type = $original.GetType().FullName
+        }
+        $message = 'Probe launch failed for role ' + $Role + ': ' + $original.Message
+        if ($cleanupErrors.Count -gt 0) {
+            $message += '; cleanup errors: ' + ($cleanupErrors -join '; ')
+        }
+        $Script:Journal.errors += $message
+        try { Save-UacpJournal }
+        catch { $Script:Journal.errors += 'Probe launch journal retention failed: ' + $_.Exception.Message }
+        throw
     }
-    $Script:Launches.Add($child)
-    $Script:Journal.processes[-1].launched = $true
-    $Script:Journal.processes[-1].pid = $child.pid
-    Save-UacpJournal
-    if ($child.token.sid -ne $Script:Identities[$Role] -or $child.token.groups -contains 'S-1-5-32-544' -or
-        $child.token.privileges -contains 'SeDebugPrivilege') { throw 'Suspended child has wrong identity or forbidden privileges' }
-    $child.Resume()
-    return @{ child = $child; output = $outputPath; role = $Role }
 }
 
 function Receive-UacpProbe {
@@ -1729,16 +2056,44 @@ finally {
         }
     }
     foreach ($child in $Script:Launches) {
+        $processRecord = @{ pid = $child.pid; exited = $false; surviving = $false; survival_unknown = $true }
         try {
             if ($child.Alive()) {
-                try { $child.Wait(30000) | Out-Null }
-                catch { $child.Terminate(); $Script:ForcedTermination = $true; $cleanup.process_errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
+                $stateBefore = $child.CleanupState
+                try {
+                    if (-not $stateBefore.launchFailed) { $child.Wait(30000) | Out-Null }
+                    else { $child.Terminate(); $Script:ForcedTermination = $true }
+                } catch {
+                    $cleanup.process_errors += $_.Exception.Message
+                    $cleanup.errors += $_.Exception.Message
+                    Write-Warning $_.Exception.Message
+                    if ($stateBefore.launchFailed) { throw }
+                    try {
+                        $child.Terminate()
+                        $Script:ForcedTermination = $true
+                    } catch {
+                        $cleanup.process_errors += $_.Exception.Message
+                        $cleanup.errors += $_.Exception.Message
+                        Write-Warning $_.Exception.Message
+                    }
+                }
             }
-            $cleanup.processes += @{ pid = $child.pid; exited = -not $child.Alive() }
         } catch { $cleanup.process_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
         finally {
             try { $child.Dispose() }
             catch { $cleanup.process_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
+            $state = $child.CleanupState
+            $processRecord.exited = $state.aliveQuerySucceeded -and -not $state.alive
+            $processRecord.surviving = $state.surviving
+            $processRecord.survival_unknown = $state.survivalUnknown
+            $processRecord.cleanup = $state
+            $cleanup.processes += $processRecord
+            foreach ($error in @($state.errors)) {
+                if ($cleanup.process_errors -notcontains $error) {
+                    $cleanup.process_errors += $error
+                    $cleanup.errors += $error
+                }
+            }
         }
     }
     foreach ($gate in $Script:Events) {
