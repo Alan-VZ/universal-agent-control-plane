@@ -22,6 +22,8 @@ from universal_agent_control_plane.authority_windows import (
 from universal_agent_control_plane.component_validation import canonical_digest, validate_static_inventory
 
 AUTHORITY_DATABASE = Path(r"C:\ProgramData\UACP\authority.sqlite3")
+CLIENT_ACCESS_DIAGNOSTIC_MASKS = (0x1, 0x2, 0x3, CLIENT_PIPE_RIGHTS)
+CLIENT_ACCESS_WAIT_MILLISECONDS = 2000
 
 
 def _require(result: bool, message: str) -> None:
@@ -41,6 +43,183 @@ def connect(native: WindowsSecurity, channel: Channel) -> Any:
             if exc.winerror not in {2, 231} or time.monotonic() >= end:
                 raise
             time.sleep(0.02)
+
+
+def _native_error(error: BaseException) -> dict[str, Any]:
+    return {
+        "error_type": type(error).__name__,
+        "error": str(error),
+        "winerror": getattr(error, "winerror", None),
+    }
+
+
+def _wait_for_pipe(native: WindowsSecurity, endpoint: str) -> dict[str, Any]:
+    started = time.monotonic()
+    try:
+        native.pipe.WaitNamedPipe(endpoint, CLIENT_ACCESS_WAIT_MILLISECONDS)
+        return {
+            "status": "ready",
+            "timeout_milliseconds": CLIENT_ACCESS_WAIT_MILLISECONDS,
+            "elapsed_seconds": time.monotonic() - started,
+        }
+    except native.types.error as error:
+        return {
+            "status": "timeout" if error.winerror in {121, 258} else "listener_failure",
+            "timeout_milliseconds": CLIENT_ACCESS_WAIT_MILLISECONDS,
+            "elapsed_seconds": time.monotonic() - started,
+            **_native_error(error),
+        }
+    except (OSError, RuntimeError) as error:
+        return {
+            "status": "listener_failure",
+            "timeout_milliseconds": CLIENT_ACCESS_WAIT_MILLISECONDS,
+            "elapsed_seconds": time.monotonic() - started,
+            **_native_error(error),
+        }
+
+
+def client_access_attempt(native: WindowsSecurity, desired_access: int) -> dict[str, Any]:
+    endpoint = PIPE_NAMES["submission"]
+    attempt: dict[str, Any] = {
+        "pipe_name": endpoint,
+        "desired_access": desired_access,
+        "share_mode": 0,
+        "security_attributes": None,
+        "creation_disposition": 3,
+        "flags": 0x40000000,
+        "bytes_sent": 0,
+    }
+    attempt["listener_before"] = _wait_for_pipe(native, endpoint)
+    if attempt["listener_before"]["status"] != "ready":
+        attempt.update({
+            "createfile": {"status": "not_attempted"},
+            "close": {"status": "not_applicable"},
+            "listener_after": {"status": "not_attempted"},
+            "access_result": "not_attempted",
+            "sequence_valid": False,
+            "invalidated_reason": "listener_not_ready_before_open",
+        })
+        return attempt
+
+    handle = None
+    try:
+        handle = native.file.CreateFile(
+            endpoint,
+            desired_access,
+            0,
+            None,
+            3,
+            0x40000000,
+            None,
+        )
+        attempt["createfile"] = {"status": "opened"}
+        attempt["access_result"] = "opened"
+    except native.types.error as error:
+        attempt["createfile"] = {
+            "status": "failed",
+            **_native_error(error),
+        }
+        attempt["access_result"] = "failed"
+    except (OSError, RuntimeError) as error:
+        attempt["createfile"] = {
+            "status": "failed",
+            **_native_error(error),
+        }
+        attempt["access_result"] = "failed"
+
+    if handle is None:
+        attempt["close"] = {"status": "not_applicable"}
+    else:
+        try:
+            handle.Close()
+            attempt["close"] = {"status": "closed"}
+        except (native.types.error, OSError, RuntimeError) as error:
+            attempt["close"] = {
+                "status": "failed",
+                **_native_error(error),
+            }
+
+    attempt["listener_after"] = _wait_for_pipe(native, endpoint)
+    close_failed = attempt["close"]["status"] == "failed"
+    recovery_ready = attempt["listener_after"]["status"] == "ready"
+    attempt["sequence_valid"] = recovery_ready and not close_failed
+    if close_failed:
+        attempt["invalidated_reason"] = "client_handle_close_failed"
+    elif not recovery_ready:
+        attempt["invalidated_reason"] = attempt["listener_after"]["status"]
+    return attempt
+
+
+def client_access_matrix(native: WindowsSecurity, expected_sid: str) -> dict[str, Any]:
+    observed_sid = native.current_sid()
+    result: dict[str, Any] = {
+        "pipe_name": PIPE_NAMES["submission"],
+        "expected_sid": expected_sid,
+        "observed_sid": observed_sid,
+        "identity_matches": observed_sid == expected_sid,
+        "masks": list(CLIENT_ACCESS_DIAGNOSTIC_MASKS),
+        "sequence_valid": True,
+        "invalidated_reason": None,
+        "attempts": [],
+        "bytes_sent": 0,
+    }
+    if not result["identity_matches"]:
+        result["sequence_valid"] = False
+        result["invalidated_reason"] = "consumer_identity_mismatch"
+        for sequence, mask in enumerate(CLIENT_ACCESS_DIAGNOSTIC_MASKS, 1):
+            result["attempts"].append({
+                "sequence": sequence,
+                "desired_access": mask,
+                "pipe_name": PIPE_NAMES["submission"],
+                "expected_sid": expected_sid,
+                "observed_sid": observed_sid,
+                "identity_matches": False,
+                "createfile": {"status": "not_attempted"},
+                "close": {"status": "not_applicable"},
+                "listener_before": {"status": "not_attempted"},
+                "listener_after": {"status": "not_attempted"},
+                "access_result": "not_attempted",
+                "sequence_valid": False,
+                "inconclusive": True,
+                "inconclusive_reason": "consumer_identity_mismatch",
+                "bytes_sent": 0,
+            })
+        return result
+
+    invalidated_reason = None
+    for sequence, mask in enumerate(CLIENT_ACCESS_DIAGNOSTIC_MASKS, 1):
+        if invalidated_reason is not None:
+            result["attempts"].append({
+                "sequence": sequence,
+                "desired_access": mask,
+                "pipe_name": PIPE_NAMES["submission"],
+                "expected_sid": expected_sid,
+                "observed_sid": observed_sid,
+                "identity_matches": True,
+                "createfile": {"status": "not_attempted"},
+                "close": {"status": "not_applicable"},
+                "listener_before": {"status": "not_attempted"},
+                "listener_after": {"status": "not_attempted"},
+                "access_result": "not_attempted",
+                "sequence_valid": False,
+                "inconclusive": True,
+                "inconclusive_reason": invalidated_reason,
+                "bytes_sent": 0,
+            })
+            continue
+        attempt = client_access_attempt(native, mask)
+        attempt["sequence"] = sequence
+        attempt["expected_sid"] = expected_sid
+        attempt["observed_sid"] = observed_sid
+        attempt["identity_matches"] = True
+        attempt["inconclusive"] = not attempt["sequence_valid"]
+        attempt["inconclusive_reason"] = attempt.get("invalidated_reason")
+        result["attempts"].append(attempt)
+        if not attempt["sequence_valid"]:
+            invalidated_reason = attempt.get("invalidated_reason")
+            result["sequence_valid"] = False
+            result["invalidated_reason"] = invalidated_reason
+    return result
 
 
 def exchange(channel: Channel, request: dict[str, Any]) -> dict[str, Any]:
@@ -514,6 +693,12 @@ def perform(plan: dict[str, Any]) -> dict[str, Any]:
         return access_checks(plan)
     if action == "submission":
         return submission()
+    if action == "client_access_diagnostic":
+        native = WindowsSecurity()
+        return {
+            "diagnostic": client_access_matrix(native, plan["expected_sid"]),
+            "passed": True,
+        }
     if action == "review":
         return review(plan)
     if action == "prepare_review":

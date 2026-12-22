@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from types import FrameType, SimpleNamespace
 from typing import Any, Iterator, TypedDict
+from unittest.mock import Mock
 
 import pytest
 
@@ -1604,7 +1605,7 @@ def run_powershell_helpers(
     functions = (
         "Write-UacpJson,Set-UacpProtection,Initialize-UacpEvidenceRoot,"
         "Test-UacpExecutionAdmission,Capture-UacpStartupQueryEvidence,"
-        "Capture-UacpPipeSecurityEvidence,"
+        "Capture-UacpPipeSecurityEvidence,Invoke-UacpClientAccessDiagnostic,"
         "Get-UacpObjectProperty,Wait-UacpStartupQueryEvidence"
     )
     if finalization:
@@ -3192,6 +3193,469 @@ def test_native_probe_reports_privilege_enabled_state_without_changing_it() -> N
     probe = (Path(__file__).resolve().parents[0] / "native_probe.py").read_text(encoding="utf-8")
     assert '"enabled": bool(attributes & 0x2)' in probe
     assert '"privilege_states": privilege_states' in probe
+
+
+class _ClientAccessNativeError(Exception):
+    def __init__(self, winerror: int, message: str = "fixture native error") -> None:
+        super().__init__(message)
+        self.winerror = winerror
+
+
+def _client_access_native(wait_side_effect: Any, open_side_effect: Any) -> SimpleNamespace:
+    native = SimpleNamespace()
+    native.types = SimpleNamespace(error=_ClientAccessNativeError)
+    native.current_sid = Mock(return_value="S-1-5-21-1003")
+    native.pipe = Mock()
+    native.pipe.WaitNamedPipe.side_effect = wait_side_effect
+    native.file = Mock()
+    if isinstance(open_side_effect, list) or isinstance(open_side_effect, BaseException):
+        native.file.CreateFile.side_effect = open_side_effect
+    else:
+        native.file.CreateFile.return_value = open_side_effect
+    return native
+
+
+def test_client_access_matrix_uses_exact_masks_and_closes_without_writes() -> None:
+    handles = [Mock() for _ in probe.CLIENT_ACCESS_DIAGNOSTIC_MASKS]
+    native = _client_access_native([True] * 8, handles)
+
+    result = probe.client_access_matrix(native, "S-1-5-21-1003")
+
+    assert result["masks"] == [0x1, 0x2, 0x3, 0x100003]
+    assert result["identity_matches"] is True
+    assert result["sequence_valid"] is True
+    assert result["invalidated_reason"] is None
+    assert result["bytes_sent"] == 0
+    assert len(result["attempts"]) == 4
+    assert native.file.CreateFile.call_count == 4
+    assert native.pipe.WaitNamedPipe.call_count == 8
+    for index, call in enumerate(native.file.CreateFile.call_args_list):
+        assert call.args == (
+            r"\\.\pipe\UACP.Authority.Submission.v1",
+            probe.CLIENT_ACCESS_DIAGNOSTIC_MASKS[index],
+            0,
+            None,
+            3,
+            0x40000000,
+            None,
+        )
+        handles[index].Close.assert_called_once_with()
+    for wait in native.pipe.WaitNamedPipe.call_args_list:
+        assert wait.args == (
+            r"\\.\pipe\UACP.Authority.Submission.v1",
+            probe.CLIENT_ACCESS_WAIT_MILLISECONDS,
+        )
+    native.file.WriteFile.assert_not_called()
+    assert all(attempt["bytes_sent"] == 0 for attempt in result["attempts"])
+    assert all(attempt["identity_matches"] for attempt in result["attempts"])
+    assert all(attempt["expected_sid"] == "S-1-5-21-1003"
+               for attempt in result["attempts"])
+    assert all(attempt["observed_sid"] == "S-1-5-21-1003"
+               for attempt in result["attempts"])
+    assert all(attempt["listener_before"]["status"] == "ready"
+               for attempt in result["attempts"])
+    assert all(attempt["listener_after"]["status"] == "ready"
+               for attempt in result["attempts"])
+
+
+def test_client_access_attempt_preserves_failed_open_error() -> None:
+    native = _client_access_native(
+        [True, True],
+        _ClientAccessNativeError(5, "Access is denied"),
+    )
+
+    attempt = probe.client_access_attempt(native, 0x100003)
+
+    assert attempt["access_result"] == "failed"
+    assert attempt["createfile"]["status"] == "failed"
+    assert attempt["createfile"]["winerror"] == 5
+    assert "Access is denied" in attempt["createfile"]["error"]
+    assert attempt["close"]["status"] == "not_applicable"
+    assert attempt["listener_after"]["status"] == "ready"
+    assert attempt["sequence_valid"] is True
+    assert attempt["bytes_sent"] == 0
+    native.file.WriteFile.assert_not_called()
+
+
+def test_client_access_attempt_records_close_failure_and_invalidates_sequence() -> None:
+    handle = Mock()
+    handle.Close.side_effect = _ClientAccessNativeError(6, "close failed")
+    native = _client_access_native([True, True], handle)
+
+    attempt = probe.client_access_attempt(native, 0x1)
+
+    assert attempt["createfile"]["status"] == "opened"
+    assert attempt["close"] == {
+        "status": "failed",
+        "error_type": "_ClientAccessNativeError",
+        "error": "close failed",
+        "winerror": 6,
+    }
+    assert attempt["listener_after"]["status"] == "ready"
+    assert attempt["sequence_valid"] is False
+    assert attempt["invalidated_reason"] == "client_handle_close_failed"
+
+
+def test_client_access_matrix_marks_remaining_inconclusive_after_close_failure() -> None:
+    handle = Mock()
+    handle.Close.side_effect = _ClientAccessNativeError(6, "close failed")
+    native = _client_access_native([True, True], handle)
+
+    result = probe.client_access_matrix(native, "S-1-5-21-1003")
+
+    assert result["sequence_valid"] is False
+    assert result["invalidated_reason"] == "client_handle_close_failed"
+    assert result["attempts"][0]["close"]["winerror"] == 6
+    assert all(attempt["inconclusive"] for attempt in result["attempts"])
+    assert all(attempt["createfile"]["status"] == "not_attempted"
+               for attempt in result["attempts"][1:])
+    assert native.file.CreateFile.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("recovery_error", "expected_status", "inconclusive_reason"),
+    [
+        (_ClientAccessNativeError(121, "readiness timeout"), "timeout", "timeout"),
+        (_ClientAccessNativeError(2, "listener unavailable"), "listener_failure",
+         "listener_failure"),
+    ],
+)
+def test_client_access_matrix_invalidates_remaining_after_recovery_failure(
+    recovery_error: Exception, expected_status: str, inconclusive_reason: str,
+) -> None:
+    handle = Mock()
+    native = _client_access_native([True, recovery_error], handle)
+
+    result = probe.client_access_matrix(native, "S-1-5-21-1003")
+
+    assert result["sequence_valid"] is False
+    assert result["invalidated_reason"] == expected_status
+    first = result["attempts"][0]
+    assert first["createfile"]["status"] == "opened"
+    assert first["listener_after"]["status"] == expected_status
+    assert first["inconclusive"] is True
+    assert result["attempts"][1:] == [
+        {
+            "sequence": sequence,
+            "desired_access": mask,
+            "pipe_name": r"\\.\pipe\UACP.Authority.Submission.v1",
+            "expected_sid": "S-1-5-21-1003",
+            "observed_sid": "S-1-5-21-1003",
+            "identity_matches": True,
+            "createfile": {"status": "not_attempted"},
+            "close": {"status": "not_applicable"},
+            "listener_before": {"status": "not_attempted"},
+            "listener_after": {"status": "not_attempted"},
+            "access_result": "not_attempted",
+            "sequence_valid": False,
+            "inconclusive": True,
+            "inconclusive_reason": inconclusive_reason,
+            "bytes_sent": 0,
+        }
+        for sequence, mask in enumerate(probe.CLIENT_ACCESS_DIAGNOSTIC_MASKS[1:], 2)
+    ]
+    assert native.file.CreateFile.call_count == 1
+    assert native.pipe.WaitNamedPipe.call_count == 2
+
+
+def test_client_access_matrix_identity_mismatch_tries_no_pipe_operations() -> None:
+    native = _client_access_native([], [])
+
+    result = probe.client_access_matrix(native, "S-1-5-21-expected")
+
+    assert result["identity_matches"] is False
+    assert result["sequence_valid"] is False
+    assert result["invalidated_reason"] == "consumer_identity_mismatch"
+    assert all(attempt["inconclusive"] for attempt in result["attempts"])
+    assert native.file.CreateFile.call_count == 0
+    assert native.pipe.WaitNamedPipe.call_count == 0
+
+
+def test_client_access_coordinator_records_success_and_service_context(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, r"""
+$Script:Identities = @{ consumer = 'S-1-5-21-1003' }
+$Script:States = @(
+    @{ pid = 3528; state = 4 },
+    @{ pid = 3528; state = 4 }
+)
+$Script:StateIndex = 0
+$Script:Captured = $null
+$probe = @'
+{
+  "token": {"sid": "S-1-5-21-1003"},
+  "data": {
+    "diagnostic": {
+      "pipe_name": "\\\\.\\pipe\\UACP.Authority.Submission.v1",
+      "expected_sid": "S-1-5-21-1003",
+      "observed_sid": "S-1-5-21-1003",
+      "identity_matches": true,
+      "masks": [1, 2, 3, 1048579],
+      "sequence_valid": true,
+      "invalidated_reason": null,
+      "bytes_sent": 0,
+      "attempts": [{
+        "sequence": 1,
+        "desired_access": 1,
+        "pipe_name": "\\\\.\\pipe\\UACP.Authority.Submission.v1",
+        "expected_sid": "S-1-5-21-1003",
+        "observed_sid": "S-1-5-21-1003",
+        "identity_matches": true,
+        "createfile": {"status": "opened"},
+        "close": {"status": "closed"},
+        "listener_before": {"status": "ready"},
+        "listener_after": {"status": "ready"},
+        "access_result": "opened",
+        "sequence_valid": true,
+        "inconclusive": false,
+        "inconclusive_reason": null,
+        "bytes_sent": 0
+      }]
+    }
+  }
+}
+'@ | ConvertFrom-Json
+$record = Invoke-UacpClientAccessDiagnostic `
+    -GetAuthorityState {
+        $state = $Script:States[$Script:StateIndex]
+        $Script:StateIndex++
+        return $state
+    } `
+    -InvokeProbe { return $probe } `
+    -WriteEvidence {
+        param([object]$Value)
+        $Script:Captured = $Value
+        $Value | ConvertTo-Json -Depth 20 -Compress |
+            Set-Content -LiteralPath (
+                Join-Path $EvidenceRoot 'pipe-access-matrix.json'
+            ) -Encoding utf8
+    }
+$saved = Get-Content -LiteralPath (
+    Join-Path $EvidenceRoot 'pipe-access-matrix.json'
+) -Raw | ConvertFrom-Json
+@{
+    result = $record
+    captured = $Script:Captured
+    saved = $saved
+} | ConvertTo-Json -Depth 12 -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'client-access-coordinator.json') -Encoding utf8
+"""
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads(
+        (tmp_path / "client-access-coordinator.json").read_text(encoding="utf-8-sig"),
+    )
+    assert record["captured"]["service_pid_before"] == 3528
+    assert record["captured"]["service_pid_after"] == 3528
+    assert record["captured"]["service_context_matches"] is True
+    assert record["captured"]["consumer_token_matches"] is True
+    assert record["captured"]["acceptance_substitution"] is False
+    assert record["captured"]["attempts"][0]["sequence_valid"] is True
+    assert record["captured"]["attempts"][0]["inconclusive"] is False
+    assert record["saved"] == record["captured"]
+    assert record["result"]["token"]["sid"] == "S-1-5-21-1003"
+
+
+def test_client_access_coordinator_preserves_inconclusive_evidence_on_service_change(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, r"""
+$Script:Identities = @{ consumer = 'S-1-5-21-1003' }
+$Script:States = @(
+    @{ pid = 3528; state = 4 },
+    @{ pid = 0; state = 1 }
+)
+$Script:StateIndex = 0
+$Script:Captured = $null
+$probe = @'
+{
+  "token": {"sid": "S-1-5-21-1003"},
+  "data": {
+    "diagnostic": {
+      "pipe_name": "\\\\.\\pipe\\UACP.Authority.Submission.v1",
+      "expected_sid": "S-1-5-21-1003",
+      "observed_sid": "S-1-5-21-1003",
+      "identity_matches": true,
+      "masks": [1],
+      "sequence_valid": true,
+      "invalidated_reason": null,
+      "bytes_sent": 0,
+      "attempts": [{
+        "sequence": 1,
+        "desired_access": 1,
+        "sequence_valid": true,
+        "inconclusive": false,
+        "inconclusive_reason": null
+      }]
+    }
+  }
+}
+'@ | ConvertFrom-Json
+$message = $null
+try {
+    Invoke-UacpClientAccessDiagnostic `
+        -GetAuthorityState {
+            $state = $Script:States[$Script:StateIndex]
+            $Script:StateIndex++
+            return $state
+        } `
+        -InvokeProbe { return $probe } `
+        -WriteEvidence { param([object]$Value) $Script:Captured = $Value }
+    throw 'Client access diagnostic unexpectedly succeeded'
+} catch {
+    $message = $_.Exception.Message
+}
+@{
+    message = $message
+    captured = $Script:Captured
+} | ConvertTo-Json -Depth 12 -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'client-access-inconclusive.json') -Encoding utf8
+"""
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads(
+        (tmp_path / "client-access-inconclusive.json").read_text(encoding="utf-8-sig"),
+    )
+    assert "service PID/state changed or service was not running" in record["message"]
+    assert record["captured"]["service_pid_before"] == 3528
+    assert record["captured"]["service_pid_after"] == 0
+    assert record["captured"]["service_context_matches"] is False
+    assert record["captured"]["acceptance_substitution"] is False
+    assert record["captured"]["invalidated_reason"] == (
+        "Authority service PID/state changed or service was not running"
+    )
+    assert record["captured"]["sequence_valid"] is False
+    assert record["captured"]["attempts"][0]["inconclusive"] is True
+    assert record["captured"]["attempts"][0]["inconclusive_reason"] == (
+        "Authority service PID/state changed or service was not running"
+    )
+
+
+def test_client_access_coordinator_rejects_non_running_service_with_same_pid(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, r"""
+$Script:Identities = @{ consumer = 'S-1-5-21-1003' }
+$Script:States = @(
+    @{ pid = 3528; state = 4 },
+    @{ pid = 3528; state = 2 }
+)
+$Script:StateIndex = 0
+$Script:Captured = $null
+$probe = '{"token":{"sid":"S-1-5-21-1003"},"data":{"diagnostic":{"pipe_name":"\\\\.\\pipe\\fixture","expected_sid":"S-1-5-21-1003","observed_sid":"S-1-5-21-1003","identity_matches":true,"masks":[1],"sequence_valid":true,"invalidated_reason":null,"bytes_sent":0,"attempts":[{"sequence":1,"desired_access":1,"sequence_valid":true,"inconclusive":false,"inconclusive_reason":null}]}}}' |
+    ConvertFrom-Json
+$message = $null
+try {
+    Invoke-UacpClientAccessDiagnostic `
+        -GetAuthorityState {
+            $state = $Script:States[$Script:StateIndex]
+            $Script:StateIndex++
+            return $state
+        } `
+        -InvokeProbe { return $probe } `
+        -WriteEvidence { param([object]$Value) $Script:Captured = $Value }
+} catch {
+    $message = $_.Exception.Message
+}
+@{
+    message = $message
+    captured = $Script:Captured
+} | ConvertTo-Json -Depth 12 -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'client-access-non-running.json') -Encoding utf8
+"""
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads(
+        (tmp_path / "client-access-non-running.json").read_text(encoding="utf-8-sig"),
+    )
+    assert record["captured"]["service_pid_before"] == record["captured"]["service_pid_after"] == 3528
+    assert record["captured"]["service_state_before"] == 4
+    assert record["captured"]["service_state_after"] == 2
+    assert record["captured"]["service_context_matches"] is False
+    assert "not running" in record["captured"]["invalidated_reason"]
+    assert record["captured"]["attempts"][0]["inconclusive"] is True
+    assert "not running" in record["message"]
+
+
+def test_client_access_coordinator_retention_failure_preserves_sequence_error(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, r"""
+$Script:Identities = @{ consumer = 'S-1-5-21-1003' }
+$probe = @'
+{
+  "token": {"sid": "S-1-5-21-1003"},
+  "data": {
+    "diagnostic": {
+      "pipe_name": "\\\\.\\pipe\\UACP.Authority.Submission.v1",
+      "expected_sid": "S-1-5-21-1003",
+      "observed_sid": "S-1-5-21-1003",
+      "identity_matches": true,
+      "masks": [1],
+      "sequence_valid": false,
+      "invalidated_reason": "timeout",
+      "bytes_sent": 0,
+      "attempts": [{
+        "sequence": 1,
+        "desired_access": 1,
+        "sequence_valid": false,
+        "inconclusive": true,
+        "inconclusive_reason": "timeout"
+      }]
+    }
+  }
+}
+'@ | ConvertFrom-Json
+$message = $null
+try {
+    Invoke-UacpClientAccessDiagnostic `
+        -GetAuthorityState { @{ pid = 3528; state = 4 } } `
+        -InvokeProbe { return $probe } `
+        -WriteEvidence {
+            param([object]$Value)
+            $Script:Captured = $Value
+            throw 'injected evidence retention failure'
+        }
+    throw 'Client access diagnostic unexpectedly succeeded'
+} catch {
+    $message = $_.Exception.Message
+}
+@{ message = $message; captured = $Script:Captured } | ConvertTo-Json -Depth 12 -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'client-access-retention-failure.json') -Encoding utf8
+"""
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads(
+        (tmp_path / "client-access-retention-failure.json").read_text(encoding="utf-8-sig"),
+    )
+    assert "injected evidence retention failure" in record["message"]
+    assert "original: timeout" in record["message"]
+    assert record["captured"]["sequence_valid"] is False
+    assert record["captured"]["invalidated_reason"] == "timeout"
+    assert record["captured"]["service_context_matches"] is True
+    assert record["captured"]["consumer_token_matches"] is True
+    assert record["captured"]["acceptance_substitution"] is False
+    assert record["captured"]["masks"] == [1]
+    assert record["captured"]["attempts"][0]["inconclusive"] is True
+    assert record["captured"]["attempts"][0]["inconclusive_reason"] == "timeout"
+
+
+def test_client_access_diagnostic_precedes_and_does_not_replace_p05_check() -> None:
+    coordinator = (
+        Path(__file__).resolve().parents[2] / "scripts" /
+        "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    ).read_text(encoding="utf-8")
+    diagnostic = coordinator.index("Invoke-UacpClientAccessDiagnostic | Out-Null")
+    production_check = coordinator.index(
+        "$submitted = Invoke-UacpProbe -Role consumer -Plan @{ action = 'submission' }",
+    )
+    retained_p05 = coordinator.index("Add-UacpObservation -Id P05-consumer")
+    assert diagnostic < production_check < retained_p05
 
 
 @pytest.mark.parametrize("runtime", ("powershell", "pwsh"))

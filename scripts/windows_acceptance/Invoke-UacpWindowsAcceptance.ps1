@@ -1416,6 +1416,115 @@ function Invoke-UacpProbe {
     return Receive-UacpProbe -Probe (Start-UacpProbe -Role $Role -Plan $Plan)
 }
 
+function Invoke-UacpClientAccessDiagnostic {
+    <#.SYNOPSIS Runs four bounded no-request opens and retains the complete sequence state. #>
+    [CmdletBinding()]
+    param(
+        [scriptblock]$GetAuthorityState = {
+            [UacpAcceptanceNative]::State('UACPAuthority')
+        },
+        [scriptblock]$InvokeProbe = {
+            Invoke-UacpProbe -Role consumer -Plan @{
+                action = 'client_access_diagnostic'
+                expected_sid = $Script:Identities.consumer
+            }
+        },
+        [scriptblock]$WriteEvidence = {
+            param([Parameter(Mandatory = $true)][object]$Value)
+            Write-UacpJson -Path (Join-Path $EvidenceRoot 'pipe-access-matrix.json') -Value $Value
+        }
+    )
+    $before = & $GetAuthorityState
+    $probe = & $InvokeProbe
+    $after = & $GetAuthorityState
+    $diagnostic = $probe.data.diagnostic
+    $serviceContextMatches = (
+        [int]$before.pid -ne 0 -and
+        [int]$before.pid -eq [int]$after.pid -and
+        [int]$before.state -eq 4 -and
+        [int]$after.state -eq 4
+    )
+    $consumerTokenMatches = $probe.token.sid -ceq $Script:Identities.consumer
+    $sequenceValid = [bool](Get-UacpObjectProperty -Object $diagnostic `
+        -Name 'sequence_valid' -Default $false)
+    $invalidationReason = ''
+    if (-not $consumerTokenMatches) {
+        $invalidationReason = 'consumer token did not match expected identity'
+    } elseif (-not $serviceContextMatches) {
+        $invalidationReason = 'Authority service PID/state changed or service was not running'
+    } else {
+        $invalidationReason = [string](Get-UacpObjectProperty -Object $diagnostic `
+            -Name 'invalidated_reason' -Default '')
+    }
+    $matrixValid = $sequenceValid -and $serviceContextMatches -and $consumerTokenMatches
+    $attempts = @()
+    foreach ($attempt in @($diagnostic.attempts)) {
+        $attemptValid = [bool](Get-UacpObjectProperty -Object $attempt `
+            -Name 'sequence_valid' -Default $false)
+        $attemptReason = [string](Get-UacpObjectProperty -Object $attempt `
+            -Name 'inconclusive_reason' -Default '')
+        if (-not $matrixValid) {
+            $attemptValid = $false
+            $attemptReason = $invalidationReason
+        }
+        $attempts += [ordered]@{
+            sequence = Get-UacpObjectProperty -Object $attempt -Name 'sequence'
+            desired_access = Get-UacpObjectProperty -Object $attempt -Name 'desired_access'
+            pipe_name = Get-UacpObjectProperty -Object $attempt -Name 'pipe_name'
+            expected_sid = Get-UacpObjectProperty -Object $attempt -Name 'expected_sid'
+            observed_sid = Get-UacpObjectProperty -Object $attempt -Name 'observed_sid'
+            identity_matches = Get-UacpObjectProperty -Object $attempt -Name 'identity_matches' -Default $false
+            createfile = Get-UacpObjectProperty -Object $attempt -Name 'createfile'
+            close = Get-UacpObjectProperty -Object $attempt -Name 'close'
+            listener_before = Get-UacpObjectProperty -Object $attempt -Name 'listener_before'
+            listener_after = Get-UacpObjectProperty -Object $attempt -Name 'listener_after'
+            access_result = Get-UacpObjectProperty -Object $attempt -Name 'access_result'
+            sequence_valid = $attemptValid
+            inconclusive = -not $attemptValid
+            inconclusive_reason = $attemptReason
+            bytes_sent = Get-UacpObjectProperty -Object $attempt -Name 'bytes_sent' -Default 0
+        }
+    }
+    $matrix = [ordered]@{
+        pipe_name = Get-UacpObjectProperty -Object $diagnostic -Name 'pipe_name'
+        expected_sid = Get-UacpObjectProperty -Object $diagnostic -Name 'expected_sid'
+        observed_sid = Get-UacpObjectProperty -Object $diagnostic -Name 'observed_sid'
+        identity_matches = Get-UacpObjectProperty -Object $diagnostic -Name 'identity_matches' -Default $false
+        masks = @(Get-UacpObjectProperty -Object $diagnostic -Name 'masks' -Default @())
+        sequence_valid = $matrixValid
+        invalidated_reason = $invalidationReason
+        attempts = $attempts
+        bytes_sent = Get-UacpObjectProperty -Object $diagnostic -Name 'bytes_sent' -Default 0
+        service_pid_before = [int]$before.pid
+        service_pid_after = [int]$after.pid
+        service_state_before = [int]$before.state
+        service_state_after = [int]$after.state
+        service_context_matches = $serviceContextMatches
+        consumer_token_sid = $probe.token.sid
+        consumer_token_matches = $consumerTokenMatches
+        acceptance_substitution = $false
+    }
+    try {
+        & $WriteEvidence $matrix
+    } catch {
+        $original = if ($invalidationReason) {
+            [string]$invalidationReason
+        } elseif (-not $matrixValid) {
+            'diagnostic sequence invalidated without a detailed reason'
+        } else {
+            'diagnostic completed without sequence invalidation'
+        }
+        throw (
+            'Client-access diagnostic evidence retention failed: ' +
+            $_.Exception.Message + '; original: ' + $original
+        )
+    }
+    if (-not $matrixValid) {
+        throw 'Client-access diagnostic sequence is inconclusive: ' + $invalidationReason
+    }
+    return @{ matrix = $matrix; token = $probe.token }
+}
+
 function Capture-UacpStartupQueryEvidence {
     <#.SYNOPSIS Retains Authority startup query evidence even when no live process remains. #>
     param([Parameter(Mandatory = $true)][string]$OriginalError)
@@ -1905,6 +2014,7 @@ try {
         Add-UacpObservation -Id ('P02-' + $pair[0]) -Passed ($token.sid -eq $Script:Identities[$pair[0]] -and $token.groups -notcontains 'S-1-5-32-544') -Proof @{ token = $token }
     }
     $Script:ActiveAssertion = 'P05-consumer'
+    Invoke-UacpClientAccessDiagnostic | Out-Null
     $submitted = Invoke-UacpProbe -Role consumer -Plan @{ action = 'submission' }
     $candidateId = $submitted.data.candidate_id
     Add-UacpObservation -Id P05-consumer -Passed $true -Proof @{ token = $submitted.token; ipc = $submitted.data }
