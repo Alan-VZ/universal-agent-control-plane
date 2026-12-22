@@ -1006,12 +1006,15 @@ protocol mask `0x100003` against the existing submission endpoint. Other
 Successful client handles are closed immediately with zero application bytes
 sent. The unchanged Authority listener observes the resulting peer disconnect.
 Before another attempt, the probe calls `WaitNamedPipe` within one absolute
-two-second readiness deadline. Winerror 2 and 231 are retried as transient
-pipe-absence/busy results during normal listener recreation, without retrying
-the `CreateFile` access attempt itself. A nontransient error returns immediately;
-exhausting the deadline is recorded as timeout with the last real transient
-error retained. This non-consuming readiness result is the recovery condition:
-it indicates that Windows reports a server instance pending `ConnectNamedPipe`.
+two-second readiness deadline, with each wait capped at 250 ms. Winerror 2 and
+231 are retried as transient pipe-absence/busy results during normal listener
+recreation. Winerror 121 from one capped wait is also retryable: it means that
+individual call expired, not that the overall readiness deadline was exhausted.
+None of these retries repeats the `CreateFile` access attempt itself. A
+nontransient error returns immediately; exhausting the absolute deadline is
+recorded as timeout with the actual transient error history and final real error
+retained. This non-consuming readiness result is the recovery condition: it
+indicates that Windows reports a server instance pending `ConnectNamedPipe`.
 A stable service PID or a sleep alone is not treated as recovery proof.
 
 Each failed open retains its original Win32 error and exact arguments on the

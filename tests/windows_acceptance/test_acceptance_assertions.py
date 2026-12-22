@@ -3262,7 +3262,7 @@ def test_client_access_matrix_uses_exact_masks_and_closes_without_writes() -> No
     assert all(attempt["template_handle"] is None for attempt in result["attempts"])
 
 
-@pytest.mark.parametrize("winerror", [2, 231])
+@pytest.mark.parametrize("winerror", [2, 121, 231])
 def test_client_access_wait_retries_transient_pipe_absence(
     monkeypatch: pytest.MonkeyPatch, winerror: int,
 ) -> None:
@@ -3330,6 +3330,94 @@ def test_client_access_wait_repeated_absence_exhausts_absolute_deadline(
     assert readiness["calls"] > 1
     assert readiness["elapsed_seconds"] >= 2
     assert len(readiness["transient_errors"]) == readiness["calls"]
+
+
+def test_client_access_wait_repeated_121_expires_at_absolute_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [0.0]
+
+    def expire_wait(_endpoint: str, wait_milliseconds: int) -> None:
+        assert 0 < wait_milliseconds <= 250
+        clock[0] += wait_milliseconds / 1000
+        raise _ClientAccessNativeError(121, "wait expired")
+
+    native = _client_access_native(expire_wait, [])
+    monkeypatch.setattr(probe.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(probe.time, "sleep", lambda seconds: clock.__setitem__(
+        0, clock[0] + seconds,
+    ))
+
+    readiness = probe._wait_for_pipe(native, r"\\.\pipe\UACP.Authority.Submission.v1")
+
+    assert readiness["status"] == "timeout"
+    assert readiness["deadline_exhausted"] is True
+    assert readiness["winerror"] == 121
+    assert readiness["last_error"]["winerror"] == 121
+    assert readiness["calls"] > 1
+    assert readiness["elapsed_seconds"] >= 2
+    assert readiness["transient_errors"]
+    assert all(error["winerror"] == 121 for error in readiness["transient_errors"])
+    assert all(0 < call.args[1] <= 250
+               for call in native.pipe.WaitNamedPipe.call_args_list)
+
+
+def test_client_access_attempt_121_then_ready_retries_wait_not_createfile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handle = Mock()
+    clock = [0.0]
+    wait_count = 0
+
+    def expire_then_ready(_endpoint: str, wait_milliseconds: int) -> bool:
+        nonlocal wait_count
+        wait_count += 1
+        assert 0 < wait_milliseconds <= 250
+        if wait_count == 1:
+            clock[0] += wait_milliseconds / 1000
+            raise _ClientAccessNativeError(121, "first wait expired")
+        return True
+
+    native = _client_access_native(expire_then_ready, handle)
+    monkeypatch.setattr(probe.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(probe.time, "sleep", lambda seconds: clock.__setitem__(
+        0, clock[0] + seconds,
+    ))
+
+    attempt = probe.client_access_attempt(native, 0x3)
+
+    assert attempt["listener_before"]["status"] == "ready"
+    assert attempt["listener_before"]["calls"] == 2
+    assert attempt["listener_before"]["transient_errors"][0]["winerror"] == 121
+    assert attempt["createfile"]["status"] == "opened"
+    assert native.file.CreateFile.call_count == 1
+    assert attempt["listener_after"]["status"] == "ready"
+    assert attempt["listener_before"]["elapsed_seconds"] < 2
+
+
+def test_client_access_attempt_wait_121_timeout_does_not_call_createfile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [0.0]
+
+    def expire_wait(_endpoint: str, wait_milliseconds: int) -> None:
+        assert 0 < wait_milliseconds <= 250
+        clock[0] += wait_milliseconds / 1000
+        raise _ClientAccessNativeError(121, "wait expired")
+
+    native = _client_access_native(expire_wait, Mock())
+    monkeypatch.setattr(probe.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(probe.time, "sleep", lambda seconds: clock.__setitem__(
+        0, clock[0] + seconds,
+    ))
+
+    attempt = probe.client_access_attempt(native, 0x2)
+
+    assert attempt["listener_before"]["status"] == "timeout"
+    assert attempt["listener_before"]["deadline_exhausted"] is True
+    assert attempt["listener_before"]["winerror"] == 121
+    assert attempt["createfile"]["status"] == "not_attempted"
+    native.file.CreateFile.assert_not_called()
 
 
 def test_client_access_wait_fails_nontransient_error_immediately() -> None:
@@ -3401,27 +3489,21 @@ def test_client_access_matrix_marks_remaining_inconclusive_after_close_failure()
     assert native.file.CreateFile.call_count == 1
 
 
-@pytest.mark.parametrize(
-    ("recovery_error", "expected_status", "inconclusive_reason"),
-    [
-        (_ClientAccessNativeError(121, "readiness timeout"), "timeout", "timeout"),
-        (_ClientAccessNativeError(5, "listener unavailable"), "listener_failure",
-         "listener_failure"),
-    ],
-)
-def test_client_access_matrix_invalidates_remaining_after_recovery_failure(
-    recovery_error: Exception, expected_status: str, inconclusive_reason: str,
+def test_client_access_matrix_invalidates_remaining_after_nontransient_recovery_failure(
 ) -> None:
     handle = Mock()
-    native = _client_access_native([True, recovery_error], handle)
+    native = _client_access_native([
+        True,
+        _ClientAccessNativeError(5, "listener unavailable"),
+    ], handle)
 
     result = probe.client_access_matrix(native, "S-1-5-21-1003")
 
     assert result["sequence_valid"] is False
-    assert result["invalidated_reason"] == expected_status
+    assert result["invalidated_reason"] == "listener_failure"
     first = result["attempts"][0]
     assert first["createfile"]["status"] == "opened"
-    assert first["listener_after"]["status"] == expected_status
+    assert first["listener_after"]["status"] == "listener_failure"
     assert first["inconclusive"] is True
     assert result["attempts"][1:] == [
         {
@@ -3443,13 +3525,44 @@ def test_client_access_matrix_invalidates_remaining_after_recovery_failure(
             "access_result": "not_attempted",
             "sequence_valid": False,
             "inconclusive": True,
-            "inconclusive_reason": inconclusive_reason,
+            "inconclusive_reason": "listener_failure",
             "bytes_sent": 0,
         }
         for sequence, mask in enumerate(probe.CLIENT_ACCESS_DIAGNOSTIC_MASKS[1:], 2)
     ]
     assert native.file.CreateFile.call_count == 1
     assert native.pipe.WaitNamedPipe.call_count == 2
+
+
+def test_client_access_matrix_marks_remaining_after_121_deadline_inconclusive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [0.0]
+    wait_count = 0
+
+    def ready_then_expire(_endpoint: str, wait_milliseconds: int) -> bool:
+        nonlocal wait_count
+        wait_count += 1
+        if wait_count == 1:
+            return True
+        assert 0 < wait_milliseconds <= 250
+        clock[0] += wait_milliseconds / 1000
+        raise _ClientAccessNativeError(121, "wait expired")
+
+    handle = Mock()
+    native = _client_access_native(ready_then_expire, handle)
+    monkeypatch.setattr(probe.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(probe.time, "sleep", lambda seconds: clock.__setitem__(
+        0, clock[0] + seconds,
+    ))
+
+    result = probe.client_access_matrix(native, "S-1-5-21-1003")
+
+    assert result["sequence_valid"] is False
+    assert result["invalidated_reason"] == "timeout"
+    assert native.file.CreateFile.call_count == 1
+    assert result["attempts"][0]["listener_after"]["status"] == "timeout"
+    assert all(attempt["inconclusive"] for attempt in result["attempts"])
 
 
 def test_client_access_matrix_identity_mismatch_tries_no_pipe_operations() -> None:

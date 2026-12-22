@@ -84,9 +84,9 @@ def _wait_for_pipe(native: WindowsSecurity, endpoint: str) -> dict[str, Any]:
                 "transient_errors": transient_errors,
             }
         except native.types.error as error:
-            if error.winerror not in {2, 231}:
+            if error.winerror not in {2, 121, 231}:
                 return {
-                    "status": "timeout" if error.winerror == 121 else "listener_failure",
+                    "status": "listener_failure",
                     "timeout_milliseconds": CLIENT_ACCESS_WAIT_MILLISECONDS,
                     "elapsed_seconds": time.monotonic() - started,
                     "calls": calls,
