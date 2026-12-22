@@ -3680,3 +3680,199 @@ def test_harness_source_contract_and_early_evidence_order_are_failure_closed() -
     assert "$Script:AdmissionPassed -and $Script:EvidenceInitialized" in coordinator
     assert "elseif (Test-Path -LiteralPath $EvidenceRoot)" not in coordinator
     assert "New-Item -ItemType Directory -Path $EvidenceRoot -Force" not in workflow
+
+
+def _credential_launch_fixture(
+    powershell_runtime: str, tmp_path: Path, *, actual_sid: str = "S-1-5-21-1001",
+    observation_error: str = "", alive: bool = True, alive_error: str = "",
+    terminate_error: str = "", thread_close_succeeded: bool = True,
+    process_close_succeeded: bool = True,
+) -> dict[str, Any]:
+    def power_string(value: str) -> str:
+        return "'" + value.replace("'", "''") + "'"
+
+    source = rf"""
+$outcomes = New-Object UacpAcceptanceNative+ChildNativeOutcomes
+$snapshot = New-Object UacpAcceptanceNative+Snapshot
+$snapshot.sid = {power_string(actual_sid)}
+$snapshot.pid = 424242
+$snapshot.groups = @()
+$snapshot.groupAttributes = @()
+$snapshot.privileges = @()
+$snapshot.privilegeStates = @()
+$outcomes.observation = $snapshot
+$outcomes.observationError = {power_string(observation_error) if observation_error else '$null'}
+$outcomes.alive = ${str(alive).lower()}
+$outcomes.aliveAfterTermination = $false
+$outcomes.aliveError = {power_string(alive_error) if alive_error else '$null'}
+$outcomes.terminateError = {power_string(terminate_error) if terminate_error else '$null'}
+$outcomes.threadCloseSucceeded = ${str(thread_close_succeeded).lower()}
+$outcomes.processCloseSucceeded = ${str(process_close_succeeded).lower()}
+$result = [UacpAcceptanceNative]::ExerciseCredentialLaunch(
+    $outcomes, 'S-1-5-21-1001')
+$cleanupErrors = @()
+$originalMessage = $null
+$originalType = $null
+$originalText = $null
+$errorType = $null
+$errorMessage = $null
+$tokenSid = $null
+if ($result.child -and $result.child.token) {{
+    $tokenSid = $result.child.token.sid
+}}
+if ($result.error) {{
+    $errorType = $result.error.GetType().FullName
+    $errorMessage = $result.error.Message
+    if ($result.error.InnerException) {{
+        $originalMessage = $result.error.InnerException.Message
+        $originalType = $result.error.InnerException.GetType().FullName
+        $originalText = $result.error.InnerException.ToString()
+    }}
+    $cleanupErrors = @($result.error.CleanupErrors)
+}}
+@{{
+    error_type = $errorType
+    error_message = $errorMessage
+    original_message = $originalMessage
+    original_type = $originalType
+    original_text = $originalText
+    cleanup_errors = $cleanupErrors
+    pid = $result.child.pid
+    token_sid = $tokenSid
+    cleanup = $result.child.CleanupState
+    observe_calls = $outcomes.observeCalls
+    alive_calls = $outcomes.aliveCalls
+    terminate_calls = $outcomes.terminateCalls
+    thread_close_calls = $outcomes.threadCloseCalls
+    process_close_calls = $outcomes.processCloseCalls
+    resume_calls = $outcomes.resumeCalls
+}} | ConvertTo-Json -Depth 10 -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'credential-launch-fixture.json') -Encoding utf8
+"""
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, source, initialize_native=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(
+        (tmp_path / "credential-launch-fixture.json").read_text(encoding="utf-8-sig"),
+    )
+
+
+def test_credential_launch_fixture_resumes_only_verified_suspended_child(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    result = _credential_launch_fixture(powershell_runtime, tmp_path)
+
+    assert result["error_type"] is None
+    assert result["pid"] == 424242
+    assert result["token_sid"] == "S-1-5-21-1001"
+    assert result["observe_calls"] == 1
+    assert result["resume_calls"] == 1
+    assert result["terminate_calls"] == 0
+    assert result["cleanup"]["launchFailed"] is False
+
+
+@pytest.mark.parametrize(
+    ("actual_sid", "observation_error", "message"),
+    [
+        ("S-1-5-21-9999", "", "identity mismatch"),
+        ("S-1-5-21-1001", "token observation unavailable", "token observation unavailable"),
+    ],
+)
+def test_credential_launch_fixture_failed_verification_never_resumes(
+    powershell_runtime: str, tmp_path: Path, actual_sid: str,
+    observation_error: str, message: str,
+) -> None:
+    result = _credential_launch_fixture(
+        powershell_runtime, tmp_path, actual_sid=actual_sid,
+        observation_error=observation_error,
+    )
+
+    assert message in result["original_message"]
+    assert result["resume_calls"] == 0
+    assert result["observe_calls"] == 1
+    assert result["pid"] == 424242
+    assert result["cleanup"]["launchFailed"] is True
+
+
+def test_credential_launch_fixture_retains_child_when_termination_fails(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    result = _credential_launch_fixture(
+        powershell_runtime, tmp_path,
+        actual_sid="S-1-5-21-9999",
+        terminate_error="injected termination failure",
+    )
+
+    assert result["original_message"] == "Suspended credential child identity mismatch"
+    assert any("TerminateProcess: injected termination failure" in error
+               for error in result["cleanup_errors"])
+    assert result["resume_calls"] == 0
+    assert result["terminate_calls"] == 1
+    assert result["process_close_calls"] == 0
+    assert result["cleanup"]["pid"] == 424242
+    assert result["cleanup"]["processHandleRetained"] is True
+    assert result["cleanup"]["surviving"] is True
+    assert result["cleanup"]["terminationSucceeded"] is False
+
+
+def test_credential_launch_fixture_retains_child_when_liveness_query_fails(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    result = _credential_launch_fixture(
+        powershell_runtime, tmp_path,
+        actual_sid="S-1-5-21-9999",
+        alive_error="injected liveness query failure",
+    )
+
+    assert result["original_message"] == "Suspended credential child identity mismatch"
+    assert any("Alive: injected liveness query failure" in error
+               for error in result["cleanup_errors"])
+    assert result["resume_calls"] == 0
+    assert result["terminate_calls"] == 0
+    assert result["process_close_calls"] == 0
+    assert result["cleanup"]["processHandleRetained"] is True
+    assert result["cleanup"]["survivalUnknown"] is True
+
+
+def test_credential_launch_fixture_does_not_clear_failed_close_handles(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    result = _credential_launch_fixture(
+        powershell_runtime, tmp_path,
+        actual_sid="S-1-5-21-9999",
+        alive=False,
+        thread_close_succeeded=False,
+        process_close_succeeded=False,
+    )
+
+    assert result["original_message"] == "Suspended credential child identity mismatch"
+    assert len(result["cleanup_errors"]) == 2
+    assert any("CloseHandle(thread)" in error for error in result["cleanup_errors"])
+    assert any("CloseHandle(process)" in error for error in result["cleanup_errors"])
+    assert result["resume_calls"] == 0
+    assert result["thread_close_calls"] == 1
+    assert result["process_close_calls"] == 1
+    assert result["cleanup"]["threadHandleRetained"] is True
+    assert result["cleanup"]["processHandleRetained"] is True
+    assert result["cleanup"]["threadCloseSucceeded"] is False
+    assert result["cleanup"]["processCloseSucceeded"] is False
+
+
+def test_credential_launcher_contract_preserves_flags_without_native_dispatch() -> None:
+    coordinator = (
+        Path(__file__).resolve().parents[2] /
+        "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    ).read_text(encoding="utf-8")
+
+    assert "static extern bool CreateProcessWithLogonW(" in coordinator
+    assert "static extern bool LogonUserW(" not in coordinator
+    assert 'CreateProcessWithLogonW(user,".",password,0,executable,' in coordinator
+    assert "0x08000404" in coordinator
+    assert "env,directory,ref startup" in coordinator
+    assert 'startup.desktop=""' in coordinator
+    assert "LOGON_WITH_PROFILE" not in coordinator
+    assert "CreateEnvironmentBlock" not in coordinator
+    assert "0x60008" in coordinator
+    assert "0x1000" in coordinator
+    assert "0x8" in coordinator

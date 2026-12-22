@@ -938,18 +938,34 @@ account can read the installed probe/configuration but not Authority-private
 records. Passwords are generated as `SecureString`, never placed in arguments,
 environments, files or reports.
 
-The typed launcher uses interactive `LogonUserW` and `CreateProcessAsUserW`,
-explicit executable/environment, no inherited handles/profile/interactive desktop,
-and a suspended-child token query before resume. Existing required privileges
-may be enabled by Windows during that API call; no privileges or logon rights are
-added. Service-token probes duplicate the actual running service token; they do
-not substitute LocalSystem or fixture SIDs.
+The typed credential launcher uses `CreateProcessWithLogonW` with a password
+only in a cleared secure allocator buffer, local account domain `.`, no profile
+logon flag, explicit executable/working-directory/environment, no inherited
+handles and a suspended-child token query before resume. The launcher does not
+enable privileges or assign account rights. It verifies the suspended child's
+SID against the configured role before resume and refuses Administrators
+membership or `SeDebugPrivilege`.
+
+Verification failure is never followed by resume. Successful termination and
+handle closure remove the partial child from cleanup ownership. If liveness
+query, termination or handle closure fails, the PID and retained thread/process
+handle state are recorded separately from the original launch or verification
+exception. The partial child is then retained for final cleanup to retry; final
+evidence explicitly reports a surviving child or an unknown survival outcome
+instead of clearing a failed-close handle. Executable fixture tests inject all
+native-call outcomes, so they cover this state machine without launching a
+credentialed child or changing permissions on the test host.
+
+Service-token probes retain the existing suspended `CreateProcessAsUserW`
+service-token launch path and duplicate the actual running service token; they
+do not substitute LocalSystem or fixture SIDs.
 
 Configured clients receive only process `0x1000` and primary-token `0x8` query
 rights. Query-only cross-account authentication is **unverified**. Client debug
-privilege is forbidden. Missing launcher privileges, interactive logon refusal,
-native import errors, incompatible ancestor ownership/ACLs or failed server
-authentication block acceptance. No fallback or preflight relaxation exists.
+privilege is forbidden. Interactive logon refusal, native import errors,
+incompatible ancestor ownership/ACLs or failed server authentication block
+acceptance. No privilege enablement, account-right assignment,
+SYSTEM fallback or preflight relaxation exists.
 The owned fake-server process/token receives consumer query-only access so its
 negative assertion must demonstrate an actual SID mismatch, not merely access
 denial while querying the server. A sink read timeout or integrity error cannot
