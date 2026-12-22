@@ -18,6 +18,7 @@ import pytest
 from universal_agent_control_plane.authority import AuthorityError
 from universal_agent_control_plane.authority_models import MAX_FRAME_BYTES
 from universal_agent_control_plane.authority_windows import (
+    LABEL_SECURITY_INFORMATION, PIPE_DACL_SECURITY_INFORMATION,
     IdentityCleanupError, WindowsSecurity, _request_service, preflight, read_frame, write_frame,
 )
 
@@ -909,6 +910,209 @@ def _kernel_descriptor(owner: str, group: str, aces: list[tuple[tuple[int, int],
     dacl.GetAce.side_effect = aces.__getitem__
     descriptor.GetSecurityDescriptorDacl.return_value = dacl
     return descriptor, dacl
+
+
+def _pipe_security_descriptor(
+    dacl_aces: list[tuple[tuple[int, int], int, str]],
+    label_aces: list[tuple[tuple[int, int], int, str]] | None = None,
+) -> Mock:
+    descriptor, _ = _kernel_descriptor(
+        "S-1-5-80-104", "S-1-5-80-104", dacl_aces,
+    )
+    label_aces = label_aces or []
+    sacl = Mock()
+    sacl.GetAceCount.return_value = len(label_aces)
+    sacl.GetAce.side_effect = label_aces.__getitem__
+    descriptor.GetSecurityDescriptorSacl.return_value = sacl if label_aces else None
+    return descriptor
+
+
+def _pipe_security_native(
+    dacl_result: Any,
+    label_result: Any,
+) -> WindowsSecurity:
+    native = object.__new__(WindowsSecurity)
+    native.types = SimpleNamespace(error=_NativePipeError)
+    native.security = Mock()
+    native.security.ConvertSidToStringSid.side_effect = lambda sid: sid
+    native.security.GetSecurityInfo.side_effect = [dacl_result, label_result]
+    return native
+
+
+def test_pipe_security_evidence_observes_dacl_and_label_separately(tmp_path: Path) -> None:
+    intended = _pipe_security_descriptor([
+        ((0, 0), 0x1F01FF, "S-1-5-80-104"),
+        ((0, 0), 0x100003, "S-1-5-21-101"),
+    ])
+    dacl_observed = _pipe_security_descriptor([
+        ((0, 0), 0x1F01FF, "S-1-5-80-104"),
+        ((0, 0), 0x100003, "S-1-5-21-101"),
+    ])
+    label_observed = _pipe_security_descriptor(
+        [], [((0x11, 0), 0x1, "S-1-16-8192")],
+    )
+    native = _pipe_security_native(dacl_observed, label_observed)
+    attributes = SimpleNamespace(SECURITY_DESCRIPTOR=intended)
+    config = SimpleNamespace(state_root=str(tmp_path))
+    handle = object()
+
+    evidence = native.capture_pipe_security_evidence(
+        config, "submission", handle, attributes,
+    )
+
+    assert evidence["channel"] == "submission"
+    assert evidence["pipe_name"] == r"\\.\pipe\UACP.Authority.Submission.v1"
+    assert evidence["stage"] == "after_create_before_accept"
+    assert evidence["full_sacl_requested"] is False
+    assert evidence["existing_handle_rights"] == {
+        "required": "READ_CONTROL",
+        "source": "existing CreateNamedPipe server handle",
+        "status": "confirmed",
+    }
+    assert evidence["status"] == "complete"
+    assert evidence["intended"]["dacl"]["status"] == "observed"
+    assert evidence["observed"]["dacl"]["status"] == "observed"
+    assert evidence["observed"]["dacl"]["aces"][-1]["mask"] == 0x100003
+    assert evidence["observed"]["mandatory_label"]["status"] == "observed"
+    assert evidence["observed"]["mandatory_label"]["labels"] == [{
+        "type": 0x11, "flags": 0, "mask": 0x1, "sid": "S-1-16-8192",
+    }]
+    assert [entry.args for entry in native.security.GetSecurityInfo.call_args_list] == [
+        (handle, 6, PIPE_DACL_SECURITY_INFORMATION),
+        (handle, 6, LABEL_SECURITY_INFORMATION),
+    ]
+    assert all(
+        call.args[2] != 0x8
+        for call in native.security.GetSecurityInfo.call_args_list
+    )
+    retained = json.loads(
+        (tmp_path / "authority-pipe-submission-security.json").read_text(encoding="utf-8")
+    )
+    assert evidence["evidence_retention"] == {"status": "passed"}
+    assert retained == evidence
+
+
+def test_pipe_security_evidence_records_unavailable_label_as_unknown(tmp_path: Path) -> None:
+    intended = _pipe_security_descriptor(
+        [((0, 0), 0x100003, "S-1-5-21-101")],
+    )
+    dacl_observed = _pipe_security_descriptor(
+        [((0, 0), 0x100003, "S-1-5-21-101")],
+    )
+    label_observed = _pipe_security_descriptor([])
+    native = _pipe_security_native(dacl_observed, label_observed)
+
+    evidence = native.capture_pipe_security_evidence(
+        SimpleNamespace(state_root=str(tmp_path)),
+        "submission",
+        object(),
+        SimpleNamespace(SECURITY_DESCRIPTOR=intended),
+    )
+
+    assert evidence["status"] == "complete"
+    assert evidence["observed"]["dacl"]["status"] == "observed"
+    assert evidence["observed"]["mandatory_label"] == {
+        "status": "unavailable", "labels": [],
+    }
+    assert "restrictive" not in json.dumps(evidence)
+
+
+@pytest.mark.parametrize("failed_query", ["dacl", "label"])
+def test_pipe_security_evidence_preserves_other_query_on_failure(
+    tmp_path: Path, failed_query: str,
+) -> None:
+    intended = _pipe_security_descriptor(
+        [((0, 0), 0x100003, "S-1-5-21-101")],
+    )
+    dacl_observed = _pipe_security_descriptor(
+        [((0, 0), 0x100003, "S-1-5-21-101")],
+    )
+    label_observed = _pipe_security_descriptor(
+        [], [((0x11, 0), 0x1, "S-1-16-8192")],
+    )
+    failure = _NativePipeError(5)
+    results: list[Any] = [dacl_observed, label_observed]
+    results[0 if failed_query == "dacl" else 1] = failure
+    native = _pipe_security_native(results[0], results[1])
+
+    evidence = native.capture_pipe_security_evidence(
+        SimpleNamespace(state_root=str(tmp_path)),
+        "submission",
+        object(),
+        SimpleNamespace(SECURITY_DESCRIPTOR=intended),
+    )
+
+    assert evidence["status"] == "partial"
+    assert evidence["existing_handle_rights"]["status"] == (
+        "not_confirmed" if failed_query == "dacl" else "confirmed"
+    )
+    assert evidence["observed"][failed_query if failed_query == "dacl" else "mandatory_label"][
+        "winerror"
+    ] == 5
+    other = "mandatory_label" if failed_query == "dacl" else "dacl"
+    assert evidence["observed"][other]["status"] in {"observed"}
+    assert native.security.GetSecurityInfo.call_count == 2
+
+
+def test_pipe_security_evidence_retention_failure_is_separate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    intended = _pipe_security_descriptor(
+        [((0, 0), 0x100003, "S-1-5-21-101")],
+    )
+    native = _pipe_security_native(
+        _pipe_security_descriptor([((0, 0), 0x100003, "S-1-5-21-101")]),
+        _pipe_security_descriptor([], [((0x11, 0), 0x1, "S-1-16-8192")]),
+    )
+    monkeypatch.setattr(Path, "replace", Mock(side_effect=OSError("fixture retention failed")))
+
+    evidence = native.capture_pipe_security_evidence(
+        SimpleNamespace(state_root=str(tmp_path)),
+        "submission",
+        object(),
+        SimpleNamespace(SECURITY_DESCRIPTOR=intended),
+    )
+
+    assert evidence["status"] == "partial"
+    assert evidence["observed"]["dacl"]["status"] == "observed"
+    assert evidence["observed"]["mandatory_label"]["status"] == "observed"
+    assert evidence["evidence_retention"]["status"] == "failed"
+    assert evidence["evidence_retention"]["error"] == "fixture retention failed"
+    assert not (tmp_path / "authority-pipe-submission-security.json").exists()
+
+
+def test_pipe_security_diagnostic_failure_does_not_mask_listener_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native, config, stop, handles = _listener_fixture()
+    native.capture_pipe_security_evidence.side_effect = RuntimeError(
+        "fixture observer crashed",
+    )
+    native.pipe.ConnectNamedPipe.side_effect = AuthorityError("original listener failure")
+
+    with pytest.raises(AuthorityError, match="original listener failure"):
+        windows._listen_native(native, config, Mock(), "submission", stop)
+
+    assert "pipe security diagnostic failed" in caplog.text
+    native.capture_pipe_security_evidence.assert_called_once_with(
+        config, "submission", handles[0], native.pipe_descriptor.return_value,
+    )
+    handles[0].Close.assert_called_once()
+
+
+def test_pipe_security_diagnostic_is_bounded_to_submission_listener() -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native, config, stop, handles = _listener_fixture()
+    native.pipe.ConnectNamedPipe.side_effect = AuthorityError("reviewer listener stopped")
+
+    with pytest.raises(AuthorityError, match="reviewer listener stopped"):
+        windows._listen_native(native, config, Mock(), "reviewer", stop)
+
+    native.capture_pipe_security_evidence.assert_not_called()
+    handles[0].Close.assert_called_once()
 
 
 def test_authority_startup_query_setup_is_exact_and_idempotent(tmp_path: Path) -> None:

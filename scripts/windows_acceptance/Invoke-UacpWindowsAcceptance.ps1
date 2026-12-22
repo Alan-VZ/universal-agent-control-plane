@@ -21,7 +21,7 @@ $Script:RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Script:InstallRoot = 'C:\Program Files\UACP'
 $Script:StateRoot = 'C:\ProgramData\UACP'
 $Script:HistoricalBaseline = '45e7d67ccd60909dc8bac25924b90845fb152c86'
-$Script:ApprovedSourceRevision = '8b758f028372b1c8c3d8b9727503f1cb2087a696'
+$Script:ApprovedSourceRevision = '182d6539279abed6a308f982837dccc115d741f5'
 $Script:Nonce = [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $Script:Journal = [ordered]@{ roots = @(); users = @(); services = @(); processes = @(); events = @(); errors = @() }
 $Script:Identities = @{}
@@ -1450,6 +1450,52 @@ function Capture-UacpStartupQueryEvidence {
     }
 }
 
+function Capture-UacpPipeSecurityEvidence {
+    <#.SYNOPSIS Retains owned-handle pipe DACL and mandatory-label observations separately. #>
+    [CmdletBinding()]
+    param([AllowNull()][string]$OriginalError = $null)
+    $summary = @{
+        phase = 'authority_pipe_security_observation'
+        original_error = $OriginalError
+        channels = @()
+        errors = @()
+    }
+    foreach ($channel in @('submission')) {
+        $name = 'authority-pipe-' + $channel + '-security.json'
+        $source = Join-Path $Script:StateRoot $name
+        $retained = Join-Path $EvidenceRoot $name
+        $entry = @{
+            channel = $channel
+            source = $source
+            retained = $retained
+            status = 'unavailable'
+            error = $null
+        }
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+            $entry.error = 'Authority pipe security evidence was not retained: ' + $name
+            $summary.errors += $entry.error
+        } else {
+            try {
+                Copy-Item -LiteralPath $source -Destination $retained -Force -ErrorAction Stop
+                $entry.status = 'retained'
+            } catch {
+                $entry.status = 'retention_failed'
+                $entry.error = 'Authority pipe security evidence retention failed for ' +
+                    $channel + ': ' + $_.Exception.Message
+                $summary.errors += $entry.error
+            }
+        }
+        $summary.channels += $entry
+    }
+    try {
+        Write-UacpJson -Path (Join-Path $EvidenceRoot 'authority-pipe-security.json') -Value $summary
+    } catch {
+        $summary.errors += 'Authority pipe security summary retention failed: ' +
+            $_.Exception.Message
+    }
+    return $summary
+}
+
 function Get-UacpObjectProperty {
     <#.SYNOPSIS Returns an optional object property without strict-mode property exceptions. #>
     param([AllowNull()][object]$Object, [Parameter(Mandatory = $true)][string]$Name, [AllowNull()][object]$Default = $null)
@@ -2038,6 +2084,25 @@ catch {
 }
 finally {
     $cleanup = @{ services = @(); processes = @(); resources = @(); errors = @(); service_errors = @(); process_errors = @(); resource_errors = @() }
+    if ($Script:AdmissionPassed -and $Script:EvidenceInitialized) {
+        $originalError = if ($Script:Journal.errors.Count -gt 0) {
+            [string]$Script:Journal.errors[-1]
+        } else {
+            $null
+        }
+        try {
+            $pipeSecurity = Capture-UacpPipeSecurityEvidence -OriginalError $originalError
+            foreach ($error in @($pipeSecurity.errors)) {
+                $cleanup.errors += $error
+                Write-Warning $error
+            }
+        } catch {
+            $message = 'Final pipe security evidence retention failed: ' + $_.Exception.Message
+            $Script:Journal.errors += $message
+            $cleanup.errors += $message
+            Write-Warning $message
+        }
+    }
     if ($Script:TracePath -and (Test-Path -LiteralPath $Script:TracePath)) {
         try { Copy-Item -LiteralPath $Script:TracePath -Destination (Join-Path $EvidenceRoot 'controlled-trace.jsonl') -ErrorAction Stop }
         catch {

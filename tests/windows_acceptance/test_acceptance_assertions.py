@@ -22,7 +22,7 @@ import native_probe as probe
 from universal_agent_control_plane import authority_windows as production
 
 SHA = "1" * 40
-APPROVED_SOURCE_REVISION = "8b758f028372b1c8c3d8b9727503f1cb2087a696"
+APPROVED_SOURCE_REVISION = "182d6539279abed6a308f982837dccc115d741f5"
 
 
 def resolve_pinned_source_revision(
@@ -1604,6 +1604,7 @@ def run_powershell_helpers(
     functions = (
         "Write-UacpJson,Set-UacpProtection,Initialize-UacpEvidenceRoot,"
         "Test-UacpExecutionAdmission,Capture-UacpStartupQueryEvidence,"
+        "Capture-UacpPipeSecurityEvidence,"
         "Get-UacpObjectProperty,Wait-UacpStartupQueryEvidence"
     )
     if finalization:
@@ -3265,6 +3266,203 @@ $record | ConvertTo-Json -Depth 12 -Compress |
     authority_start = coordinator.index("Start-UacpService -Name UACPAuthority", active_assertion)
     assert p01_observation < setup_phase < active_assertion < authority_start
     assert "Capture-UacpStartupQueryEvidence -OriginalError $message" in coordinator
+
+
+def test_pipe_security_evidence_capture_writes_per_channel_and_summary_successfully(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, r"""
+function Write-UacpJson {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][object]$Value
+    )
+    $Value | ConvertTo-Json -Depth 20 -Compress |
+        Set-Content -LiteralPath $Path -Encoding utf8 -ErrorAction Stop
+}
+New-Item -ItemType Directory -Force -Path $Script:StateRoot -ErrorAction Stop | Out-Null
+$source = Join-Path $Script:StateRoot 'authority-pipe-submission-security.json'
+@{
+    channel = 'submission'
+    status = 'complete'
+    observed = @{
+        dacl = @{ status = 'observed'; aces = @() }
+        mandatory_label = @{ status = 'unavailable'; labels = @() }
+    }
+} | ConvertTo-Json -Depth 12 -Compress |
+    Set-Content -LiteralPath $source -Encoding utf8
+$original = 'CreateFile access denied; winerror=5'
+$summary = Capture-UacpPipeSecurityEvidence -OriginalError $original
+$retained = Get-Content -LiteralPath (
+    Join-Path $EvidenceRoot 'authority-pipe-submission-security.json'
+) -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+$summaryPath = Join-Path $EvidenceRoot 'authority-pipe-security.json'
+$savedSummary = Get-Content -LiteralPath $summaryPath -Raw -ErrorAction Stop |
+    ConvertFrom-Json -ErrorAction Stop
+@{
+    original = $original
+    summary = $summary
+    saved_summary = $savedSummary
+    retained = $retained
+} | ConvertTo-Json -Depth 12 -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'pipe-security-capture.json') -Encoding utf8
+"""
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads(
+        (tmp_path / "pipe-security-capture.json").read_text(encoding="utf-8-sig"),
+    )
+    channels = {entry["channel"]: entry for entry in record["summary"]["channels"]}
+    assert record["original"] == "CreateFile access denied; winerror=5"
+    assert record["summary"]["original_error"] == record["original"]
+    assert channels["submission"]["status"] == "retained"
+    assert list(channels) == ["submission"]
+    assert record["retained"]["observed"]["dacl"]["status"] == "observed"
+    assert record["retained"]["observed"]["mandatory_label"]["status"] == "unavailable"
+    assert record["summary"]["errors"] == []
+    assert record["saved_summary"] == record["summary"]
+
+
+def test_pipe_security_evidence_capture_preserves_original_error_on_summary_failure(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, r"""
+New-Item -ItemType Directory -Force -Path $Script:StateRoot -ErrorAction Stop | Out-Null
+@{ channel = 'submission'; status = 'complete' } |
+    ConvertTo-Json -Depth 5 -Compress |
+    Set-Content -LiteralPath (
+        Join-Path $Script:StateRoot 'authority-pipe-submission-security.json'
+    ) -Encoding utf8
+function Write-UacpJson {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][object]$Value
+    )
+    throw 'injected summary writer failure'
+}
+$original = 'original connection failure'
+$summary = Capture-UacpPipeSecurityEvidence -OriginalError $original
+@{
+    original = $original
+    summary = $summary
+    summary_exists = Test-Path -LiteralPath (
+        Join-Path $EvidenceRoot 'authority-pipe-security.json'
+    )
+    channel_copy_exists = Test-Path -LiteralPath (
+        Join-Path $EvidenceRoot 'authority-pipe-submission-security.json'
+    )
+} | ConvertTo-Json -Depth 10 -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'pipe-security-summary-failure.json') -Encoding utf8
+"""
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads(
+        (tmp_path / "pipe-security-summary-failure.json").read_text(encoding="utf-8-sig"),
+    )
+    channels = {entry["channel"]: entry for entry in record["summary"]["channels"]}
+    assert record["summary"]["original_error"] == record["original"] == "original connection failure"
+    assert channels["submission"]["status"] == "retained"
+    assert record["channel_copy_exists"] is True
+    assert record["summary_exists"] is False
+    assert len(record["summary"]["errors"]) == 1
+    assert "injected summary writer failure" in record["summary"]["errors"][0]
+
+
+def test_pipe_security_evidence_capture_preserves_original_error_on_copy_failure(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, r"""
+New-Item -ItemType Directory -Force -Path $Script:StateRoot -ErrorAction Stop | Out-Null
+@{ channel = 'submission'; status = 'partial' } |
+    ConvertTo-Json -Depth 5 -Compress |
+    Set-Content -LiteralPath (
+        Join-Path $Script:StateRoot 'authority-pipe-submission-security.json'
+    ) -Encoding utf8
+function Write-UacpJson {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][object]$Value
+    )
+    $Value | ConvertTo-Json -Depth 20 -Compress |
+        Set-Content -LiteralPath $Path -Encoding utf8 -ErrorAction Stop
+}
+function Copy-Item {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$LiteralPath,
+        [Parameter(Mandatory = $true)][string]$Destination,
+        [switch]$Force
+    )
+    if ($Destination -like '*submission*') {
+        throw 'injected submission copy failure'
+    }
+    Microsoft.PowerShell.Management\Copy-Item @PSBoundParameters
+}
+$original = 'original connection failure'
+$summary = Capture-UacpPipeSecurityEvidence -OriginalError $original
+@{
+    original = $original
+    summary_original = $summary.original_error
+    errors = @($summary.errors)
+    channels = @($summary.channels)
+} | ConvertTo-Json -Depth 10 -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'pipe-security-copy-failure.json') -Encoding utf8
+"""
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads(
+        (tmp_path / "pipe-security-copy-failure.json").read_text(encoding="utf-8-sig"),
+    )
+    channels = {entry["channel"]: entry for entry in record["channels"]}
+    assert record["summary_original"] == record["original"] == "original connection failure"
+    assert channels["submission"]["status"] == "retention_failed"
+    assert "injected submission copy failure" in channels["submission"]["error"]
+    assert len(record["errors"]) == 1
+    saved_summary = json.loads(
+        (tmp_path / "authority-pipe-security.json").read_text(encoding="utf-8-sig"),
+    )
+    assert saved_summary["original_error"] == record["original"]
+    assert saved_summary["errors"] == record["errors"]
+
+
+def test_pipe_security_evidence_capture_preserves_original_error_when_source_missing(
+    powershell_runtime: str, tmp_path: Path,
+) -> None:
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, r"""
+function Write-UacpJson {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][object]$Value
+    )
+    $Value | ConvertTo-Json -Depth 20 -Compress |
+        Set-Content -LiteralPath $Path -Encoding utf8 -ErrorAction Stop
+}
+$original = 'original startup failure'
+$summary = Capture-UacpPipeSecurityEvidence -OriginalError $original
+@{
+    original = $original
+    summary = $summary
+} | ConvertTo-Json -Depth 10 -Compress |
+    Set-Content -LiteralPath (Join-Path $EvidenceRoot 'pipe-security-missing.json') -Encoding utf8
+"""
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads(
+        (tmp_path / "pipe-security-missing.json").read_text(encoding="utf-8-sig"),
+    )
+    channels = {entry["channel"]: entry for entry in record["summary"]["channels"]}
+    assert record["summary"]["original_error"] == record["original"] == "original startup failure"
+    assert channels["submission"]["status"] == "unavailable"
+    assert "not retained" in channels["submission"]["error"]
+    assert len(record["summary"]["errors"]) == 1
+    saved_summary = json.loads(
+        (tmp_path / "authority-pipe-security.json").read_text(encoding="utf-8-sig"),
+    )
+    assert saved_summary == record["summary"]
 
 
 @pytest.mark.parametrize("runtime", ("powershell", "pwsh"))

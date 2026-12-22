@@ -960,6 +960,43 @@ Service-token probes retain the existing suspended `CreateProcessAsUserW`
 service-token launch path and duplicate the actual running service token; they
 do not substitute LocalSystem or fixture SIDs.
 
+After each Authority submission-pipe instance is created and before the listener
+waits for a client, the service records a read-only security observation for the
+owned server handle. The intended descriptor is retained separately from the actual
+descriptor returned by Windows. DACL/owner/group observation requests
+`OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
+DACL_SECURITY_INFORMATION`; mandatory-label observation requests only
+`LABEL_SECURITY_INFORMATION`. The full SACL is not requested, no
+`ACCESS_SYSTEM_SECURITY` access is requested, and no privilege is enabled.
+The duplex `CreateNamedPipe` handle's generic-read mapping supplies
+`READ_CONTROL`, and the existing Authority DACL supplies that access to the
+service identity.
+
+The DACL and mandatory-label queries are independent: failure of one does not
+discard a successful result from the other. A successful label query with no
+returned mandatory-label ACE is retained as unavailable/unknown, not as evidence
+of a restrictive label. Query stage, channel, pipe path, requested security
+information, Windows error and intent/observed state are retained separately.
+Diagnostic query or retention failure is recorded without modifying DACLs,
+labels, access masks, identities or privileges, and without replacing the
+original listener/startup/connection error. Submission-channel service evidence
+is copied into protected final evidence during normal cleanup. The persisted
+service record contains `evidence_retention: passed` only when the atomic
+replacement completes; a replacement failure is returned separately and is not
+described as successfully retained evidence.
+
+This observation is especially relevant to the unresolved consumer connection
+denial on `\\.\pipe\UACP.Authority.Submission.v1`: the intended consumer ACE and
+requested access are reported as `0x100003`, but the native run did not retain
+the live pipe descriptor. This patch adds evidence only; it does not apply a
+Medium label or any other permission adjustment.
+
+This diagnostic is a production `src/` change because the Authority-owned pipe
+listener performs the observation. The approved production-source pin remains
+unchanged during local review. A reviewed production commit must be established
+before any later pin update; the tested merge SHA is not substituted for that
+approved revision.
+
 Configured clients receive only process `0x1000` and primary-token `0x8` query
 rights. Query-only cross-account authentication is **unverified**. Client debug
 privilege is forbidden. Interactive logon refusal, native import errors,
