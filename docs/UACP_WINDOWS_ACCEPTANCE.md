@@ -1007,9 +1007,21 @@ instead of clearing a failed-close handle. Executable fixture tests inject all
 native-call outcomes, so they cover this state machine without launching a
 credentialed child or changing permissions on the test host.
 
-Service-token probes retain the existing suspended `CreateProcessAsUserW`
-service-token launch path and duplicate the actual running service token; they
-do not substitute LocalSystem or fixture SIDs.
+For private-file checks, a test host invokes the unchanged production Authority
+service host and holds an auxiliary SQLite transaction in that same service
+process. The controlled Validator host performs the Validator access checks and
+later health probes. The coordinator independently checks each host's SID,
+stable token groups and privilege attributes against the original production
+service token; per-logon SIDs are excluded from that comparison. These hosts
+run under the same registered `NT SERVICE` identities, without duplicating
+service tokens or enabling privileges. The original production commands are
+restored before the fake-endpoint, squatting and restart checks.
+
+Each service start retains a process-exit handle as soon as its PID is observed.
+An exit before a handle can be acquired remains unconfirmed: cleanup retains
+dependent resources rather than treating an SCM stopped state or PID zero as
+proof. Completed assertions remain unchanged if a later setup step fails; their
+unexecuted dependents are blocked.
 
 After each Authority submission-pipe instance is created and before the listener
 waits for a client, the service records a read-only security observation for the

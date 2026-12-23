@@ -652,6 +652,7 @@ $tokens=$null; $errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
 $fn=$ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Stop-UacpService' }
 . ([scriptblock]::Create($fn.Extent.Text))
+$Script:ServiceWitnesses=@{}
 function Get-Service { return [FakeService]::new() }
 function Stop-Service {
     param([string]$Name,[switch]$NoWait)
@@ -710,6 +711,7 @@ $tokens=$null; $errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
 $fn=$ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Stop-UacpService' }
 . ([scriptblock]::Create($fn.Extent.Text))
+$Script:ServiceWitnesses=@{}
 $global:witnessClosed=$false
 function Get-Service { return [FakeService]::new() }
 function Stop-Service {
@@ -729,21 +731,362 @@ catch { $failure=$_.Exception.Message }
     )
     assert result.returncode == 0, result.stdout + result.stderr
     evidence = json.loads(result.stdout)
-    assert evidence["witness_closed"] is (mode not in {"no_pid", "close_failure", "both_fail"})
+    assert evidence["witness_closed"] is (mode == "exited")
     if mode == "exited":
         assert evidence["result"]["process_exited"] is True
         assert evidence["failure"] is None
     elif mode == "no_pid":
         assert evidence["result"]["process_exited"] is False
         assert evidence["failure"] is None
-    elif mode in {"stop_timeout", "exit_timeout"}:
+    elif mode in {"stop_timeout", "exit_timeout", "both_fail"}:
         assert evidence["result"] is None
         assert "deadline" in evidence["failure"] or "timed out" in evidence["failure"]
     else:
         assert evidence["result"] is None
         assert "close failed" in evidence["failure"]
-        if mode == "both_fail":
-            assert "SCM stop timed out" in evidence["failure"]
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+@pytest.mark.parametrize("completed", [True, False])
+def test_failure_attribution_preserves_completed_assertions(runtime: str, completed: bool) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    script = r"""
+Set-StrictMode -Version Latest
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
+$fn=$ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Resolve-UacpFailureAttribution' }
+. ([scriptblock]::Create($fn.Extent.Text))
+$rows=@{ prior=@{outcome='pass'}; later=@{outcome='not executed'}; dependent=@{outcome='not executed'} }
+$active=if ($env:COMPLETED -eq 'true') { 'prior' } else { 'later' }
+Resolve-UacpFailureAttribution -Rows $rows -ActiveAssertion $active -Message 'OpenProcessToken service duplicate; winerror=5' -Authorized $true
+$rows | ConvertTo-Json -Compress
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "COMPLETED": str(completed).lower()},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    rows = json.loads(result.stdout)
+    assert rows["prior"]["outcome"] == "pass"
+    assert rows["later"]["outcome"] == ("blocked" if completed else "fail")
+    assert rows["dependent"]["outcome"] == "blocked"
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+def test_observation_is_not_completed_when_evidence_write_fails(runtime: str) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    script = r"""
+Set-StrictMode -Version Latest
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
+$fn=$ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Add-UacpObservation' }
+. ([scriptblock]::Create($fn.Extent.Text))
+function Write-UacpJson { throw 'injected evidence write failure' }
+$EvidenceRoot=$env:TEMP; $Script:Identities=@{consumer='sid'}
+$Script:Rows=@{assertion=@{role='consumer';outcome='not executed';evidence=@()}}
+$failure=''
+try { Add-UacpObservation -Id assertion -Passed $true -Proof @{token=@{sid='sid'}} } catch { $failure=$_.Exception.Message }
+@{failure=$failure;outcome=$Script:Rows.assertion.outcome} | ConvertTo-Json -Compress
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator)},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads(result.stdout)
+    assert receipt == {"failure": "injected evidence write failure", "outcome": "not executed"}
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_launcher_retains_native_error_and_cleanup_collection(runtime: str, count: int) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    script = r"""
+Set-StrictMode -Version Latest
+Add-Type @'
+using System;
+using System.ComponentModel;
+public class UacpAcceptanceNative {
+    public class ChildLaunchException : Exception {
+        public object child = null;
+        public Exception original = new Win32Exception(5, "OpenProcessToken service duplicate");
+        public string[] CleanupErrors {
+            get {
+                int count = Int32.Parse(Environment.GetEnvironmentVariable("CLEANUP_COUNT"));
+                string[] result = new string[count];
+                for (int i=0; i<count; i++) result[i] = "cleanup " + i;
+                return result;
+            }
+        }
+    }
+    public static object Credential(string user, string sid, IntPtr password, string executable, string arguments, string directory, string[] environment) {
+        throw new ChildLaunchException();
+    }
+}
+'@
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
+$fn=$ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Start-UacpProbe' }
+. ([scriptblock]::Create($fn.Extent.Text))
+function Write-UacpJson {}
+function Save-UacpJournal {}
+$Script:PlanRoot=$env:TEMP; $Script:ScratchRoot=$env:TEMP; $Script:HelperRoot=$env:TEMP
+$Script:Python='python'; $Script:Identities=@{consumer='sid'}; $FourCaseReproduction=$false
+$password=[System.Security.SecureString]::new()
+$password.AppendChar([char]'x')
+$Script:Credentials=@{consumer=[pscredential]::new('fixture',$password)}
+$Script:Launches=New-Object 'System.Collections.Generic.List[object]'
+$Script:Journal=@{processes=@();errors=@()}
+try { Start-UacpProbe -Role consumer -Plan @{action='access'} -Confirm:$false } catch {}
+$Script:Journal.processes[-1].launch_error | ConvertTo-Json -Compress
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "CLEANUP_COUNT": str(count)},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads(result.stdout)
+    assert record["message"] == "OpenProcessToken service duplicate"
+    assert record["winerror"] == 5
+    assert record["cleanup_errors"] == [f"cleanup {index}" for index in range(count)]
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+@pytest.mark.parametrize("mode", ["started", "early_exit", "restart"])
+def test_service_exit_witness_survives_pid_zero_and_restarts(runtime: str, mode: str) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    script = r"""
+Set-StrictMode -Version Latest
+class FakeWitness {
+    [int] Wait([int]$milliseconds) { return 0 }
+    [void] Dispose() { $global:closed++ }
+}
+class UacpAcceptanceNative {
+    static [object] State([string]$name) { return @{pid=$global:servicePid;state=$global:serviceState} }
+    static [object] WatchProcessExit([int]$pidValue) {
+        $global:watched += $pidValue
+        return [FakeWitness]::new()
+    }
+}
+class FakeService {
+    [string]$Status='Stopped'
+    [void] Start() {
+        if ($env:WITNESS_MODE -ne 'early_exit') {
+            $global:servicePid=$global:nextPid; $global:serviceState=4
+        }
+    }
+    [void] WaitForStatus([string]$status,[timespan]$timeout) {}
+}
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
+foreach ($name in @('Start-UacpService','Stop-UacpService')) {
+    $fn=$ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq $name }
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+function Get-Service { return [FakeService]::new() }
+$Script:ServiceWitnesses=@{}; $global:servicePid=0; $global:serviceState=1
+$global:nextPid=42; $global:watched=@(); $global:closed=0; $startError=''
+try { Start-UacpService -Name UACPValidator -Confirm:$false | Out-Null } catch { $startError=$_.Exception.Message }
+$global:servicePid=0; $global:serviceState=1
+$first=Stop-UacpService -Name UACPValidator -Confirm:$false
+$second=$null
+if ($env:WITNESS_MODE -eq 'restart') {
+    $global:nextPid=43
+    Start-UacpService -Name UACPValidator -Confirm:$false | Out-Null
+    $global:servicePid=0; $global:serviceState=1
+    $second=Stop-UacpService -Name UACPValidator -Confirm:$false
+}
+@{first=$first;second=$second;watched=$global:watched;closed=$global:closed;start_error=$startError} | ConvertTo-Json -Compress
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "WITNESS_MODE": mode},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads(result.stdout)
+    if mode == "early_exit":
+        assert receipt["start_error"]
+        assert receipt["first"]["process_exited"] is False
+        assert receipt["watched"] == []
+    else:
+        assert receipt["first"]["process_exited"] is True
+        assert receipt["first"]["pid"] == 42
+        assert receipt["watched"] == ([42, 43] if mode == "restart" else [42])
+        assert receipt["closed"] == (2 if mode == "restart" else 1)
+        if mode == "restart":
+            assert receipt["second"]["process_exited"] is True
+            assert receipt["second"]["pid"] == 43
+
+
+@pytest.mark.parametrize("sid_matches", [True, False])
+def test_authority_sidecar_host_runs_fixture_only_under_expected_identity(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sid_matches: bool,
+) -> None:
+    control = tmp_path / "control.json"
+    output = tmp_path / "sidecar.json"
+    control.write_text(json.dumps({"action": "sidecars", "service_sid": "authority", "start": "gate"}), encoding="utf-8")
+    monkeypatch.setattr(native_service_host, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(native_service_host.production, "INSTALL_ROOT", Path(__file__).resolve().parent)
+    service = Mock()
+    monkeypatch.setattr(native_service_host.production, "_service_host", service)
+    event = Mock()
+    event.WaitForSingleObject.return_value = 0
+    monkeypatch.setattr(native_service_host.production, "WindowsSecurity", lambda: SimpleNamespace(event=event))
+    monkeypatch.setattr(native_probe, "_token", lambda: {"sid": "authority" if sid_matches else "other", "pid": 42})
+    perform = Mock(return_value={"classification": "auxiliary_native_transaction", "passed": True})
+    monkeypatch.setattr(native_probe, "perform", perform)
+    monkeypatch.setattr(sys, "argv", ["native_service_host.py", "authority_sidecar",
+                                     "--control", str(control), "--output", str(output)])
+    native_service_host.main()
+    receipt = json.loads(output.read_text(encoding="utf-8"))
+    service.assert_called_once_with("authority")
+    if sid_matches:
+        assert receipt["phase"] == "completed"
+        assert receipt["result"]["classification"] == "auxiliary_native_transaction"
+        perform.assert_called_once()
+    else:
+        assert receipt["phase"] == "failed"
+        assert "identity" in receipt["error"]["message"]
+        perform.assert_not_called()
+
+
+def test_sidecar_fixture_holds_real_sqlite_transaction_until_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    database = tmp_path / "sidecar.sqlite3"
+    ready, stop = Mock(), Mock()
+    event = Mock()
+    event.OpenEvent.side_effect = [ready, stop]
+
+    def check_live(_handle: object) -> None:
+        assert database.is_file()
+        assert Path(str(database) + "-wal").is_file()
+        assert Path(str(database) + "-shm").is_file()
+
+    event.SetEvent.side_effect = check_live
+    event.WaitForSingleObject.return_value = 0
+    monkeypatch.setattr(native_probe, "WindowsSecurity", lambda: SimpleNamespace(event=event))
+    monkeypatch.setattr(
+        native_probe, "Path",
+        lambda path: database if path == r"C:\ProgramData\UACP\acceptance-sidecar.sqlite3" else Path(path),
+    )
+    result = native_probe.sidecars({"ready": "ready", "stop": "stop"})
+    assert result["classification"] == "auxiliary_native_transaction"
+    assert result["passed"] is True
+    event.SetEvent.assert_called_once_with(ready)
+    event.WaitForSingleObject.assert_called_once_with(stop, 30000)
+    ready.Close.assert_called_once()
+    stop.Close.assert_called_once()
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_controlled_validator_publishes_case_bound_probe_receipt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fails: bool,
+) -> None:
+    control = tmp_path / "control.json"
+    output = tmp_path / "result.json"
+    control.write_text(json.dumps({"action": "access", "case_id": "case-1"}), encoding="utf-8")
+    monkeypatch.setattr(native_service_host, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(native_service_host.production, "INSTALL_ROOT", Path(__file__).resolve().parent)
+    monkeypatch.setattr(native_service_host.production, "WindowsSecurity", Mock())
+    monkeypatch.setattr(native_service_host.production, "load_config", Mock())
+    monkeypatch.setattr(native_service_host.production, "verify_deployment", Mock())
+    monkeypatch.setattr(native_probe, "_token", lambda: {"sid": "validator", "pid": 42})
+    perform = Mock(side_effect=ValueError("injected fixture failure") if fails else None,
+                   return_value={"passed": True})
+    monkeypatch.setattr(native_probe, "perform", perform)
+    stop = SimpleNamespace(wait=Mock(side_effect=[False, True]), set=Mock())
+    monkeypatch.setattr(native_service_host.threading, "Event", lambda: stop)
+    framework = type("ServiceFramework", (), {"__init__": lambda self, args: None})
+    manager = SimpleNamespace(Initialize=Mock(), PrepareToHostSingle=Mock())
+    manager.StartServiceCtrlDispatcher = lambda: manager.PrepareToHostSingle.call_args.args[0]([]).SvcDoRun()
+    monkeypatch.setitem(sys.modules, "servicemanager", manager)
+    monkeypatch.setitem(sys.modules, "win32serviceutil", SimpleNamespace(ServiceFramework=framework))
+    monkeypatch.setattr(sys, "argv", ["native_service_host.py", "validator",
+                                     "--control", str(control), "--output", str(output)])
+    native_service_host.main()
+    receipt = json.loads(output.read_text(encoding="utf-8"))
+    assert receipt["case_id"] == "case-1"
+    assert receipt["token"] == {"sid": "validator", "pid": 42}
+    if fails:
+        assert receipt["error"]["message"] == "injected fixture failure"
+    else:
+        assert receipt["result"]["passed"] is True
+    perform.assert_called_once()
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+@pytest.mark.parametrize("mode", ["valid", "sid", "pid", "privilege", "failed"])
+def test_validator_service_probe_requires_independent_matching_identity(runtime: str, mode: str) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    script = r"""
+Set-StrictMode -Version Latest
+class UacpAcceptanceNative {
+    static [object] State([string]$name) { return @{pid=42} }
+    static [object] Observe([int]$pidValue) {
+        $privilege=if ($env:VALIDATOR_MODE -eq 'privilege') { 'privilege=00000002' } else { 'privilege=00000000' }
+        return @{sid='validator';pid=42;groups=@('group','S-1-5-5-4-5');groupAttributes=@(7,7);privilegeStates=@($privilege)}
+    }
+}
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
+foreach ($name in @('Get-UacpServiceTokenFingerprint','Assert-UacpServiceTokenEquivalent','Invoke-UacpValidatorHostProbe')) {
+    $fn=$ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq $name }
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+function Write-UacpJson { param($Path,$Value) $global:request=$Value }
+function Test-Path { return $true }
+function Get-Content {
+    $sid=if ($env:VALIDATOR_MODE -eq 'sid') { 'other' } else { 'validator' }
+    $pidValue=if ($env:VALIDATOR_MODE -eq 'pid') { 43 } else { 42 }
+    @{case_id=$global:request.case_id;token=@{sid=$sid;pid=$pidValue};
+      result=@{passed=($env:VALIDATOR_MODE -ne 'failed')}} | ConvertTo-Json -Compress
+}
+$Script:ValidatorControl='control'; $Script:ValidatorOutput='output'
+$Script:Identities=@{validator='validator'}
+$Script:ProductionValidatorToken=@{sid='validator';pid=10;groups=@('group','S-1-5-5-1-2');
+    groupAttributes=@(7,7);privilegeStates=@('privilege=00000000')}
+$failure=''; $result=$null
+try { $result=Invoke-UacpValidatorHostProbe -Plan @{action='access'} } catch { $failure=$_.Exception.Message }
+@{failure=$failure;result=$result} | ConvertTo-Json -Depth 8 -Compress
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "VALIDATOR_MODE": mode},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads(result.stdout)
+    if mode == "valid":
+        assert receipt["failure"] == ""
+        assert receipt["result"]["token"]["sid"] == "validator"
+    else:
+        assert receipt["failure"]
+        assert receipt["result"] is None
 
 
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])

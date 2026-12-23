@@ -9,6 +9,9 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Run Windows acceptance service-identity fixtures in verified service hosts
+  rather than duplicating service tokens; retain startup exit witnesses and
+  preserve completed assertion and launch-error evidence.
 - Added an opt-in, payload-free initial-submission and shutdown diagnostic to
   the Windows Authority service; response-timeout cause remains unestablished.
 - Bounded Windows acceptance service shutdown and retained run-owned resources

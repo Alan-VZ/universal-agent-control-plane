@@ -130,7 +130,7 @@ class Observer:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Test-only native SCM hosts, never a production replacement")
-    parser.add_argument("role", choices=("authority", "validator", "pipe_reproduction"))
+    parser.add_argument("role", choices=("authority", "authority_sidecar", "validator", "pipe_reproduction"))
     parser.add_argument("--control", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
@@ -139,6 +139,50 @@ def main() -> None:
     if args.role == "authority":
         Observer(args.control, args.output).install()
         production._service_host("authority")
+        return
+    if args.role == "authority_sidecar":
+        sys.path.insert(0, str(Path(__file__).parent))
+        from native_probe import _token, perform
+
+        def run_sidecar() -> None:
+            report: dict[str, Any] = {"phase": "starting"}
+
+            def publish() -> None:
+                temporary = args.output.with_suffix(".tmp")
+                temporary.write_text(json.dumps(report), encoding="utf-8")
+                temporary.replace(args.output)
+
+            try:
+                plan = json.loads(args.control.read_text(encoding="utf-8-sig"))
+                report["token"] = _token()
+                if report["token"]["sid"] != plan["service_sid"]:
+                    raise ValueError("Sidecar identity does not match Authority SID")
+                report["phase"] = "armed"
+                publish()
+                native = production.WindowsSecurity()
+                start = native.event.OpenEvent(0x100000, False, plan["start"])
+                try:
+                    if native.event.WaitForSingleObject(start, 30000) != 0:
+                        raise TimeoutError("Sidecar start deadline exceeded")
+                finally:
+                    start.Close()
+                report["phase"] = "running"
+                publish()
+                report["result"] = perform(plan)
+                report["phase"] = "completed"
+            except Exception as error:
+                report["phase"] = "failed"
+                report["error"] = {"type": type(error).__name__, "message": str(error),
+                                   "winerror": getattr(error, "winerror", None)}
+            finally:
+                publish()
+
+        worker = threading.Thread(target=run_sidecar)
+        worker.start()
+        try:
+            production._service_host("authority")
+        finally:
+            worker.join()
         return
     import servicemanager
     import win32serviceutil
@@ -233,8 +277,15 @@ def main() -> None:
                 plan = json.loads(args.control.read_text(encoding="utf-8-sig"))
                 if plan.get("action") and plan.get("case_id") not in seen:
                     seen.add(plan["case_id"])
-                    result = {"token": _token(), "result": perform(plan)}
-                    args.output.write_text(json.dumps(result, indent=2), encoding="utf-8")
+                    result = {"case_id": plan["case_id"], "token": _token()}
+                    try:
+                        result["result"] = perform(plan)
+                    except Exception as error:
+                        result["error"] = {"type": type(error).__name__, "message": str(error),
+                                           "winerror": getattr(error, "winerror", None)}
+                    temporary = args.output.with_suffix(".tmp")
+                    temporary.write_text(json.dumps(result, indent=2), encoding="utf-8")
+                    temporary.replace(args.output)
 
     servicemanager.Initialize()
     servicemanager.PrepareToHostSingle(ControlledValidator)
