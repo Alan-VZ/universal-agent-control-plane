@@ -1030,7 +1030,26 @@ $fn = @($ast.EndBlock.Statements | Where-Object {
     $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Get-UacpIntegrityHash'
 })
 if ($fn.Count -ne 1) { throw 'Integrity helper not found' }
-. ([scriptblock]::Create($fn[0].Extent.Text))
+$source = $fn[0].Extent.Text
+if ($env:HASH_MODE -like 'mutate-*') {
+    $marker = "if (`$stream.Length -ne `$length) { throw 'File length changed during integrity capture' }"
+    if ($source.IndexOf($marker) -lt 0 -or $source.IndexOf($marker) -ne $source.LastIndexOf($marker)) {
+        throw 'Integrity mutation injection point not unique'
+    }
+    $hook = @'
+if ($pass -eq 0) {
+    $writer = [IO.File]::Open($LiteralPath, [IO.FileMode]::Open,
+        [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+    try {
+        if ($env:HASH_MODE -eq 'mutate-length') { $writer.SetLength($length + 1) }
+        else { $writer.WriteByte(0x5A) }
+        $writer.Flush()
+    } finally { $writer.Dispose() }
+}
+'@
+    $source = $source.Replace($marker, "$hook`n$marker")
+}
+. ([scriptblock]::Create($source))
 $locked = $null
 try {
     if ($env:HASH_MODE -eq 'exclusive') {
@@ -1065,6 +1084,12 @@ try {
         $errorValue = $errorValue.InnerException
     }
     $result = @{ ok = $false; errors = $chain }
+    if ($env:HASH_MODE -like 'mutate-*') {
+        $check = [IO.File]::Open($env:HASH_PATH, [IO.FileMode]::Open,
+            [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        try { $result.reopened = $true }
+        finally { $check.Dispose() }
+    }
 } finally {
     if ($null -ne $locked) { $locked.Dispose() }
 }
@@ -1160,6 +1185,27 @@ def test_integrity_capture_preserves_errors_and_closes_handles(tmp_path: Path, r
     empty.touch()
     assert _integrity_result(runtime, empty)["hash"].lower() == hashlib.sha256(b"").hexdigest()
     file.replace(tmp_path / "renamed.bin")
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+@pytest.mark.parametrize(
+    ("mode", "message", "expected"),
+    [
+        ("mutate-length", "File length changed during integrity capture", b"fixture\x00"),
+        ("mutate-content", "File changed during integrity capture", b"Zixture"),
+    ],
+)
+def test_integrity_capture_rejects_mid_capture_mutation_and_closes_handles(
+    tmp_path: Path, runtime: str, mode: str, message: str, expected: bytes,
+) -> None:
+    file = tmp_path / "fixture.bin"
+    file.write_bytes(b"fixture")
+    result = _integrity_result(runtime, file, mode)
+    assert not result["ok"] and "hash" not in result
+    assert result["reopened"]
+    assert str(file) in result["errors"][0]["message"]
+    assert any(message in error["message"] for error in result["errors"])
+    assert file.read_bytes() == expected
 
 
 @pytest.mark.parametrize("fails", [True, False])
