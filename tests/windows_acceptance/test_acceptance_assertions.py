@@ -4614,22 +4614,123 @@ def test_harness_source_contract_and_early_evidence_order_are_failure_closed() -
     assert "$PSVersionTable.PSVersion.ToString()" in workflow
     assert "(Get-Process -Id $PID).Path" in workflow
 
-    admission = coordinator.index("Test-UacpExecutionAdmission -ReviewedSha $ReviewedSha")
-    evidence_init = coordinator.index("Initialize-UacpEvidenceRoot -Path $EvidenceRoot")
-    catalog = coordinator.index("$catalog = Invoke-UacpPython")
-    context_guard = coordinator.index("if ($FixtureResult -ne 'success'")
-    source_guard = coordinator.index("$Script:SourceContract.source_guard")
-    credential = coordinator.index("New-UacpCredential -Role $role")
-    service_start = coordinator.index("Start-UacpService -Name UACPAuthority")
-    install_creation = coordinator.index("New-UacpOwnedDirectory -Path $path")
+    execution = coordinator[coordinator.index("\ntry {\n    Test-UacpExecutionAdmission -ReviewedSha $ReviewedSha"):]
+    admission = execution.index("Test-UacpExecutionAdmission -ReviewedSha $ReviewedSha")
+    evidence_init = execution.index("Initialize-UacpEvidenceRoot -Path $EvidenceRoot")
+    catalog = execution.index("$catalog = Invoke-UacpPython")
+    context_guard = execution.index("if ($FixtureResult -ne 'success'")
+    source_guard = execution.index("if ($Script:SourceContract.source_guard -ne 'pass')")
+    credential = execution.index("New-UacpCredential -Role $role")
+    ordinary_start = execution.index("Start-UacpService -Name UACPAuthority")
+    reproduction_call = execution.index("Invoke-UacpFourCaseReproduction")
+    install_creation = execution.index("New-UacpOwnedDirectory -Path $path")
     assert admission < evidence_init < catalog
     assert catalog < context_guard < source_guard
     assert source_guard < credential
-    assert source_guard < service_start
+    assert source_guard < ordinary_start
+    assert source_guard < reproduction_call
+    reproduction = coordinator[coordinator.index("function Invoke-UacpFourCaseReproduction {"):]
+    assert "Start-UacpService -Name UACPAuthority" in reproduction.split("\ntry {\n", 1)[0]
     assert source_guard < install_creation
     assert "$Script:AdmissionPassed -and $Script:EvidenceInitialized" in coordinator
     assert "elseif (Test-Path -LiteralPath $EvidenceRoot)" not in coordinator
     assert "New-Item -ItemType Directory -Path $EvidenceRoot -Force" not in workflow
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+@pytest.mark.parametrize("mode", ["acceptance", "reproduction"])
+@pytest.mark.parametrize("scenario", ["valid", "admission_denied", "source_mismatch"])
+def test_actual_coordinator_guards_precede_provisioning_and_service_start(
+    runtime: str, mode: str, scenario: str,
+) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    script = r"""
+class UacpAcceptanceNative {
+    static [void] Configure([string]$name,[string]$command) { }
+}
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
+$main=@($ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.TryStatementAst] -and
+    $_.Body.Statements[0].Extent.Text -like 'Test-UacpExecutionAdmission -ReviewedSha*'
+})[0]
+$statements=@($main.Body.Statements)
+$end=-1
+for ($i=0; $i -lt $statements.Count; $i++) {
+    if ($statements[$i].Extent.Text -like 'if ($Script:SourceContract.source_guard -ne*') { $end=$i; break }
+}
+if ($end -lt 0) { throw 'Source guard not found in coordinator execution' }
+$prefix=($statements[0..$end] | ForEach-Object { $_.Extent.Text }) -join "`n"
+$provision=@($statements | Where-Object { $_.Extent.Text -like 'foreach ($path in*New-UacpOwnedDirectory -Path $path*' })[0]
+$branch=@($statements | Where-Object { $_.Extent.Text -like 'if ($FourCaseReproduction)*Invoke-UacpFourCaseReproduction*' })[0]
+$diagnostic=@($ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Invoke-UacpFourCaseReproduction'
+})[0]
+if ($null -eq $provision -or $null -eq $branch -or $null -eq $diagnostic) { throw 'Execution path missing' }
+. ([scriptblock]::Create($diagnostic.Extent.Text))
+$global:events=[System.Collections.Generic.List[string]]::new()
+$Script:SourceContract=@{}; $Script:Rows=@{}; $Script:Identities=@{authority='service';consumer='consumer';unconfigured='other'}
+$Script:ApprovedSourceRevision='approved'; $Script:RepositoryRoot=[System.IO.Path]::GetTempPath(); $Script:Nonce='fixture'
+$Script:InstallRoot='install'; $Script:StateRoot='state'; $Script:BuildRoot='build'; $Script:ScratchRoot='scratch'
+$Script:PlanRoot='plan'; $Script:Python='python'; $Script:HelperRoot='helper'
+$EvidenceRoot='evidence'; $ReviewedSha='reviewed'; $FixtureResult='success'
+$AuthorizeRunnerProvisioning=$true; $WhatIfPreference=$false
+$FourCaseReproduction=($env:TEST_MODE -eq 'reproduction')
+$env:RUNNER_TEMP=[System.IO.Path]::GetTempPath()
+function Test-UacpExecutionAdmission {
+    $global:events.Add('admission')
+    if ($env:TEST_SCENARIO -eq 'admission_denied') { throw 'admission denied' }
+}
+function Initialize-UacpEvidenceRoot { }
+function Test-Path { return $false }
+function Get-Command { return @{Source='python'} }
+function Invoke-UacpPython { return '[]' }
+function git {
+    $global:LASTEXITCODE=0
+    if ($args -contains 'rev-parse') { return 'reviewed' }
+    if ($args -contains 'diff' -and $env:TEST_SCENARIO -eq 'source_mismatch') { return 'M src/file.py' }
+}
+function New-UacpOwnedDirectory { $global:events.Add('provision') }
+function Write-UacpJson { }
+function Wait-UacpFourCaseReport { return @{phase='closed'} }
+function Start-UacpService { $global:events.Add('service'); throw 'fixture service boundary' }
+$failure=''
+try {
+    . ([scriptblock]::Create($prefix))
+    . ([scriptblock]::Create($provision.Extent.Text))
+    if ($FourCaseReproduction) {
+        . ([scriptblock]::Create($branch.Clauses[0].Item2.Statements[0].Extent.Text))
+    } else {
+        $start=@($branch.ElseClause.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.CommandAst] -and
+            $node.GetCommandName() -eq 'Start-UacpService' -and
+            $node.Extent.Text -like '*UACPAuthority*'
+        },$true))[0]
+        if ($null -eq $start) { throw 'Acceptance service start missing' }
+        . ([scriptblock]::Create($start.Extent.Text))
+    }
+} catch { $failure=$_.Exception.Message }
+@{events=@($global:events);failure=$failure;source_guard=$Script:SourceContract.source_guard} | ConvertTo-Json -Compress
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "TEST_MODE": mode, "TEST_SCENARIO": scenario},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    evidence = json.loads(result.stdout)
+    if scenario == "valid":
+        assert evidence["source_guard"] == "pass"
+        assert evidence["events"] == ["admission", "provision", "provision", "provision", "provision", "service"]
+        assert "fixture service boundary" in evidence["failure"]
+    else:
+        assert evidence["events"] == ["admission"]
+        assert evidence["failure"]
 
 
 def _credential_launch_fixture(

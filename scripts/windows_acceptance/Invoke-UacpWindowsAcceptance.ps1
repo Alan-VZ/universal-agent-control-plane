@@ -12,7 +12,8 @@ param(
     [Parameter(Mandatory = $true)][string]$ReviewedSha,
     [Parameter(Mandatory = $true)][string]$FixtureResult,
     [bool]$AuthorizeRunnerProvisioning = $false,
-    [Parameter(Mandatory = $true)][string]$EvidenceRoot
+    [Parameter(Mandatory = $true)][string]$EvidenceRoot,
+    [switch]$FourCaseReproduction
 )
 
 Set-StrictMode -Version Latest
@@ -37,6 +38,8 @@ $Script:TracePath = $null
 $Script:EvidenceInitialized = $false
 $Script:AdmissionPassed = $false
 $Script:EvidenceInitializationError = $null
+$Script:FourCaseReport = $null
+$Script:FourCaseExitWitness = $null
 $Script:SetupDiagnostic = [ordered]@{
     phase = 'not_started'
     coordinator_identity = $null
@@ -349,6 +352,29 @@ public static class UacpAcceptanceNative {
         public bool Wait(int milliseconds) { return WaitForSingleObject(handle,(uint)milliseconds)==0; }
         public void Dispose() { if(handle!=IntPtr.Zero) { CloseHandle(handle); handle=IntPtr.Zero; } }
     }
+    public sealed class ExitWitness : IDisposable {
+        IntPtr handle;
+        public readonly int pid;
+        internal ExitWitness(IntPtr handle,int pid) { this.handle=handle; this.pid=pid; }
+        public uint Wait(int milliseconds) {
+            if(handle==IntPtr.Zero) throw new InvalidOperationException("Exit witness already closed");
+            uint result=WaitForSingleObject(handle,(uint)milliseconds);
+            if(result==0xffffffff) Error("WaitForSingleObject service exit");
+            return result;
+        }
+        public void Dispose() {
+            if(handle!=IntPtr.Zero) {
+                CloseHandle(handle);
+                handle=IntPtr.Zero;
+            }
+        }
+    }
+    public static ExitWitness WatchProcessExit(int pid) {
+        if(pid<=0) throw new ArgumentOutOfRangeException("pid");
+        IntPtr handle=OpenProcess(0x100000,false,pid);
+        if(handle==IntPtr.Zero) Error("OpenProcess service exit witness");
+        return new ExitWitness(handle,pid);
+    }
     static void Error(string api) { throw new Win32Exception(Marshal.GetLastWin32Error(),api); }
     [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
     static extern bool CreateProcessWithLogonW(string user,string domain,IntPtr password,uint logonFlags,
@@ -438,13 +464,13 @@ public static class UacpAcceptanceNative {
             return TokenSnapshot(token,pid==0 ? System.Diagnostics.Process.GetCurrentProcess().Id : pid);
         } finally { if(token!=IntPtr.Zero) CloseHandle(token); if(pid!=0) CloseHandle(process); }
     }
-    static Exception CleanupFailedChild(Child child,Exception original) {
+    static Exception CleanupFailedChild(Child child,Exception original,bool allowTermination=true) {
         child.MarkLaunchFailed();
         bool alive=false,known=false;
         try {
             alive=child.Alive();
             known=true;
-            if(alive) {
+            if(alive && allowTermination) {
                 try { child.Terminate(); }
                 catch { }
             }
@@ -474,7 +500,7 @@ public static class UacpAcceptanceNative {
             throw new InvalidOperationException("Suspended credential child holds SeDebugPrivilege");
     }
     static Child CompleteLaunch(
-        PROCESS_INFORMATION information,int pid,string expectedSid,IChildNative native
+        PROCESS_INFORMATION information,int pid,string expectedSid,IChildNative native,bool allowTermination=true
     ) {
         Child child=new Child(native,information.process,information.thread,pid);
         try {
@@ -482,7 +508,7 @@ public static class UacpAcceptanceNative {
             if(expectedSid!=null) VerifyCredentialChild(child.token,expectedSid);
             return child;
         } catch(Exception original) {
-            throw CleanupFailedChild(child,original);
+            throw CleanupFailedChild(child,original,allowTermination);
         }
     }
     static Child LaunchWithToken(IntPtr token,string executable,string arguments,string directory,string[] environment) {
@@ -500,6 +526,12 @@ public static class UacpAcceptanceNative {
         string user,string expectedSid,IntPtr password,string executable,string arguments,
         string directory,string[] environment
     ) {
+        return Credential(user,expectedSid,password,executable,arguments,directory,environment,true);
+    }
+    public static Child Credential(
+        string user,string expectedSid,IntPtr password,string executable,string arguments,
+        string directory,string[] environment,bool allowTermination
+    ) {
         string block=String.Join("\0",environment)+"\0";
         IntPtr env=Marshal.StringToHGlobalUni(block);
         STARTUPINFO startup=new STARTUPINFO(); startup.cb=Marshal.SizeOf(typeof(STARTUPINFO)); startup.desktop="";
@@ -509,7 +541,7 @@ public static class UacpAcceptanceNative {
                 0x08000404,env,directory,ref startup,out information)) Error("CreateProcessWithLogonW");
         } finally { Marshal.FreeHGlobal(env); }
         return CompleteLaunch(
-            information,(int)information.pid,expectedSid,new NativeChildOperations()
+            information,(int)information.pid,expectedSid,new NativeChildOperations(),allowTermination
         );
     }
     public static Child ServiceToken(int pid,string executable,string arguments,string directory,string[] environment) {
@@ -524,19 +556,24 @@ public static class UacpAcceptanceNative {
     public static ChildLaunchFixtureResult ExerciseCredentialLaunch(
         ChildNativeOutcomes outcomes,string expectedSid
     ) {
+        return ExerciseCredentialLaunch(outcomes,expectedSid,true);
+    }
+    public static ChildLaunchFixtureResult ExerciseCredentialLaunch(
+        ChildNativeOutcomes outcomes,string expectedSid,bool allowTermination
+    ) {
         PROCESS_INFORMATION information=new PROCESS_INFORMATION {
             process=new IntPtr(101),thread=new IntPtr(202),pid=424242,tid=424243
         };
         ChildLaunchFixtureResult result=new ChildLaunchFixtureResult();
         try {
-            result.child=CompleteLaunch(information,(int)information.pid,expectedSid,outcomes);
+            result.child=CompleteLaunch(information,(int)information.pid,expectedSid,outcomes,allowTermination);
             result.child.VerifyAndResume(expectedSid);
         } catch(Exception error) {
             result.error=error;
             ChildLaunchException launchError=error as ChildLaunchException;
             if(launchError!=null) result.child=launchError.child;
             else if(result.child!=null) {
-                try { throw CleanupFailedChild(result.child,error); }
+                try { throw CleanupFailedChild(result.child,error,allowTermination); }
                 catch(Exception cleanupError) {
                     result.error=cleanupError;
                     result.child=((ChildLaunchException)cleanupError).child;
@@ -1337,9 +1374,15 @@ function Start-UacpProbe {
             $credential = $Script:Credentials[$Role]
             $buffer = [System.Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($credential.Password)
             try {
-                $child = [UacpAcceptanceNative]::Credential(
-                    $credential.UserName, $Script:Identities[$Role],
-                    $buffer, $Script:Python, $arguments, $scratch, $environment)
+                if ($FourCaseReproduction) {
+                    $child = [UacpAcceptanceNative]::Credential(
+                        $credential.UserName, $Script:Identities[$Role],
+                        $buffer, $Script:Python, $arguments, $scratch, $environment, $false)
+                } else {
+                    $child = [UacpAcceptanceNative]::Credential(
+                        $credential.UserName, $Script:Identities[$Role],
+                        $buffer, $Script:Python, $arguments, $scratch, $environment)
+                }
             } finally {
                 [System.Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($buffer)
             }
@@ -1675,12 +1718,15 @@ function Start-UacpService {
 function Stop-UacpService {
     <#.SYNOPSIS Stops an owned service without forceful termination. #>
     [CmdletBinding(SupportsShouldProcess)]
-    param([Parameter(Mandatory = $true)][string]$Name)
+    param([Parameter(Mandatory = $true)][string]$Name, [switch]$NonBlockingStop)
     if ($PSCmdlet.ShouldProcess($Name, 'Stop owned service gracefully')) {
         $deadline = [DateTime]::UtcNow.AddSeconds(30)
         $oldPid = [UacpAcceptanceNative]::State($Name).pid
         $service = Get-Service -Name $Name -ErrorAction Stop
-        if ($service.Status -ne 'Stopped') { Stop-Service -Name $Name -ErrorAction Stop }
+        if ($service.Status -ne 'Stopped') {
+            if ($NonBlockingStop) { Stop-Service -Name $Name -NoWait -ErrorAction Stop }
+            else { Stop-Service -Name $Name -ErrorAction Stop }
+        }
         $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
         if ([UacpAcceptanceNative]::State($Name).state -ne 1) { throw 'SCM stop not confirmed' }
         while ($oldPid -ne 0 -and (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {
@@ -1864,6 +1910,195 @@ function Invoke-UacpControlledCase {
     Write-UacpJson -Path $Script:AuthorityControl -Value @{ case_id = 'idle' }
 }
 
+function Get-UacpFourCaseProblems {
+    <#.SYNOPSIS Checks evidence completeness without predicting open outcomes. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][hashtable]$Report,
+          [Parameter(Mandatory = $true)][hashtable]$Cleanup)
+    $problems = @()
+    if ($Report.errors.Count -gt 0 -or $Cleanup.errors.Count -gt 0 -or $Script:ForcedTermination) {
+        $problems += 'Diagnostic or cleanup errors'
+    }
+    if ($null -eq $Report.server_final -or $null -eq $Report.server_ready) {
+        return @($problems + 'Missing service evidence')
+    }
+    $server = $Report.server_final
+    if (-not $Cleanup.ContainsKey('diagnostic_service_exit') -or
+        $null -eq $Cleanup.diagnostic_service_exit -or
+        $Cleanup.diagnostic_service_exit.status -ne 'exited' -or
+        $Cleanup.diagnostic_service_exit.pid -ne $Report.service_state.pid -or
+        $Cleanup.diagnostic_service_exit.handle_close -ne 'closed') {
+        $problems += 'Diagnostic service process exit is not independently confirmed'
+    }
+    if ($server.phase -ne 'closed' -or @($server.errors).Count -gt 0 -or
+        $server.token.sid -ne $Report.identities.authority -or
+        $server.token.pid -ne $Report.service_state.pid -or $Report.service_state.state -ne 4) {
+        $problems += 'Service identity, state, or finalization invalid'
+    }
+    if ($Report.identities.consumer -eq $Report.identities.unconfigured -or
+        @($server.cases).Count -ne 4 -or @($Report.clients).Count -ne 2) {
+        $problems += 'Case count or client identities invalid'
+    }
+    foreach ($spec in $Report.cases) {
+        $matches = @($server.cases | Where-Object { $_.case -eq $spec.case })
+        if ($matches.Count -ne 1) { $problems += "$($spec.case): missing server"; continue }
+        $item = $matches[0]
+        $serverArgs = $item.create_named_pipe_arguments
+        if ($item.create.status -ne 'created' -or $item.connect.status -ne 'pending_or_connected' -or
+            $item.security_object_type -ne 1 -or $item.dacl.status -ne 'observed' -or
+            $item.label.status -notin @('observed', 'unavailable') -or
+            $serverArgs.name -ne $spec.pipe_name -or $serverArgs.open_mode -ne 0x40080003 -or
+            $serverArgs.pipe_mode -ne 8 -or $serverArgs.max_instances -ne 1 -or
+            $serverArgs.in_buffer_size -ne 65536 -or $serverArgs.out_buffer_size -ne 65536 -or
+            $serverArgs.default_timeout -ne 5000 -or $serverArgs.inherit_handle -ne $false -or
+            @($item.close | Where-Object { $_.status -eq 'closed' }).Count -ne 2 -or
+            @($item.close | Where-Object { $_.status -ne 'closed' }).Count -gt 0) {
+            $problems += "$($spec.case): incomplete server evidence"
+        }
+        if ($item.dacl.status -eq 'observed') {
+            $aces = @($item.dacl.aces)
+            $service = @($aces | Where-Object { $_.type -eq 0 -and $_.sid -eq $Report.identities.authority -and $_.mask -eq 0x1F01FF })
+            $consumer = @($aces | Where-Object { $_.type -eq 0 -and $_.sid -eq $Report.identities.consumer -and $_.mask -eq $spec.allow_mask })
+            if ($aces.Count -ne 2 -or $service.Count -ne 1 -or $consumer.Count -ne 1) {
+                $problems += "$($spec.case): observed DACL differs from intended ACEs"
+            }
+        }
+        $clients = @($Report.clients | Where-Object { $_.role -eq $spec.role })
+        if ($clients.Count -ne 1) { $problems += "$($spec.case): missing client"; continue }
+        $client = $clients[0]
+        $attempts = @($client.diagnostic.attempts | Where-Object { $_.case -eq $spec.case })
+        if (-not $client.diagnostic.identity_matches -or $client.token.sid -ne $Report.identities[$spec.role] -or
+            $attempts.Count -ne 1) { $problems += "$($spec.case): client identity or attempt invalid"; continue }
+        $attempt = $attempts[0]
+        $clientArgs = $attempt.createfile_arguments
+        if ($attempt.readiness.status -ne 'ready' -or $attempt.open.status -notin @('opened', 'failed') -or
+            ($attempt.open.status -eq 'opened' -and $attempt.close.status -ne 'closed') -or
+            $clientArgs.name -ne $spec.pipe_name -or $clientArgs.desired_access -ne $spec.request_mask -or
+            $clientArgs.share_mode -ne 0 -or $null -ne $clientArgs.security_attributes -or
+            $clientArgs.creation_disposition -ne 3 -or $clientArgs.flags -ne 0x40000000 -or
+            $null -ne $clientArgs.template_handle -or $attempt.bytes_sent -ne 0) {
+            $problems += "$($spec.case): incomplete client evidence"
+        }
+    }
+    return $problems
+}
+
+function Complete-UacpFourCaseExitWitness {
+    <#.SYNOPSIS Records bounded exit confirmation and closure of the retained process handle. #>
+    [CmdletBinding()]
+    param([AllowNull()][object]$Witness, [int]$ExpectedPid)
+    $result = @{
+        pid = $ExpectedPid; access = 0x100000; acquired = ($null -ne $Witness)
+        status = 'not_confirmed'; wait_milliseconds = 30000; wait_result = $null
+        handle_close = 'not_acquired'; errors = @()
+    }
+    if ($null -eq $Witness) { return $result }
+    try {
+        if ($Witness.pid -ne $ExpectedPid -or $ExpectedPid -le 0) { throw 'Exit witness PID mismatch' }
+        $result.wait_result = $Witness.Wait(30000)
+        if ($result.wait_result -eq 0) { $result.status = 'exited' }
+        else { $result.errors += 'Process exit wait returned ' + $result.wait_result }
+    } catch {
+        $result.errors += $_.Exception.ToString()
+    } finally {
+        try { $Witness.Dispose(); $result.handle_close = 'closed' }
+        catch { $result.handle_close = 'failed'; $result.errors += $_.Exception.ToString() }
+    }
+    return $result
+}
+
+function Wait-UacpFourCaseReport {
+    <#.SYNOPSIS Waits for the diagnostic service's bounded ready or closed report. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Path,
+          [Parameter(Mandatory = $true)][string]$Phase)
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if (Test-Path -LiteralPath $Path -PathType Leaf) {
+            $report = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json
+            if ($report.phase -eq $Phase) { return $report }
+            if ($Phase -eq 'ready' -and $report.phase -eq 'closed') {
+                throw ('Diagnostic service closed before readiness: ' + ($report | ConvertTo-Json -Depth 20 -Compress))
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "Diagnostic service did not reach phase $Phase within 30 seconds"
+}
+
+function Invoke-UacpFourCaseReproduction {
+    <#.SYNOPSIS Runs only the four no-payload diagnostic cases under existing identities. #>
+    [CmdletBinding()]
+    param()
+    $specs = @(
+        @{ case = 'A'; role = 'consumer'; allow_mask = 0x100003; request_mask = 0x100003 },
+        @{ case = 'B'; role = 'consumer'; allow_mask = 0x100083; request_mask = 0x100003 },
+        @{ case = 'C'; role = 'consumer'; allow_mask = 0x100083; request_mask = 0x100083 },
+        @{ case = 'D'; role = 'unconfigured'; allow_mask = 0x100083; request_mask = 0x100003 }
+    )
+    foreach ($spec in $specs) {
+        $spec.pipe_name = '\\.\pipe\UACP.FourCase.' + $Script:Nonce + '.' + $spec.case + '.' + [Guid]::NewGuid().ToString('N')
+    }
+    $control = Join-Path $Script:PlanRoot 'four-case-control.json'
+    $output = Join-Path (Join-Path $Script:ScratchRoot 'authority') 'four-case-server.json'
+    $Script:FourCaseReport = @{
+        kind = 'four-case-reproduction'; acceptance_verdict = 'not evaluated'
+        status = 'incomplete'; hypotheses = 'Outcomes are observations, not predetermined verdicts.'
+        identities = $Script:Identities; cases = $specs; server_ready = $null
+        server_final = $null; clients = @(); errors = @()
+    }
+    $failure = $null
+    try {
+        Write-UacpJson -Path $control -Value @{
+            action = 'run'; service_sid = $Script:Identities.authority
+            consumer_sid = $Script:Identities.consumer; cases = $specs
+        }
+        $command = '"' + $Script:Python + '" -I -B "' + (Join-Path $Script:HelperRoot 'native_service_host.py') +
+            '" pipe_reproduction --control "' + $control + '" --output "' + $output + '"'
+        [UacpAcceptanceNative]::Configure('UACPAuthority', $command)
+        $state = Start-UacpService -Name UACPAuthority
+        $Script:FourCaseReport.service_state = $state
+        $Script:FourCaseExitWitness = [UacpAcceptanceNative]::WatchProcessExit([int]$state.pid)
+        $witnessState = [UacpAcceptanceNative]::State('UACPAuthority')
+        if ($witnessState.pid -ne $state.pid -or $witnessState.state -ne 4) {
+            throw 'Service PID or state changed while acquiring the exit witness'
+        }
+        $ready = Wait-UacpFourCaseReport -Path $output -Phase 'ready'
+        $Script:FourCaseReport.server_ready = $ready
+        Write-UacpJson -Path (Join-Path $EvidenceRoot 'four-case-report.json') -Value $Script:FourCaseReport
+        if ($ready.token.sid -ne $Script:Identities.authority -or $ready.token.pid -ne $state.pid) {
+            throw 'Diagnostic service identity or PID mismatch'
+        }
+        foreach ($role in @('consumer', 'unconfigured')) {
+            $selected = @($specs | Where-Object { $_.role -eq $role })
+            $result = Invoke-UacpProbe -Role $role -Plan @{
+                action = 'four_case_reproduction'; cases = $selected
+                expected_sid = $Script:Identities[$role]
+                progress_path = Join-Path (Join-Path $Script:ScratchRoot $role) 'four-case-progress.json'
+            }
+            $Script:FourCaseReport.clients += @{ role = $role; token = $result.token; diagnostic = $result.data.diagnostic }
+            Write-UacpJson -Path (Join-Path $EvidenceRoot 'four-case-report.json') -Value $Script:FourCaseReport
+        }
+    } catch {
+        $failure = $_
+        $Script:FourCaseReport.errors += $_.Exception.ToString()
+    } finally {
+        try {
+            Write-UacpJson -Path $control -Value @{ action = 'release' }
+            $Script:FourCaseReport.server_final = Wait-UacpFourCaseReport -Path $output -Phase 'closed'
+        } catch {
+            $Script:FourCaseReport.errors += ('Server release or final evidence failed: ' + $_.Exception.ToString())
+        }
+        try { Write-UacpJson -Path (Join-Path $EvidenceRoot 'four-case-report.json') -Value $Script:FourCaseReport }
+        catch {
+            $Script:FourCaseReport.errors += ('Diagnostic evidence retention failed: ' + $_.Exception.ToString())
+            if ($null -eq $failure) { $failure = $_ }
+        }
+    }
+    if ($null -ne $failure) { throw $failure }
+    if ($Script:FourCaseReport.errors.Count -gt 0) { throw 'Diagnostic release or evidence retention failed' }
+}
+
 try {
     Test-UacpExecutionAdmission -ReviewedSha $ReviewedSha -EvidenceRoot $EvidenceRoot
     Initialize-UacpEvidenceRoot -Path $EvidenceRoot
@@ -1943,7 +2178,7 @@ try {
     Invoke-UacpPython -Interpreter $Script:Python -Arguments @('-I', '-B', '-m', 'pip', 'check') | Out-Null
     $Script:HelperRoot = Join-Path $Script:InstallRoot 'acceptance'
     New-Item -ItemType Directory -Path $Script:HelperRoot -ErrorAction Stop | Out-Null
-    foreach ($helper in @('native_probe.py', 'native_service_host.py', 'acceptance_assertions.py')) {
+    foreach ($helper in @('native_probe.py', 'native_service_host.py', 'acceptance_assertions.py', 'pipe_reproduction.py')) {
         Copy-Item -LiteralPath (Join-Path $Script:RepositoryRoot ('tests\windows_acceptance\' + $helper)) -Destination $Script:HelperRoot -ErrorAction Stop
     }
     $Script:PlanRoot = Join-Path $Script:InstallRoot 'plans'
@@ -1985,6 +2220,7 @@ try {
     Set-UacpProtection -Path $Script:StateRoot -Sddl $stateAcl
     New-Item -ItemType Directory -Path (Join-Path $Script:StateRoot 'inventories') -ErrorAction Stop | Out-Null
     Set-UacpProtection -Path (Join-Path $Script:StateRoot 'inventories') -Sddl ('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;' + $Script:Identities.authority + ')')
+    if (-not $FourCaseReproduction) {
     $installation = Get-UacpAdministrativeProbe -Action snapshot
     $Script:SourceBefore = $installation.source
     $expectedSourceCode = 'import hashlib,json,pathlib,sys; root=pathlib.Path(sys.argv[1]); print(json.dumps({str(p.relative_to(root)).replace("\\","/"):hashlib.sha256(p.read_bytes().replace(b"\r\n",b"\n")).hexdigest() for p in sorted(root.rglob("*.py"))}))'
@@ -2004,7 +2240,11 @@ try {
         $descriptors += @{ path = $path; owner_sid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; sddl = $acl.Sddl }
     }
     Add-UacpObservation -Id P01-install -Passed ([bool]$installation.preflight.ready -and $sourceMatches -and $installation.source.version.StartsWith('3.12.10')) -Proof @{ source = $installation.source; deployment = @{ preflight = $installation.preflight; owners_dacls = $descriptors; expected_source = $expectedSource; approved_source = $approvedSource; wheel_sha256 = $projectHash; configuration = $config; image = $env:ImageVersion; coordinator_token = $coordinator }; source_contract = $Script:SourceContract }
+    }
     foreach ($credential in $Script:Credentials.Values) { Enable-LocalUser -Name $credential.UserName -ErrorAction Stop }
+    if ($FourCaseReproduction) {
+        Invoke-UacpFourCaseReproduction
+    } else {
     $Script:SetupDiagnostic.phase = 'authority_service_owned_query_setup'
     $Script:ActiveAssertion = 'native_query_setup'
     $serviceEvidencePath = Join-Path $Script:StateRoot 'authority-query-setup.json'
@@ -2178,6 +2418,7 @@ try {
     Invoke-UacpControlledCase -Id N01-fallback -Mode fallback -CandidateId $candidateId -HealthCandidate $small.data.candidate_id
     $sourceAfter = Get-UacpAdministrativeProbe -Action snapshot
     if (($sourceAfter.source.files | ConvertTo-Json -Compress -Depth 5) -cne ($Script:SourceBefore.files | ConvertTo-Json -Compress -Depth 5)) { throw 'Production installed source changed during tests' }
+    }
 }
 catch {
     $message = $_.Exception.Message
@@ -2200,7 +2441,7 @@ catch {
 }
 finally {
     $cleanup = @{ services = @(); processes = @(); resources = @(); errors = @(); service_errors = @(); process_errors = @(); resource_errors = @() }
-    if ($Script:AdmissionPassed -and $Script:EvidenceInitialized) {
+    if ($Script:AdmissionPassed -and $Script:EvidenceInitialized -and -not $FourCaseReproduction) {
         $originalError = if ($Script:Journal.errors.Count -gt 0) {
             [string]$Script:Journal.errors[-1]
         } else {
@@ -2232,8 +2473,22 @@ finally {
     }
     foreach ($entry in $Script:Journal.services) {
         if ($entry.created) {
-            try { $cleanup.services += (Stop-UacpService -Name $entry.name) }
+            try { $cleanup.services += (Stop-UacpService -Name $entry.name -NonBlockingStop:$FourCaseReproduction) }
             catch { $cleanup.service_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
+        }
+    }
+    if ($FourCaseReproduction) {
+        $witnessPid = 0
+        if ($null -ne $Script:FourCaseReport -and $Script:FourCaseReport.ContainsKey('service_state')) {
+            $witnessPid = [int]$Script:FourCaseReport.service_state.pid
+        }
+        $cleanup.diagnostic_service_exit = Complete-UacpFourCaseExitWitness `
+            -Witness $Script:FourCaseExitWitness -ExpectedPid $witnessPid
+        if ($cleanup.diagnostic_service_exit.status -ne 'exited' -or
+            $cleanup.diagnostic_service_exit.handle_close -ne 'closed') {
+            $message = 'Diagnostic service process exit witness was not confirmed and closed'
+            $cleanup.service_errors += $message; $cleanup.errors += $message
+            Write-Warning $message
         }
     }
     foreach ($child in $Script:Launches) {
@@ -2243,12 +2498,13 @@ finally {
                 $stateBefore = $child.CleanupState
                 try {
                     if (-not $stateBefore.launchFailed) { $child.Wait(30000) | Out-Null }
+                    elseif ($FourCaseReproduction) { throw 'Diagnostic child launch failed; process retained without forced termination' }
                     else { $child.Terminate(); $Script:ForcedTermination = $true }
                 } catch {
                     $cleanup.process_errors += $_.Exception.Message
                     $cleanup.errors += $_.Exception.Message
                     Write-Warning $_.Exception.Message
-                    if ($stateBefore.launchFailed) { throw }
+                    if ($stateBefore.launchFailed -or $FourCaseReproduction) { throw }
                     try {
                         $child.Terminate()
                         $Script:ForcedTermination = $true
@@ -2281,8 +2537,39 @@ finally {
         try { $gate.Dispose() }
         catch { $cleanup.process_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
     }
+    if ($FourCaseReproduction -and $null -ne $Script:FourCaseReport -and $Script:ScratchRoot) {
+        $Script:FourCaseReport.progress = @()
+        foreach ($role in @('consumer', 'unconfigured')) {
+            $path = Join-Path (Join-Path $Script:ScratchRoot $role) 'four-case-progress.json'
+            if (Test-Path -LiteralPath $path -PathType Leaf) {
+                try {
+                    $progress = Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json
+                    $Script:FourCaseReport.progress += @{ role = $role; diagnostic = $progress }
+                } catch {
+                    $message = 'Diagnostic progress retention failed for ' + $role + ': ' + $_.Exception.Message
+                    $cleanup.errors += $message; $cleanup.resource_errors += $message; Write-Warning $message
+                }
+            }
+        }
+    }
+    $retainOwnedResources = $false
+    if ($FourCaseReproduction) {
+        $exit = $cleanup.diagnostic_service_exit
+        $retainOwnedResources = ($exit.status -ne 'exited' -or $exit.pid -ne $witnessPid -or
+            $exit.handle_close -ne 'closed' -or @($cleanup.processes | Where-Object { -not $_.exited }).Count -gt 0)
+        if ($retainOwnedResources) {
+            $message = 'Run-owned services, accounts, and roots retained because diagnostic process exit is unconfirmed'
+            $cleanup.resource_errors += $message; $cleanup.errors += $message; Write-Warning $message
+        }
+    }
     foreach ($entry in $Script:Journal.services) {
         if ($entry.created) {
+            if ($retainOwnedResources) {
+                $role = if ($entry.name -eq 'UACPAuthority') { 'authority' } else { 'validator' }
+                $cleanup.resources += @{ service = $entry.name; sid = $Script:Identities[$role]; created = $true;
+                    disposition = 'retained'; reason = 'diagnostic_process_exit_unconfirmed' }
+                continue
+            }
             try {
                 [UacpAcceptanceNative]::Remove($entry.name)
                 $end = [DateTime]::UtcNow.AddSeconds(30)
@@ -2295,6 +2582,11 @@ finally {
     }
     foreach ($entry in $Script:Journal.users) {
         if ($entry.created) {
+            if ($retainOwnedResources) {
+                $cleanup.resources += @{ name = $entry.name; role = $entry.role; sid = $entry.sid; created = $true;
+                    disposition = 'retained'; reason = 'diagnostic_process_exit_unconfirmed' }
+                continue
+            }
             try {
                 $user = Get-LocalUser -Name $entry.name -ErrorAction Stop
                 if ($user.SID.Value -ne $entry.sid) { throw 'Cleanup account ownership mismatch' }
@@ -2307,6 +2599,11 @@ finally {
     foreach ($credential in $Script:Credentials.Values) { $credential.Password.Dispose() }
     foreach ($entry in @($Script:Journal.roots | Select-Object -Last 4)) {
         if ($entry.created) {
+            if ($retainOwnedResources) {
+                $cleanup.resources += @{ path = $entry.path; created = $true; disposition = 'retained';
+                    reason = 'diagnostic_process_exit_unconfirmed' }
+                continue
+            }
             try {
                 if ($PSCmdlet.ShouldProcess($entry.path, 'Remove verified run-owned location')) {
                     if ((Get-Item -LiteralPath $entry.path -Force -ErrorAction Stop).Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Cleanup root is a reparse point' }
@@ -2319,7 +2616,38 @@ finally {
         }
     }
     if ($Script:AdmissionPassed -and $Script:EvidenceInitialized) {
-        Save-UacpFinalEvidence -Cleanup $cleanup -EvidenceRoot $EvidenceRoot -ReviewedSha $ReviewedSha
+        if ($FourCaseReproduction) {
+            try { Save-UacpJournal }
+            catch {
+                $message = 'Final diagnostic journal retention failed: ' + $_.Exception.Message
+                $Script:Journal.errors += $message; $cleanup.errors += $message; Write-Warning $message
+            }
+            try { Write-UacpJson -Path (Join-Path $EvidenceRoot 'cleanup.json') -Value $cleanup }
+            catch {
+                $message = 'Diagnostic cleanup evidence retention failed: ' + $_.Exception.Message
+                $Script:Journal.errors += $message; $cleanup.errors += $message; Write-Warning $message
+            }
+            try {
+                if ($null -eq $Script:FourCaseReport) {
+                    $Script:FourCaseReport = @{ kind = 'four-case-reproduction'; acceptance_verdict = 'not evaluated'; status = 'incomplete'; errors = @() }
+                }
+                $Script:FourCaseReport.cleanup = $cleanup
+                if ($Script:FourCaseReport.ContainsKey('server_ready')) {
+                    $problems = @(Get-UacpFourCaseProblems -Report $Script:FourCaseReport -Cleanup $cleanup)
+                    if ($Script:Journal.errors.Count -gt 0) { $problems += 'Coordinator journal errors' }
+                    $Script:FourCaseReport.validation_errors = $problems
+                    if ($problems.Count -eq 0) { $Script:FourCaseReport.status = 'complete' }
+                    else { $Script:Journal.errors += 'Four-case evidence is incomplete' }
+                }
+                $Script:FourCaseReport.journal_errors = $Script:Journal.errors
+                Write-UacpJson -Path (Join-Path $EvidenceRoot 'four-case-report.json') -Value $Script:FourCaseReport
+            } catch {
+                $message = 'Final diagnostic evidence retention failed: ' + $_.Exception.Message
+                $Script:Journal.errors += $message; $cleanup.errors += $message; Write-Warning $message
+            }
+        } else {
+            Save-UacpFinalEvidence -Cleanup $cleanup -EvidenceRoot $EvidenceRoot -ReviewedSha $ReviewedSha
+        }
     } elseif ($Script:AdmissionPassed -and -not $Script:EvidenceInitialized) {
         if (-not [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
             $initFailure = Join-Path $env:RUNNER_TEMP 'uacp-evidence-initialization-failure.json'

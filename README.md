@@ -136,6 +136,9 @@ The [disposable Windows acceptance guide](docs/UACP_WINDOWS_ACCEPTANCE.md)
 describes a same-commit reusable workflow, real-account provisioning coordinator,
 native probes, controlled test-only SCM hosts, hashed dependency lock and mandatory
 evidence validator. Ordinary CI remains the default and never provisions services.
+An independently selected [four-case pipe reproduction](docs/UACP_WINDOWS_ACCEPTANCE.md#four-case-pipe-reproduction)
+reuses the runner harness, requires a separately authorized manual dispatch and
+passing fixtures, and does not produce a deployment-acceptance verdict.
 The published infrastructure passed ordinary CI; earlier native attempts failed
 during journal/publication setup. The latest separately authorized attempt is
 documented below.

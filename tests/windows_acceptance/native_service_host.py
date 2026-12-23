@@ -130,7 +130,7 @@ class Observer:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Test-only native SCM hosts, never a production replacement")
-    parser.add_argument("role", choices=("authority", "validator"))
+    parser.add_argument("role", choices=("authority", "validator", "pipe_reproduction"))
     parser.add_argument("--control", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
@@ -144,6 +144,74 @@ def main() -> None:
     import win32serviceutil
     sys.path.insert(0, str(Path(__file__).parent))
     from native_probe import _token, perform
+
+    if args.role == "pipe_reproduction":
+        import pipe_reproduction
+
+        class PipeReproductionService(win32serviceutil.ServiceFramework):
+            _svc_name_ = "UACPAuthority"
+            _svc_display_name_ = "UACPAuthority test-only pipe reproduction"
+
+            def __init__(self, arguments: list[str]) -> None:
+                super().__init__(arguments)
+                self.stop = threading.Event()
+
+            def SvcStop(self) -> None:
+                self.ReportServiceStatus(3)
+                self.stop.set()
+
+            def SvcDoRun(self) -> None:
+                native = None
+                report: dict[str, Any] = {
+                    "phase": "starting", "token": None, "cases": [], "errors": [],
+                }
+                resources: list[tuple[dict[str, Any], list[tuple[str, Any]]]] = []
+
+                def publish() -> None:
+                    temporary = args.output.with_suffix(".tmp")
+                    temporary.write_text(json.dumps(report, indent=2), encoding="utf-8")
+                    temporary.replace(args.output)
+
+                try:
+                    native = production.WindowsSecurity()
+                    plan = json.loads(args.control.read_text(encoding="utf-8-sig"))
+                    report["token"] = _token()
+                    if report["token"]["sid"] != plan["service_sid"]:
+                        raise ValueError("Service identity does not match discovered Authority SID")
+                    for case in plan["cases"]:
+                        row, handles = pipe_reproduction.start_server_case(
+                            native, case, plan["service_sid"], plan["consumer_sid"],
+                        )
+                        report["cases"].append(row)
+                        resources.append((row, handles))
+                    report["phase"] = "ready"
+                    publish()
+                    deadline = time.monotonic() + 90
+                    while not self.stop.wait(0.1):
+                        control = json.loads(args.control.read_text(encoding="utf-8-sig"))
+                        if control.get("action") == "release":
+                            break
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("Coordinator release deadline exceeded")
+                except Exception as error:
+                    report["errors"].append(pipe_reproduction.error_record(error))
+                finally:
+                    deferred = []
+                    if native is not None:
+                        for row, handles in resources:
+                            if not pipe_reproduction.close_server_case(native, row, handles):
+                                deferred.append((row, handles))
+                    report["phase"] = "closed"
+                    try:
+                        publish()
+                    finally:
+                        if deferred:
+                            pipe_reproduction.keep_deferred_io(native, deferred, publish)
+
+        servicemanager.Initialize()
+        servicemanager.PrepareToHostSingle(PipeReproductionService)
+        servicemanager.StartServiceCtrlDispatcher()
+        return
 
     class ControlledValidator(win32serviceutil.ServiceFramework):
         _svc_name_ = "UACPValidator"

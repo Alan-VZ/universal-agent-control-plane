@@ -53,7 +53,9 @@ def _native_error(error: BaseException) -> dict[str, Any]:
     }
 
 
-def _wait_for_pipe(native: WindowsSecurity, endpoint: str) -> dict[str, Any]:
+def _wait_for_pipe(
+    native: WindowsSecurity, endpoint: str, api_calls: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     started = time.monotonic()
     deadline = started + (CLIENT_ACCESS_WAIT_MILLISECONDS / 1000)
     transient_errors: list[dict[str, Any]] = []
@@ -74,8 +76,12 @@ def _wait_for_pipe(native: WindowsSecurity, endpoint: str) -> dict[str, Any]:
             }
         wait_milliseconds = max(1, min(250, int(remaining * 1000)))
         calls += 1
+        if api_calls is not None:
+            api_calls.append({"name": endpoint, "timeout_milliseconds": wait_milliseconds})
         try:
             native.pipe.WaitNamedPipe(endpoint, wait_milliseconds)
+            if api_calls is not None:
+                api_calls[-1]["status"] = "ready"
             return {
                 "status": "ready",
                 "timeout_milliseconds": CLIENT_ACCESS_WAIT_MILLISECONDS,
@@ -84,6 +90,8 @@ def _wait_for_pipe(native: WindowsSecurity, endpoint: str) -> dict[str, Any]:
                 "transient_errors": transient_errors,
             }
         except native.types.error as error:
+            if api_calls is not None:
+                api_calls[-1].update({"status": "failed", **_native_error(error)})
             if error.winerror not in {2, 121, 231}:
                 return {
                     "status": "listener_failure",
@@ -98,6 +106,8 @@ def _wait_for_pipe(native: WindowsSecurity, endpoint: str) -> dict[str, Any]:
                 **_native_error(error),
             })
         except (OSError, RuntimeError) as error:
+            if api_calls is not None:
+                api_calls[-1].update({"status": "failed", **_native_error(error)})
             return {
                 "status": "listener_failure",
                 "timeout_milliseconds": CLIENT_ACCESS_WAIT_MILLISECONDS,
@@ -742,6 +752,31 @@ def perform(plan: dict[str, Any]) -> dict[str, Any]:
         native = WindowsSecurity()
         return {
             "diagnostic": client_access_matrix(native, plan["expected_sid"]),
+            "passed": True,
+        }
+    if action == "four_case_reproduction":
+        # Isolated Python omits the protected helper directory from sys.path.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import pipe_reproduction
+
+        progress_path = Path(plan["progress_path"])
+
+        def wait_with_trace(native: WindowsSecurity, endpoint: str) -> dict[str, Any]:
+            calls: list[dict[str, Any]] = []
+            outcome = _wait_for_pipe(native, endpoint, calls)
+            outcome["api_calls"] = calls
+            return outcome
+
+        def save_progress(value: dict[str, Any]) -> None:
+            temporary = progress_path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(value, indent=2), encoding="utf-8")
+            temporary.replace(progress_path)
+
+        return {
+            "diagnostic": pipe_reproduction.run_client(
+                WindowsSecurity(), plan["cases"], plan["expected_sid"], wait_with_trace,
+                save_progress,
+            ),
             "passed": True,
         }
     if action == "review":
