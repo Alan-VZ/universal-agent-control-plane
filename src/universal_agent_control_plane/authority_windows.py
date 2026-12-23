@@ -146,7 +146,7 @@ class _InitialSubmissionDiagnostic:
                         try:
                             entry = self.events.get(timeout=0.1)
                         except Empty:
-                            if self.stopping.is_set():
+                            if self.stopping.is_set() and self.events.empty():
                                 break
                             continue
                         stream.write(json.dumps(entry, ensure_ascii=True) + "\n")
@@ -178,9 +178,18 @@ class _InitialSubmissionDiagnostic:
                 self.dropped += 1
 
     def exception(self, stage: str, exc: BaseException, connection: int) -> None:
-        winerror = getattr(exc, "winerror", None)
+        winerror = None
+        cause: BaseException | None = exc
+        for _ in range(8):
+            if cause is None:
+                break
+            code = getattr(cause, "winerror", None)
+            if isinstance(code, int):
+                winerror = code
+                break
+            cause = cause.__cause__
         self.record("exception", stage=stage, connection=connection, error=type(exc).__name__,
-                    winerror=winerror if isinstance(winerror, int) else None)
+                    winerror=winerror)
 
     def shutdown(self) -> None:
         names = {"_listen_native", "_listen", "read_frame", "_read_exact", "read",

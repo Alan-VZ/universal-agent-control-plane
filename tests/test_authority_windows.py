@@ -107,6 +107,57 @@ def test_initial_submission_diagnostic_reports_drops_and_stop_marker(tmp_path: P
     assert all(entry["event"] != "after_capture" for entry in entries)
 
 
+def test_initial_diagnostic_drains_records_after_stale_empty(tmp_path: Path) -> None:
+    from queue import Empty, Queue
+    import universal_agent_control_plane.authority_windows as windows
+
+    waiting = threading.Event()
+    release = threading.Event()
+
+    class StaleEmptyQueue(Queue):
+        def get(self, *args, **kwargs):
+            if not waiting.is_set():
+                waiting.set()
+                assert release.wait(5)
+                raise Empty
+            return super().get(*args, **kwargs)
+
+    diagnostic = windows._InitialSubmissionDiagnostic()
+    diagnostic.events = StaleEmptyQueue(maxsize=256)
+    diagnostic.start(tmp_path)
+    try:
+        assert waiting.wait(5)
+        diagnostic.shutdown()
+        diagnostic.finish()
+    finally:
+        release.set()
+    assert diagnostic.worker is not None
+    diagnostic.worker.join(5)
+    assert not diagnostic.worker.is_alive()
+    entries = [json.loads(line) for line in (
+        tmp_path / "authority-initial-submission-diagnostic.jsonl"
+    ).read_text(encoding="utf-8").splitlines()]
+    assert "shutdown_requested" in [entry["event"] for entry in entries[:-1]]
+    assert entries[-1] == {"event": "diagnostic_closed", "dropped": 0}
+
+
+def test_initial_diagnostic_preserves_wrapped_windows_error() -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    class WindowsError(OSError):
+        winerror = 109
+
+    diagnostic = windows._InitialSubmissionDiagnostic()
+    underlying = WindowsError("private operating system detail")
+    wrapped = AuthorityError("private wrapped detail")
+    wrapped.__cause__ = underlying
+    diagnostic.exception("authentication", wrapped, 1)
+    record = diagnostic.events.get_nowait()
+    assert record["error"] == "AuthorityError"
+    assert record["winerror"] == 109
+    assert "private" not in json.dumps(record)
+
+
 @pytest.mark.parametrize("role,enabled", [("authority", False), ("authority", True), ("validator", True)])
 def test_initial_submission_diagnostic_is_explicit_and_authority_only(
     monkeypatch: pytest.MonkeyPatch, role: str, enabled: bool,
