@@ -27,7 +27,10 @@ payloads or credentials. Missing files, missing terminal or capture-stop
 records, dropped events, marker errors, and truncated shutdown snapshots are
 reported as incomplete. An incomplete after-stop record or missing pre-stop
 snapshot fails the acceptance evidence checks. A pre-stop snapshot may
-legitimately lack shutdown and terminal records. Events are asynchronous:
+legitimately lack shutdown and terminal records. If the after-stop snapshot
+cannot be retained, the run-owned state root is retained as incomplete cleanup
+to preserve the source evidence, while unrelated resources may be removed.
+Events are asynchronous:
 missing events do not prove a stage was not reached, and diagnostic scheduling
 overhead can affect timing even though the timeouts are unchanged. This
 instrumentation has not established a response fix or a native acceptance

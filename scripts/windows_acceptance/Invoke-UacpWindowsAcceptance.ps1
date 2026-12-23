@@ -23,7 +23,7 @@ $Script:RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Script:InstallRoot = 'C:\Program Files\UACP'
 $Script:StateRoot = 'C:\ProgramData\UACP'
 $Script:HistoricalBaseline = '45e7d67ccd60909dc8bac25924b90845fb152c86'
-$Script:ApprovedSourceRevision = 'dac1729286943a355c0dbabe79850f78d44430ca'
+$Script:ApprovedSourceRevision = '07a09dfd6832f6c661e852de6c5aef9cfb1da9f9'
 $Script:Nonce = [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $Script:Journal = [ordered]@{ roots = @(); users = @(); services = @(); processes = @(); events = @(); errors = @() }
 $Script:Identities = @{}
@@ -2615,7 +2615,7 @@ finally {
             $initialDiagnostic.after_stop = Copy-UacpInitialSubmissionDiagnostic `
                 -StateRoot $Script:StateRoot -EvidenceRoot $EvidenceRoot -Phase 'after-stop'
         } catch {
-            $initialDiagnostic.after_stop = @{ status = 'incomplete'; errors = @($_.Exception.Message) }
+            $initialDiagnostic.after_stop = @{ status = 'incomplete'; retained = $null; errors = @($_.Exception.Message) }
         }
         if ($null -eq $initialDiagnostic.before_stop.retained) {
             $message = 'Initial submission diagnostic pre-stop snapshot was not retained'
@@ -2762,6 +2762,15 @@ finally {
             if ($retainOwnedResources) {
                 $cleanup.resources += @{ path = $entry.path; created = $true; disposition = 'retained';
                     reason = 'process_exit_unconfirmed' }
+                continue
+            }
+            if ($InitialSubmissionDiagnostic -and $Script:AdmissionPassed -and $Script:EvidenceInitialized -and
+                $entry.path -eq $Script:StateRoot -and $null -eq $initialDiagnostic.after_stop.retained) {
+                $message = 'State root retained because the after-stop diagnostic snapshot was not retained'
+                $cleanup.resources += @{ path = $entry.path; created = $true; disposition = 'retained';
+                    reason = 'diagnostic_snapshot_not_retained' }
+                $cleanup.resource_errors += $message; $cleanup.errors += $message
+                Write-Warning $message
                 continue
             }
             try {

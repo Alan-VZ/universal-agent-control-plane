@@ -549,7 +549,7 @@ Complete-UacpFourCaseExitWitness -Witness $witness -ExpectedPid 42 | ConvertTo-J
 
 
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
-@pytest.mark.parametrize("state", ["confirmed", "unconfirmed", "child_alive"])
+@pytest.mark.parametrize("state", ["confirmed", "unconfirmed", "child_alive", "missing_snapshot"])
 @pytest.mark.parametrize("diagnostic", [False, True])
 def test_cleanup_retains_owned_resources_without_exit_confirmation(runtime: str, state: str, diagnostic: bool) -> None:
     executable = shutil.which(runtime)
@@ -578,6 +578,9 @@ $global:deleted=[System.Collections.Generic.List[string]]::new()
 $Script:Journal=@{services=@(@{name='UACPAuthority';created=$true});users=@(@{name='owned-user';role='consumer';sid='user-sid';created=$true});roots=@(@{path='owned-root';created=$true})}
 $Script:Identities=@{authority='service-sid'}
 $Script:Credentials=@{}
+$InitialSubmissionDiagnostic=($env:CASE_STATE -eq 'missing_snapshot')
+$Script:AdmissionPassed=$true; $Script:EvidenceInitialized=$true; $Script:StateRoot='owned-root'
+$initialDiagnostic=@{after_stop=@{retained=$null}}
 $FourCaseReproduction=($env:DIAGNOSTIC -eq 'true'); $witnessPid=42
 $cleanup=@{resources=@();errors=@();service_errors=@();resource_errors=@();processes=@();diagnostic_service_exit=@{pid=42;status='exited';handle_close='closed'}}
 if ($env:CASE_STATE -eq 'unconfirmed') {
@@ -614,6 +617,11 @@ Invoke-CleanupFixture -Confirm:$false
     if state == "confirmed":
         assert sorted(evidence["deleted"]) == ["root", "service:UACPAuthority", "user"]
         assert not evidence["errors"]
+    elif state == "missing_snapshot":
+        assert sorted(evidence["deleted"]) == ["service:UACPAuthority", "user"]
+        retained = [item for item in evidence["resources"] if item.get("path") == "owned-root"]
+        assert retained[0]["reason"] == "diagnostic_snapshot_not_retained"
+        assert evidence["errors"]
     else:
         assert evidence["deleted"] == []
         assert evidence["errors"]
