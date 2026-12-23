@@ -985,17 +985,12 @@ service record contains `evidence_retention: passed` only when the atomic
 replacement completes; a replacement failure is returned separately and is not
 described as successfully retained evidence.
 
-This observation is especially relevant to the unresolved consumer connection
-denial on `\\.\pipe\UACP.Authority.Submission.v1`: the intended consumer ACE and
-requested access are reported as `0x100003`, but the native run did not retain
-the live pipe descriptor. This patch adds evidence only; it does not apply a
-Medium label or any other permission adjustment.
-
-This diagnostic is a production `src/` change because the Authority-owned pipe
-listener performs the observation. The approved production-source pin remains
-unchanged during local review. A reviewed production commit must be established
-before any later pin update; the tested merge SHA is not substituted for that
-approved revision.
+The configured-client pipe ACE now includes `FILE_READ_ATTRIBUTES`, making its
+mask `0x100083`; the client request remains `0x100003`. The four-case run
+`51215944354` observed denial with the former ACE and successful opens with the
+new ACE for the configured consumer, while the unconfigured user was denied.
+Its DACL readback failed, so that run is incomplete and is not production
+acceptance. This correction still requires full native acceptance.
 
 The client-open diagnostic runs one bounded no-request matrix before the ordinary
 P05 production submission check. It tests exactly `0x1`, `0x2`, `0x3` and the real
@@ -1038,8 +1033,8 @@ same way. Service context is valid only when the nonzero Authority PID is
 unchanged and state 4 (`SERVICE_RUNNING`) is observed both before and after the
 matrix.
 
-This client-open experiment is probe/coordinator-only. It does not change
-production `src/`, workflow, validator, pin, DACL, label, access mask, identity
+The client-open experiment was probe/coordinator-only: it did not itself change
+production source, workflow, validator, pin, DACL, label, access mask, identity
 or privilege. Server-side `GetNamedPipeClientProcessId` is not required to
 interpret denied opens and is deferred unless a later successful connection has
 a specific identity-binding ambiguity.
@@ -1063,8 +1058,12 @@ configured-consumer SIDs:
 A/B/C use one consumer process; D uses a separate verified standard-user
 process. Each pipe also has the same `0x1F01FF` Authority service ACE.
 The host queries the live DACL and mandatory label independently using
-`SE_FILE_OBJECT`; a missing returned label is recorded as unavailable, not
-proof that no label applies. No label or privilege is added. Each client waits
+`SE_KERNEL_OBJECT`, matching the production observation that successfully
+read back a pipe DACL in native run `50976349864`. The earlier four-case run
+used `SE_FILE_OBJECT` and received error 87 for DACL readback; the corrected
+four-case readback has not been native-tested. A missing returned label is
+recorded as unavailable, not proof that no label applies. No label or privilege
+is added. Each client waits
 for readiness with the existing bounded helper, calls `CreateFile` at most once,
 sends no payload, and closes any acquired handle. The server closes its
 handles after the clients; cancellation waits are bounded. The report retains

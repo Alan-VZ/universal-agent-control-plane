@@ -131,7 +131,7 @@ def server_native(label_error: bool = False) -> SimpleNamespace:
 
 
 @pytest.mark.parametrize("case,role,allow,request_mask", CASES)
-def test_server_grants_only_discovered_service_and_consumer_and_queries_file_security(
+def test_server_grants_only_discovered_service_and_consumer_and_queries_pipe_security(
     case: str, role: str, allow: int, request_mask: int,
 ) -> None:
     assert role == ("unconfigured" if case == "D" else "consumer")
@@ -145,9 +145,10 @@ def test_server_grants_only_discovered_service_and_consumer_and_queries_file_sec
         call(2, 0x1F01FF, "service-sid"), call(2, allow, "consumer-sid"),
     ]
     assert native.security.GetSecurityInfo.call_args_list == [
-        call(native.pipe.CreateNamedPipe.return_value, 1, 0x7),
-        call(native.pipe.CreateNamedPipe.return_value, 1, 0x10),
+        call(native.pipe.CreateNamedPipe.return_value, 6, 0x7),
+        call(native.pipe.CreateNamedPipe.return_value, 6, 0x10),
     ]
+    assert row["security_object_type"] == 6
     assert native.pipe.CreateNamedPipe.call_args.args[:7] == (
         "pipe-" + case, 0x40080003, 0x8, 1, 65536, 65536, 5000,
     )
@@ -169,6 +170,20 @@ def test_server_preserves_label_query_failure_and_closes_handles() -> None:
     assert row["label"]["winerror"] == 5
     reproduction.close_server_case(native, row, handles)
     assert len(row["close"]) == 2
+
+
+def test_server_preserves_dacl_query_error_and_still_queries_label() -> None:
+    native = server_native()
+    native.security.GetSecurityInfo.side_effect = [NativeError(87), "label"]
+    row, handles = reproduction.start_server_case(
+        native, {"case": "B", "pipe_name": "pipe-B", "allow_mask": 0x100083},
+        "service-sid", "consumer-sid",
+    )
+    assert row["dacl"]["status"] == "failed"
+    assert row["dacl"]["winerror"] == 87
+    assert row["label"]["status"] == "unavailable"
+    assert native.security.GetSecurityInfo.call_count == 2
+    reproduction.close_server_case(native, row, handles)
 
 
 def test_server_retains_created_handle_when_event_setup_fails() -> None:
@@ -728,7 +743,7 @@ if ($null -eq $launch.error -or $fixture.terminateCalls -ne 0 -or
 
 
 @pytest.mark.parametrize("alter", [
-    "none", "acl", "readiness", "exit_missing", "exit_unconfirmed",
+    "none", "acl", "dacl_failed", "wrong_object_type", "readiness", "exit_missing", "exit_unconfirmed",
     "exit_mismatch", "exit_unclosed", "deferred", "deferred_no_exit", "deferred_then_closed",
 ])
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
@@ -746,7 +761,7 @@ def test_powershell_evidence_completeness_preserves_unexpected_outcomes(alter: s
     clients = []
     for spec in cases:
         server_cases.append({
-            "case": spec["case"], "create": {"status": "created"}, "security_object_type": 1,
+            "case": spec["case"], "create": {"status": "created"}, "security_object_type": 6,
             "create_named_pipe_arguments": {
                 "name": spec["pipe_name"], "open_mode": 0x40080003, "pipe_mode": 8,
                 "max_instances": 1, "in_buffer_size": 65536, "out_buffer_size": 65536,
@@ -777,6 +792,10 @@ def test_powershell_evidence_completeness_preserves_unexpected_outcomes(alter: s
         })
     if alter == "acl":
         server_cases[1]["dacl"]["aces"][1]["mask"] = 0x100003
+    if alter == "dacl_failed":
+        server_cases[1]["dacl"] = {"status": "failed", "winerror": 87}
+    if alter == "wrong_object_type":
+        server_cases[1]["security_object_type"] = 1
     if alter == "readiness":
         clients[0]["diagnostic"]["attempts"][1]["readiness"]["status"] = "timeout"
     witness = {"pid": 42, "status": "exited", "handle_close": "closed"}
@@ -831,6 +850,8 @@ $result=@(Get-UacpFourCaseProblems -Report $report -Cleanup $cleanup)
         assert problems == []
     elif alter == "acl":
         assert any("observed DACL" in problem for problem in problems)
+    elif alter in ("dacl_failed", "wrong_object_type"):
+        assert any("incomplete server evidence" in problem for problem in problems)
     elif alter == "readiness":
         assert any("client evidence" in problem for problem in problems)
     elif alter in ("deferred", "deferred_no_exit", "deferred_then_closed"):

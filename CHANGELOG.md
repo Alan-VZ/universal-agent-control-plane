@@ -9,6 +9,9 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Granted configured Authority pipe clients `FILE_READ_ATTRIBUTES` while
+  preserving their existing client request mask. Full native acceptance is
+  still pending.
 - Renamed the `orchestrate` MCP tool to `orchestration_route` for naming
   consistency with the other domain-prefixed tools (`registry_*`, `state_*`,
   `skill_run`, `hook_*`). The `POST /orchestrate` REST route is unaffected.

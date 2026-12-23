@@ -37,7 +37,9 @@ WRITE_RIGHTS = 0x40000000 | 0x10000000 | 0x10000 | 0x40000 | 0x80000 | 0x2 | 0x4
 READ_RIGHTS = 0x80000000 | 0x10000000 | 0x1
 ANCESTOR_RIGHTS = 0x10000000 | 0x10000 | 0x40000 | 0x80000 | 0x40
 FILE_ALL_ACCESS = 0x1F01FF
+FILE_READ_ATTRIBUTES = 0x80
 CLIENT_PIPE_RIGHTS = 0x1 | 0x2 | 0x100000
+CLIENT_PIPE_ALLOW_RIGHTS = CLIENT_PIPE_RIGHTS | FILE_READ_ATTRIBUTES
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PROCESS_QUERY_SETUP = 0x61000
 TOKEN_QUERY = 0x8
@@ -265,7 +267,9 @@ class WindowsSecurity:
             2, 0x1F01FF, self.security.ConvertStringSidToSid(service_sid),
         )
         for sid in client_sids:
-            dacl.AddAccessAllowedAce(2, CLIENT_PIPE_RIGHTS, self.security.ConvertStringSidToSid(sid))
+            dacl.AddAccessAllowedAce(
+                2, CLIENT_PIPE_ALLOW_RIGHTS, self.security.ConvertStringSidToSid(sid),
+            )
         descriptor = self.security.SECURITY_DESCRIPTOR()
         descriptor.SetSecurityDescriptorDacl(True, dacl, False)
         attributes = self.types.SECURITY_ATTRIBUTES()

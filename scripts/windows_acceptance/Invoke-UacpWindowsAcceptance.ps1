@@ -22,7 +22,7 @@ $Script:RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Script:InstallRoot = 'C:\Program Files\UACP'
 $Script:StateRoot = 'C:\ProgramData\UACP'
 $Script:HistoricalBaseline = '45e7d67ccd60909dc8bac25924b90845fb152c86'
-$Script:ApprovedSourceRevision = '182d6539279abed6a308f982837dccc115d741f5'
+$Script:ApprovedSourceRevision = '37d626d945964e7fbcea8cef75402ad933a6fccc'
 $Script:Nonce = [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $Script:Journal = [ordered]@{ roots = @(); users = @(); services = @(); processes = @(); events = @(); errors = @() }
 $Script:Identities = @{}
@@ -1945,7 +1945,7 @@ function Get-UacpFourCaseProblems {
         $item = $matches[0]
         $serverArgs = $item.create_named_pipe_arguments
         if ($item.create.status -ne 'created' -or $item.connect.status -ne 'pending_or_connected' -or
-            $item.security_object_type -ne 1 -or $item.dacl.status -ne 'observed' -or
+            $item.security_object_type -ne 6 -or $item.dacl.status -ne 'observed' -or
             $item.label.status -notin @('observed', 'unavailable') -or
             $serverArgs.name -ne $spec.pipe_name -or $serverArgs.open_mode -ne 0x40080003 -or
             $serverArgs.pipe_mode -ne 8 -or $serverArgs.max_instances -ne 1 -or
