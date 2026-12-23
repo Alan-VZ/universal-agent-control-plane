@@ -2,6 +2,37 @@
 
 ## Status
 
+The most recent full native attempt,
+[run 51226502985](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51226502985),
+failed while waiting for the initial consumer response; cleanup did not complete.
+It did confirm configured-client pipe access and the intended pipe permission
+readback. The cause of the missing response remains unestablished. The earlier
+run histories below are historical, not the latest acceptance result.
+
+An optional initial-submission diagnostic is now available for a separately
+authorized future `windows-acceptance` dispatch. It defaults off. When
+explicitly selected using `initial_submission_diagnostic: true`, the harness
+starts the production Authority host with `--diagnose-initial-submission` and
+stops submission capture after the initial P05 probe. The option cannot be
+combined with the four-case reproduction. Existing repository, review-branch,
+exact reviewed SHA, fixture, and runner-provisioning authorization gates still
+apply; this option does not authorize or start a run.
+
+The core evidence contains `initial-submission-before-stop.jsonl`,
+`initial-submission-after-stop.jsonl`, and
+`initial-submission-diagnostic-status.json` when retention succeeds. The
+snapshots contain bounded progress events, sanitized exception types and
+numeric Windows error codes, and shutdown thread locations, not request
+payloads or credentials. Missing files, missing terminal or capture-stop
+records, dropped events, marker errors, and truncated shutdown snapshots are
+reported as incomplete. An incomplete after-stop record or missing pre-stop
+snapshot fails the acceptance evidence checks. A pre-stop snapshot may
+legitimately lack shutdown and terminal records. Events are asynchronous:
+missing events do not prove a stage was not reached, and diagnostic scheduling
+overhead can affect timing even though the timeouts are unchanged. This
+instrumentation has not established a response fix or a native acceptance
+result.
+
 Acceptance infrastructure was published at
 `48726bbd10df81208e2a2aee7e4c4f45a82881ca`, passed
 [ordinary CI 50513517850](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50513517850),
@@ -22,14 +53,14 @@ security, launcher privileges, protected roots or cross-account authentication.
 The proposal and its feasibility review remain the design record in the original
 working directory; this operational guide is not another proposal.
 
-The tested commit and this local follow-up are distinct. The latest published
+The tested commit and the follow-up described in the historical sections are distinct. The published
 commit tested here is `9b35b975b3c24a1296474cd086dab2026ec3aa2c`; local changes
 after it have not been tested in hosted CI.
 Generated approval, publication and execution remain disabled even if this
 external acceptance workflow eventually passes. Pages, AppContainer, real
 SkillSpector scans, provider credentials and LM Studio connections are excluded.
 
-## Latest native run: fixed-ancestor preflight failure
+## Earlier native run: fixed-ancestor preflight failure
 
 [Run 50588730880](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880)
 tested the exact commit `9b35b975b3c24a1296474cd086dab2026ec3aa2c`. The remote

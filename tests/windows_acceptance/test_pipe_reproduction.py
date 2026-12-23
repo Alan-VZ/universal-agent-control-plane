@@ -797,6 +797,161 @@ Save-UacpFinalEvidence -Cleanup $cleanup -EvidenceRoot 'evidence' -ReviewedSha (
 
 
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+@pytest.mark.parametrize("mode", [
+    "complete", "missing", "empty", "malformed", "partial", "dropped",
+    "marker_error", "truncated", "copy_failure",
+])
+def test_initial_submission_snapshot_reports_incomplete_evidence(
+    runtime: str, mode: str, tmp_path: Path,
+) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    state, evidence = tmp_path / "state", tmp_path / "evidence"
+    state.mkdir()
+    evidence.mkdir()
+    records = [
+        {"event": "diagnostic_started"},
+        {"event": "frame_read_started", "connection": 1},
+        {"event": "capture_stopped"},
+        {"event": "shutdown_requested", "threads_truncated": mode == "truncated", "threads": []},
+        {"event": "diagnostic_closed", "dropped": 1 if mode == "dropped" else 0},
+    ]
+    if mode == "partial":
+        records.pop()
+    if mode == "marker_error":
+        records.insert(-1, {"event": "marker_error", "error": "OSError"})
+    if mode != "missing":
+        (state / "authority-initial-submission-diagnostic.jsonl").write_text(
+            "" if mode == "empty" else
+            '{"event":' if mode == "malformed" else
+            "".join(json.dumps(item) + "\n" for item in records), encoding="utf-8",
+        )
+    script = r"""
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
+foreach ($name in @('Get-UacpObjectProperty','Copy-UacpInitialSubmissionDiagnostic')) {
+    $fn=@($ast.EndBlock.Statements | Where-Object {
+        $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq $name
+    })[0]
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+if ($env:CASE_MODE -eq 'copy_failure') { function Copy-Item { throw 'injected copy failure' } }
+Copy-UacpInitialSubmissionDiagnostic -StateRoot $env:STATE_ROOT -EvidenceRoot $env:EVIDENCE_ROOT -Phase 'after-stop' -Confirm:$false |
+    ConvertTo-Json -Depth 20 -Compress
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "STATE_ROOT": str(state),
+             "EVIDENCE_ROOT": str(evidence), "CASE_MODE": mode},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads(result.stdout)
+    assert record["status"] == ("complete" if mode == "complete" else "incomplete")
+    assert bool(record["errors"]) is (mode != "complete")
+    assert (evidence / "initial-submission-after-stop.jsonl").exists() is (mode not in {"missing", "copy_failure"})
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+@pytest.mark.parametrize("service_count", [0, 2])
+def test_initial_diagnostic_snapshots_surround_service_stops(runtime: str, service_count: int) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    script = r"""
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
+$main=@($ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.TryStatementAst] -and
+    $_.Body.Extent.Text -like '*Test-UacpExecutionAdmission -ReviewedSha*'
+})[0]
+$before=@($main.Finally.Statements | Where-Object { $_.Extent.Text -like '*-Phase ''before-stop''*' })[0]
+$stops=@($main.Finally.Statements | Where-Object { $_.Extent.Text -like '*$stopResult = Stop-UacpService*' })[0]
+$after=@($main.Finally.Statements | Where-Object { $_.Extent.Text -like '*-Phase ''after-stop''*' })[0]
+if ($null -eq $before -or $null -eq $stops -or $null -eq $after) { throw 'Diagnostic cleanup blocks missing' }
+$InitialSubmissionDiagnostic=$true; $FourCaseReproduction=$false
+$Script:AdmissionPassed=$true; $Script:EvidenceInitialized=$true; $Script:StateRoot='state'; $EvidenceRoot='evidence'
+$Script:Journal=@{services=@();errors=@('original response timeout')}
+if ($env:SERVICE_COUNT -eq '2') {
+    $Script:Journal.services=@(@{name='UACPAuthority';created=$true},@{name='UACPValidator';created=$true})
+}
+$cleanup=@{services=@();errors=@();service_errors=@()}
+$initialDiagnostic=@{before_stop=$null;after_stop=$null}
+$global:calls=@()
+function Copy-UacpInitialSubmissionDiagnostic {
+    param($StateRoot,$EvidenceRoot,$Phase)
+    $global:calls += $Phase
+    return @{status='complete';retained='snapshot';errors=@()}
+}
+function Stop-UacpService {
+    param($Name)
+    $global:calls += "stop-$Name"
+    return @{name=$Name;process_exited=$true}
+}
+function Write-UacpJson { param($Path,$Value) $global:calls += 'status' }
+. ([scriptblock]::Create($before.Extent.Text))
+. ([scriptblock]::Create($stops.Extent.Text))
+. ([scriptblock]::Create($after.Extent.Text))
+@{calls=$global:calls;errors=$Script:Journal.errors} | ConvertTo-Json -Compress
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "SERVICE_COUNT": str(service_count)},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads(result.stdout)
+    assert record["calls"] == (["before-stop"] +
+                               (["stop-UACPAuthority", "stop-UACPValidator"] if service_count else []) +
+                               ["after-stop", "status"])
+    assert record["errors"] == ["original response timeout"]
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+def test_initial_diagnostic_marker_failure_does_not_replace_probe_failure(runtime: str, tmp_path: Path) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    script = r"""
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
+$main=@($ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.TryStatementAst] -and
+    $_.Body.Extent.Text -like '*Test-UacpExecutionAdmission -ReviewedSha*'
+})[0]
+$probe=@($main.Body.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.TryStatementAst] -and
+    $node.Body.Extent.Text -like '*Invoke-UacpProbe -Role consumer*'
+}, $true))[0]
+if ($null -eq $probe) { throw 'Initial probe block missing' }
+$InitialSubmissionDiagnostic=$true; $Script:StateRoot=$env:MISSING_ROOT
+$Script:Journal=@{errors=@()}; $diagnosticStopError=$null
+function Invoke-UacpProbe { throw 'original response timeout' }
+$WarningPreference='SilentlyContinue'
+try { . ([scriptblock]::Create($probe.Extent.Text)) } catch { $caught=$_.Exception.Message }
+@{caught=$caught;marker_error=$diagnosticStopError;journal=$Script:Journal.errors} | ConvertTo-Json -Compress
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "MISSING_ROOT": str(tmp_path / "missing")},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads(result.stdout)
+    assert record["caught"] == "original response timeout"
+    assert "stop marker failed" in record["marker_error"]
+    assert record["journal"] == [record["marker_error"]]
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
 @pytest.mark.parametrize("launch_failed", [False, True])
 def test_diagnostic_child_failure_never_forces_termination(runtime: str, launch_failed: bool) -> None:
     executable = shutil.which(runtime)
@@ -1022,7 +1177,8 @@ def test_four_case_dispatch_validation_is_failure_closed(change: dict[str, str])
         **os.environ, "STAGE": "four-case-reproduction", "REVIEWED_SHA": sha,
         "AUTHORIZED": "true", "EVENT_SHA": sha,
         "EVENT_REF": "refs/heads/review/lifecycle-authority-containment",
-        "EVENT_REPOSITORY": "Alan-VZ/universal-agent-control-plane", **change,
+        "EVENT_REPOSITORY": "Alan-VZ/universal-agent-control-plane",
+        "INITIAL_DIAGNOSTIC": "false", **change,
     }
     result = subprocess.run(
         [sys.executable, "-c", script], env=environment,
