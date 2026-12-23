@@ -37,6 +37,20 @@ Code and a dedicated, non-editable deployment environment must reside under
 `C:\Program Files\UACP`; state resides under `C:\ProgramData\UACP`.
 Environment variables cannot relocate these operational paths or assign roles.
 
+For explicitly authorized diagnosis, the Authority-only `service-host authority
+--diagnose-initial-submission` option records bounded, payload-free submission
+progress and shutdown thread locations in
+`authority-initial-submission-diagnostic.jsonl` under the protected state root.
+It is off by default, creates the file exclusively, and does not change pipe
+grants, timeout settings or authorization. A bounded asynchronous queue limits
+request-path I/O, but instrumentation can still affect scheduling. Exception
+classes and numeric Windows error codes are recorded without raw messages.
+The protected `authority-initial-submission-diagnostic-stop` marker ends
+submission capture; shutdown evidence is still attempted. Missing terminal
+records, dropped events, marker errors, and truncated thread snapshots mean
+evidence is incomplete, not that an unrecorded stage did not occur. This
+diagnostic is not a response-timeout fix or native acceptance evidence.
+
 The service authenticates the Windows token of the named-pipe client after
 reading its request. It never accepts identity fields from JSON. Failed or
 anonymous impersonation refuses the operation. Reviewer, submitter, validator
