@@ -550,7 +550,8 @@ Complete-UacpFourCaseExitWitness -Witness $witness -ExpectedPid 42 | ConvertTo-J
 
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
 @pytest.mark.parametrize("state", ["confirmed", "unconfirmed", "child_alive"])
-def test_diagnostic_cleanup_retains_owned_resources_without_exit_confirmation(runtime: str, state: str) -> None:
+@pytest.mark.parametrize("diagnostic", [False, True])
+def test_cleanup_retains_owned_resources_without_exit_confirmation(runtime: str, state: str, diagnostic: bool) -> None:
     executable = shutil.which(runtime)
     if not executable:
         pytest.skip("PowerShell unavailable")
@@ -577,9 +578,12 @@ $global:deleted=[System.Collections.Generic.List[string]]::new()
 $Script:Journal=@{services=@(@{name='UACPAuthority';created=$true});users=@(@{name='owned-user';role='consumer';sid='user-sid';created=$true});roots=@(@{path='owned-root';created=$true})}
 $Script:Identities=@{authority='service-sid'}
 $Script:Credentials=@{}
-$FourCaseReproduction=$true; $witnessPid=42
-$cleanup=@{resources=@();errors=@();resource_errors=@();processes=@();diagnostic_service_exit=@{pid=42;status='exited';handle_close='closed'}}
-if ($env:CASE_STATE -eq 'unconfirmed') { $cleanup.diagnostic_service_exit.status='not_confirmed' }
+$FourCaseReproduction=($env:DIAGNOSTIC -eq 'true'); $witnessPid=42
+$cleanup=@{resources=@();errors=@();service_errors=@();resource_errors=@();processes=@();diagnostic_service_exit=@{pid=42;status='exited';handle_close='closed'}}
+if ($env:CASE_STATE -eq 'unconfirmed') {
+    $cleanup.diagnostic_service_exit.status='not_confirmed'
+    $cleanup.service_errors=@('service exit not witnessed')
+}
 if ($env:CASE_STATE -eq 'child_alive') { $cleanup.processes=@(@{exited=$false}) }
 $WarningPreference='SilentlyContinue'
 function Get-Service { return $null }
@@ -602,7 +606,8 @@ Invoke-CleanupFixture -Confirm:$false
     result = subprocess.run(
         [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
         capture_output=True, text=True, timeout=30, check=False,
-        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "CASE_STATE": state},
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "CASE_STATE": state,
+             "DIAGNOSTIC": str(diagnostic).lower()},
     )
     assert result.returncode == 0, result.stdout + result.stderr
     evidence = json.loads(result.stdout)
@@ -632,7 +637,7 @@ class UacpAcceptanceNative {
 class FakeService {
     [string]$Status='Running'
     [void] WaitForStatus([string]$status,[timespan]$timeout) {
-        if ($status -ne 'Stopped' -or $timeout.TotalSeconds -ne 30) { throw 'Incorrect stop deadline' }
+        if ($status -ne 'Stopped' -or $timeout.TotalSeconds -le 0 -or $timeout.TotalSeconds -gt 30) { throw 'Incorrect stop deadline' }
     }
 }
 $tokens=$null; $errors=$null
@@ -644,7 +649,7 @@ function Stop-Service {
     param([string]$Name,[switch]$NoWait)
     if (-not $NoWait) { throw 'Diagnostic stop blocked in Stop-Service' }
 }
-$result=Stop-UacpService -Name 'UACPAuthority' -NonBlockingStop -Confirm:$false
+$result=Stop-UacpService -Name 'UACPAuthority' -Confirm:$false
 if (-not $result.stopped) { throw 'Stop result missing' }
 """
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
@@ -655,6 +660,140 @@ if (-not $result.stopped) { throw 'Stop result missing' }
         env={**os.environ, "REPRO_SCRIPT": str(coordinator)},
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+@pytest.mark.parametrize("mode", ["exited", "stop_timeout", "exit_timeout", "no_pid", "close_failure", "both_fail"])
+def test_ordinary_service_stop_is_bounded_and_requires_process_exit_witness(runtime: str, mode: str) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    script = r"""
+class FakeWitness {
+    [int] Wait([int]$milliseconds) {
+        if ($milliseconds -lt 0 -or $milliseconds -gt 30000) { throw 'Incorrect process deadline' }
+        if ($env:STOP_MODE -eq 'exit_timeout') { return 258 }
+        return 0
+    }
+    [void] Dispose() {
+        if ($env:STOP_MODE -in @('close_failure','both_fail')) { throw 'close failed' }
+        $global:witnessClosed=$true
+    }
+}
+class UacpAcceptanceNative {
+    static [object] State([string]$name) {
+        $pidValue=if ($env:STOP_MODE -eq 'no_pid') { 0 } else { 42 }
+        return @{pid=$pidValue;state=1}
+    }
+    static [object] WatchProcessExit([int]$pidValue) {
+        if ($pidValue -ne 42) { throw 'Wrong witnessed process' }
+        return [FakeWitness]::new()
+    }
+}
+class FakeService {
+    [string]$Status='Running'
+    [void] WaitForStatus([string]$status,[timespan]$timeout) {
+        if ($status -ne 'Stopped' -or $timeout.TotalSeconds -le 0 -or $timeout.TotalSeconds -gt 30) { throw 'Incorrect SCM deadline' }
+        if ($env:STOP_MODE -in @('stop_timeout','both_fail')) { throw 'SCM stop timed out' }
+    }
+}
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
+$fn=$ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Stop-UacpService' }
+. ([scriptblock]::Create($fn.Extent.Text))
+$global:witnessClosed=$false
+function Get-Service { return [FakeService]::new() }
+function Stop-Service {
+    param([string]$Name,[switch]$NoWait)
+    if (-not $NoWait) { throw 'Stop-Service was blocking' }
+}
+$result=$null; $failure=$null
+try { $result=Stop-UacpService -Name 'UACPAuthority' -Confirm:$false }
+catch { $failure=$_.Exception.Message }
+@{result=$result;failure=$failure;witness_closed=$global:witnessClosed} | ConvertTo-Json -Compress
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "STOP_MODE": mode},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    evidence = json.loads(result.stdout)
+    assert evidence["witness_closed"] is (mode not in {"no_pid", "close_failure", "both_fail"})
+    if mode == "exited":
+        assert evidence["result"]["process_exited"] is True
+        assert evidence["failure"] is None
+    elif mode == "no_pid":
+        assert evidence["result"]["process_exited"] is False
+        assert evidence["failure"] is None
+    elif mode in {"stop_timeout", "exit_timeout"}:
+        assert evidence["result"] is None
+        assert "deadline" in evidence["failure"] or "timed out" in evidence["failure"]
+    else:
+        assert evidence["result"] is None
+        assert "close failed" in evidence["failure"]
+        if mode == "both_fail":
+            assert "SCM stop timed out" in evidence["failure"]
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+@pytest.mark.parametrize("mode", ["stop_timeout", "no_pid"])
+def test_ordinary_stop_failure_preserves_original_error_and_finalizes_evidence(runtime: str, mode: str) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    script = r"""
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
+$main=@($ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.TryStatementAst] -and
+    $_.Body.Extent.Text -like '*Test-UacpExecutionAdmission -ReviewedSha*'
+})[0]
+$stop=@($main.Finally.Statements | Where-Object { $_.Extent.Text -like '*$stopResult = Stop-UacpService*' })[0]
+$save=@($ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Save-UacpFinalEvidence'
+})[0]
+if ($null -eq $stop -or $null -eq $save) { throw 'Actual cleanup or finalization missing' }
+. ([scriptblock]::Create($save.Extent.Text))
+$FourCaseReproduction=$false
+$Script:Journal=@{services=@(@{name='UACPAuthority';created=$true});errors=@('original response timeout')}
+$Script:Rows=@{'C01-services'=@{};'C02-processes'=@{};'C03-resources'=@{}}
+$Script:Identities=@{coordinator='coordinator-sid'}
+$Script:ForcedTermination=$false; $Script:ProductionPassed=$false
+$Script:HistoricalBaseline='baseline'; $Script:ApprovedSourceRevision='pin'
+$Script:SourceContract=@{}; $Script:SetupDiagnostic=@{}; $FixtureResult='success'
+$cleanup=@{services=@();processes=@();resources=@();errors=@();service_errors=@();process_errors=@();resource_errors=@()}
+$global:written=@{}
+function Stop-UacpService {
+    if ($env:STOP_MODE -eq 'stop_timeout') { throw 'SCM stop timed out' }
+    return @{name='UACPAuthority';stopped=$true;pid=0;process_exited=$false}
+}
+function Save-UacpJournal { }
+function Write-UacpJson { param($Path,$Value) $global:written[(Split-Path -Leaf $Path)]=$Value }
+function Get-FileHash { return @{Hash='ABC'} }
+$WarningPreference='SilentlyContinue'
+. ([scriptblock]::Create($stop.Extent.Text))
+Save-UacpFinalEvidence -Cleanup $cleanup -EvidenceRoot 'evidence' -ReviewedSha ('1' * 40) -Confirm:$false
+@{cleanup=$global:written['cleanup.json'];observations=$global:written['observations.json']} |
+    ConvertTo-Json -Depth 20 -Compress
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "STOP_MODE": mode},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    evidence = json.loads(result.stdout)
+    assert evidence["observations"]["journal_errors"] == ["original response timeout"]
+    assert evidence["cleanup"]["service_errors"]
+    assert evidence["cleanup"]["services"][0]["name"] == "UACPAuthority"
+    assert evidence["cleanup"]["services"][0]["process_exited"] is False
+    checks = {row["outcome"] for row in evidence["observations"]["assertions"]}
+    assert "fail" in checks
 
 
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])

@@ -1718,22 +1718,53 @@ function Start-UacpService {
 function Stop-UacpService {
     <#.SYNOPSIS Stops an owned service without forceful termination. #>
     [CmdletBinding(SupportsShouldProcess)]
-    param([Parameter(Mandatory = $true)][string]$Name, [switch]$NonBlockingStop)
+    param([Parameter(Mandatory = $true)][string]$Name)
     if ($PSCmdlet.ShouldProcess($Name, 'Stop owned service gracefully')) {
         $deadline = [DateTime]::UtcNow.AddSeconds(30)
         $oldPid = [UacpAcceptanceNative]::State($Name).pid
-        $service = Get-Service -Name $Name -ErrorAction Stop
-        if ($service.Status -ne 'Stopped') {
-            if ($NonBlockingStop) { Stop-Service -Name $Name -NoWait -ErrorAction Stop }
-            else { Stop-Service -Name $Name -ErrorAction Stop }
+        $witness = $null
+        $stopError = $null
+        $result = $null
+        try {
+            if ($oldPid -ne 0) {
+                $witness = [UacpAcceptanceNative]::WatchProcessExit([int]$oldPid)
+                if ([UacpAcceptanceNative]::State($Name).pid -ne $oldPid) {
+                    throw "Service process changed while acquiring exit witness for PID $oldPid"
+                }
+            }
+            $service = Get-Service -Name $Name -ErrorAction Stop
+            if ($service.Status -ne 'Stopped') {
+                Stop-Service -Name $Name -NoWait -ErrorAction Stop
+            }
+            $remaining = $deadline - [DateTime]::UtcNow
+            if ($remaining.TotalMilliseconds -le 0) { throw 'Service stop deadline expired' }
+            $service.WaitForStatus('Stopped', $remaining)
+            if ([UacpAcceptanceNative]::State($Name).state -ne 1) { throw 'SCM stop not confirmed' }
+            $exited = $false
+            if ($null -ne $witness) {
+                $remaining = $deadline - [DateTime]::UtcNow
+                $milliseconds = [int][Math]::Max(0, [Math]::Floor($remaining.TotalMilliseconds))
+                if ($witness.Wait($milliseconds) -ne 0) {
+                    throw "Stopped service process $oldPid did not exit within deadline"
+                }
+                $exited = $true
+            }
+            $result = @{ name = $Name; stopped = $true; pid = $oldPid; process_exited = $exited }
+        } catch {
+            $stopError = $_
+        } finally {
+            if ($null -ne $witness) {
+                try { $witness.Dispose() }
+                catch {
+                    if ($null -ne $stopError) {
+                        throw "Service stop failed: $($stopError.Exception.Message); exit witness closure failed: $($_.Exception.Message)"
+                    }
+                    throw
+                }
+            }
         }
-        $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
-        if ([UacpAcceptanceNative]::State($Name).state -ne 1) { throw 'SCM stop not confirmed' }
-        while ($oldPid -ne 0 -and (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {
-            if ([DateTime]::UtcNow -ge $deadline) { throw 'Stopped service process did not exit within deadline' }
-            Start-Sleep -Milliseconds 100
-        }
-        return @{ name = $Name; stopped = $true; pid = $oldPid; process_exited = $true }
+        if ($null -ne $stopError) { throw $stopError }
+        return $result
     }
 }
 
@@ -2473,8 +2504,20 @@ finally {
     }
     foreach ($entry in $Script:Journal.services) {
         if ($entry.created) {
-            try { $cleanup.services += (Stop-UacpService -Name $entry.name -NonBlockingStop:$FourCaseReproduction) }
-            catch { $cleanup.service_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
+            $stopResult = $null
+            try {
+                $stopResult = Stop-UacpService -Name $entry.name
+                $cleanup.services += $stopResult
+                if (-not $FourCaseReproduction -and -not $stopResult.process_exited) {
+                    throw "Service $($entry.name) process exit was not witnessed"
+                }
+            } catch {
+                $message = "Service $($entry.name) cleanup failed: " + $_.Exception.Message
+                if ($null -eq $stopResult) {
+                    $cleanup.services += @{ name = $entry.name; stopped = $false; process_exited = $false; error = $message }
+                }
+                $cleanup.service_errors += $message; $cleanup.errors += $message; Write-Warning $message
+            }
         }
     }
     if ($FourCaseReproduction) {
@@ -2557,17 +2600,20 @@ finally {
         $exit = $cleanup.diagnostic_service_exit
         $retainOwnedResources = ($exit.status -ne 'exited' -or $exit.pid -ne $witnessPid -or
             $exit.handle_close -ne 'closed' -or @($cleanup.processes | Where-Object { -not $_.exited }).Count -gt 0)
-        if ($retainOwnedResources) {
-            $message = 'Run-owned services, accounts, and roots retained because diagnostic process exit is unconfirmed'
-            $cleanup.resource_errors += $message; $cleanup.errors += $message; Write-Warning $message
-        }
+    } else {
+        $retainOwnedResources = ($cleanup.service_errors.Count -gt 0 -or
+            @($cleanup.processes | Where-Object { -not $_.exited }).Count -gt 0)
+    }
+    if ($retainOwnedResources) {
+        $message = 'Run-owned services, accounts, and roots retained because process exit is unconfirmed'
+        $cleanup.resource_errors += $message; $cleanup.errors += $message; Write-Warning $message
     }
     foreach ($entry in $Script:Journal.services) {
         if ($entry.created) {
             if ($retainOwnedResources) {
                 $role = if ($entry.name -eq 'UACPAuthority') { 'authority' } else { 'validator' }
                 $cleanup.resources += @{ service = $entry.name; sid = $Script:Identities[$role]; created = $true;
-                    disposition = 'retained'; reason = 'diagnostic_process_exit_unconfirmed' }
+                    disposition = 'retained'; reason = 'process_exit_unconfirmed' }
                 continue
             }
             try {
@@ -2584,7 +2630,7 @@ finally {
         if ($entry.created) {
             if ($retainOwnedResources) {
                 $cleanup.resources += @{ name = $entry.name; role = $entry.role; sid = $entry.sid; created = $true;
-                    disposition = 'retained'; reason = 'diagnostic_process_exit_unconfirmed' }
+                    disposition = 'retained'; reason = 'process_exit_unconfirmed' }
                 continue
             }
             try {
@@ -2601,7 +2647,7 @@ finally {
         if ($entry.created) {
             if ($retainOwnedResources) {
                 $cleanup.resources += @{ path = $entry.path; created = $true; disposition = 'retained';
-                    reason = 'diagnostic_process_exit_unconfirmed' }
+                    reason = 'process_exit_unconfirmed' }
                 continue
             }
             try {

@@ -801,6 +801,23 @@ behavior, production deployment acceptance or the success of the managed-owner
 path. No writer rollback/repair, provisioning, elevation, workflow dispatch or
 native acceptance was performed. Native acceptance remains blocked.
 
+## Response timeout and bounded cleanup
+
+Full acceptance run [51226502985](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51226502985)
+connected and sent the submission, but timed out waiting for a response. Its
+retained evidence does not establish whether the Authority read or processed
+that request. The service stop then blocked before the coordinator's explicit
+wait; the final cleanup and acceptance reports were not produced.
+
+The coordinator now requests nonblocking service stops and shares a 30-second
+deadline between SCM stop confirmation and a wait on a retained process handle.
+An SCM stopped state alone, including a zero PID without a witnessed process,
+does not prove process exit. If service or launched-child exit is unconfirmed,
+the coordinator retains run-owned services, accounts and roots, identifies
+their ownership in cleanup evidence, and reports cleanup as incomplete.
+The original failure remains separate from cleanup errors. These changes do
+not identify the response timeout cause or establish native acceptance.
+
 ## Files and responsibilities
 
 | File | Responsibility |

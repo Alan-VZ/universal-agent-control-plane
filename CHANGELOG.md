@@ -9,6 +9,8 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Bounded Windows acceptance service shutdown and retained run-owned resources
+  when service or child process exit cannot be confirmed.
 - Granted configured Authority pipe clients `FILE_READ_ATTRIBUTES` while
   preserving their existing client request mask. Full native acceptance is
   still pending.
