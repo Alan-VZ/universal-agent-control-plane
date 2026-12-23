@@ -778,7 +778,7 @@ $rows | ConvertTo-Json -Compress
 
 
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
-def test_observation_is_not_completed_when_evidence_write_fails(runtime: str) -> None:
+def test_observation_is_not_completed_when_evidence_write_fails(runtime: str, tmp_path: Path) -> None:
     executable = shutil.which(runtime)
     if not executable:
         pytest.skip("PowerShell unavailable")
@@ -790,7 +790,7 @@ $ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT
 $fn=$ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Add-UacpObservation' }
 . ([scriptblock]::Create($fn.Extent.Text))
 function Write-UacpJson { throw 'injected evidence write failure' }
-$EvidenceRoot=$env:TEMP; $Script:Identities=@{consumer='sid'}
+$EvidenceRoot=$env:UACP_TEST_ROOT; $Script:Identities=@{consumer='sid'}
 $Script:Rows=@{assertion=@{role='consumer';outcome='not executed';evidence=@()}}
 $failure=''
 try { Add-UacpObservation -Id assertion -Passed $true -Proof @{token=@{sid='sid'}} } catch { $failure=$_.Exception.Message }
@@ -800,7 +800,7 @@ try { Add-UacpObservation -Id assertion -Passed $true -Proof @{token=@{sid='sid'
     result = subprocess.run(
         [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
         capture_output=True, text=True, timeout=30, check=False,
-        env={**os.environ, "REPRO_SCRIPT": str(coordinator)},
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "UACP_TEST_ROOT": str(tmp_path)},
     )
     assert result.returncode == 0, result.stdout + result.stderr
     receipt = json.loads(result.stdout)
@@ -809,10 +809,15 @@ try { Add-UacpObservation -Id assertion -Passed $true -Proof @{token=@{sid='sid'
 
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
 @pytest.mark.parametrize("count", [0, 1, 2])
-def test_launcher_retains_native_error_and_cleanup_collection(runtime: str, count: int) -> None:
+@pytest.mark.parametrize("missing_system_environment", [False, True])
+def test_launcher_retains_native_error_and_cleanup_collection(
+    runtime: str, count: int, missing_system_environment: bool, tmp_path: Path,
+) -> None:
     executable = shutil.which(runtime)
     if not executable:
         pytest.skip("PowerShell unavailable")
+    if runtime == "powershell" and missing_system_environment:
+        pytest.skip("Windows PowerShell requires its real system environment")
     coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
     script = r"""
 Set-StrictMode -Version Latest
@@ -843,21 +848,28 @@ $fn=$ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automati
 . ([scriptblock]::Create($fn.Extent.Text))
 function Write-UacpJson {}
 function Save-UacpJournal {}
-$Script:PlanRoot=$env:TEMP; $Script:ScratchRoot=$env:TEMP; $Script:HelperRoot=$env:TEMP
-$Script:Python='python'; $Script:Identities=@{consumer='sid'}; $FourCaseReproduction=$false
+$Script:PlanRoot=$env:UACP_TEST_ROOT; $Script:ScratchRoot=$env:UACP_TEST_ROOT; $Script:HelperRoot=$env:UACP_TEST_ROOT
+if ($env:UACP_MISSING_SYSTEM_ENV -eq 'true') { $env:SystemRoot=''; $env:SystemDrive='' }
+if (-not $env:SystemRoot) { $env:SystemRoot=$env:UACP_TEST_ROOT }
+if (-not $env:SystemDrive) { $env:SystemDrive=$env:UACP_TEST_ROOT }
+$Script:Python=Join-Path $env:UACP_TEST_ROOT 'python'
+$Script:Identities=@{consumer='sid'}; $FourCaseReproduction=$false
 $password=[System.Security.SecureString]::new()
 $password.AppendChar([char]'x')
 $Script:Credentials=@{consumer=[pscredential]::new('fixture',$password)}
 $Script:Launches=New-Object 'System.Collections.Generic.List[object]'
 $Script:Journal=@{processes=@();errors=@()}
-try { Start-UacpProbe -Role consumer -Plan @{action='access'} -Confirm:$false } catch {}
+$caught=''
+try { Start-UacpProbe -Role consumer -Plan @{action='access'} -Confirm:$false } catch { $caught=$_.Exception.Message }
+if (-not $Script:Journal.processes[-1].ContainsKey('launch_error')) { throw ('Launch evidence missing: ' + $caught) }
 $Script:Journal.processes[-1].launch_error | ConvertTo-Json -Compress
 """
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     result = subprocess.run(
         [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
         capture_output=True, text=True, timeout=30, check=False,
-        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "CLEANUP_COUNT": str(count)},
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "CLEANUP_COUNT": str(count),
+             "UACP_TEST_ROOT": str(tmp_path), "UACP_MISSING_SYSTEM_ENV": str(missing_system_environment).lower()},
     )
     assert result.returncode == 0, result.stdout + result.stderr
     record = json.loads(result.stdout)
