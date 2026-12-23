@@ -41,6 +41,8 @@ $Script:AdmissionPassed = $false
 $Script:EvidenceInitializationError = $null
 $Script:FourCaseReport = $null
 $Script:FourCaseExitWitness = $null
+$Script:ServiceWitnesses = @{}
+$Script:SidecarOutput = $null
 $Script:SetupDiagnostic = [ordered]@{
     phase = 'not_started'
     coordinator_identity = $null
@@ -1393,7 +1395,6 @@ function Add-UacpObservation {
     $row = $Script:Rows[$Id]
     $row.expected_sid = $Script:Identities[$row.role]
     $row.observed_sid = if ($Proof.ContainsKey('token')) { $Proof.token.sid } else { $Script:Identities['coordinator'] }
-    $row.outcome = if ($Passed) { 'pass' } else { 'fail' }
     $references = @()
     foreach ($kind in $Proof.Keys) {
         $file = $Id + '-' + $kind + '.json'
@@ -1401,13 +1402,27 @@ function Add-UacpObservation {
         $references += @{ kind = $kind; path = $file; sha256 = (Get-FileHash -LiteralPath (Join-Path $EvidenceRoot $file) -Algorithm SHA256).Hash.ToLowerInvariant() }
     }
     $row.evidence = $references
+    $row.outcome = if ($Passed) { 'pass' } else { 'fail' }
     if (-not $Passed) { throw "Mandatory assertion failed: $Id" }
+}
+
+function Resolve-UacpFailureAttribution {
+    <#.SYNOPSIS Preserves completed assertions and blocks dependent unexecuted assertions. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][hashtable]$Rows, [string]$ActiveAssertion,
+          [Parameter(Mandatory = $true)][string]$Message, [bool]$Authorized)
+    if ($Rows.ContainsKey($ActiveAssertion) -and $Rows[$ActiveAssertion].outcome -eq 'not executed') {
+        $blocked = $Message -match 'blocked|[Hh]arness|[Cc]ontrolled.*coordination|remaining.*budget|winerror=(1314|1385)' -or -not $Authorized
+        $Rows[$ActiveAssertion].outcome = if ($blocked) { 'blocked' } else { 'fail' }
+    }
+    foreach ($row in $Rows.Values) { if ($row.outcome -eq 'not executed') { $row.outcome = 'blocked' } }
 }
 
 function Start-UacpProbe {
     <#.SYNOPSIS Starts a protected helper suspended with no inherited handles or caller environment. #>
     [CmdletBinding(SupportsShouldProcess)]
     param([Parameter(Mandatory = $true)][string]$Role, [Parameter(Mandatory = $true)][hashtable]$Plan)
+    if ($Role -in @('validator', 'authority')) { throw 'Service identity probes must run in the corresponding service host' }
     $id = [Guid]::NewGuid().ToString('N')
     $planPath = Join-Path $Script:PlanRoot ($id + '.json')
     $scratch = Join-Path $Script:ScratchRoot $Role
@@ -1421,27 +1436,20 @@ function Start-UacpProbe {
     $Script:Journal.processes += @{ request = $id; role = $Role; launched = $false }; Save-UacpJournal
     $child = $null
     try {
-        if ($Role -in @('validator', 'authority')) {
-            $serviceName = if ($Role -eq 'authority') { 'UACPAuthority' } else { 'UACPValidator' }
-            $child = [UacpAcceptanceNative]::ServiceToken(
-                [int]([UacpAcceptanceNative]::State($serviceName).pid),
-                $Script:Python, $arguments, $scratch, $environment)
-        } else {
-            $credential = $Script:Credentials[$Role]
-            $buffer = [System.Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($credential.Password)
-            try {
-                if ($FourCaseReproduction) {
-                    $child = [UacpAcceptanceNative]::Credential(
-                        $credential.UserName, $Script:Identities[$Role],
-                        $buffer, $Script:Python, $arguments, $scratch, $environment, $false)
-                } else {
-                    $child = [UacpAcceptanceNative]::Credential(
-                        $credential.UserName, $Script:Identities[$Role],
-                        $buffer, $Script:Python, $arguments, $scratch, $environment)
-                }
-            } finally {
-                [System.Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($buffer)
+        $credential = $Script:Credentials[$Role]
+        $buffer = [System.Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($credential.Password)
+        try {
+            if ($FourCaseReproduction) {
+                $child = [UacpAcceptanceNative]::Credential(
+                    $credential.UserName, $Script:Identities[$Role],
+                    $buffer, $Script:Python, $arguments, $scratch, $environment, $false)
+            } else {
+                $child = [UacpAcceptanceNative]::Credential(
+                    $credential.UserName, $Script:Identities[$Role],
+                    $buffer, $Script:Python, $arguments, $scratch, $environment)
             }
+        } finally {
+            [System.Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($buffer)
         }
         $Script:Launches.Add($child)
         $Script:Journal.processes[-1].pid = $child.pid
@@ -1477,11 +1485,8 @@ function Start-UacpProbe {
             $Script:Journal.processes[-1].pid = $child.pid
             $Script:Journal.processes[-1].cleanup = $child.CleanupState
         }
-        $cleanupErrors = if ($launchFailure) {
-            @($launchFailure.CleanupErrors)
-        } else {
-            @()
-        }
+        $cleanupErrors = @()
+        if ($launchFailure) { $cleanupErrors = @($launchFailure.CleanupErrors) }
         $Script:Journal.processes[-1].launch_error = @{
             role = $Role; message = $original.Message; winerror = $winerror;
             cleanup_errors = $cleanupErrors; exception_type = $original.GetType().FullName
@@ -1512,7 +1517,63 @@ function Invoke-UacpProbe {
     <#.SYNOPSIS Performs one native probe without application-operation retries. #>
     [CmdletBinding(SupportsShouldProcess)]
     param([Parameter(Mandatory = $true)][string]$Role, [Parameter(Mandatory = $true)][hashtable]$Plan)
+    if ($Role -eq 'validator') { return Invoke-UacpValidatorHostProbe -Plan $Plan }
     return Receive-UacpProbe -Probe (Start-UacpProbe -Role $Role -Plan $Plan)
+}
+
+function Get-UacpServiceTokenFingerprint {
+    <#.SYNOPSIS Compares stable token groups and privilege attributes across service logons. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][object]$Token)
+    $groups = @()
+    for ($index = 0; $index -lt $Token.groups.Count; $index++) {
+        if ($Token.groups[$index] -notmatch '^S-1-5-5-\d+-\d+$') {
+            $groups += $Token.groups[$index] + '=' + $Token.groupAttributes[$index]
+        }
+    }
+    return @{ sid = $Token.sid; groups = @($groups | Sort-Object); privileges = @($Token.privilegeStates | Sort-Object) }
+}
+
+function Assert-UacpServiceTokenEquivalent {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][object]$Expected, [Parameter(Mandatory = $true)][object]$Actual)
+    $before = Get-UacpServiceTokenFingerprint -Token $Expected
+    $after = Get-UacpServiceTokenFingerprint -Token $Actual
+    if (($before | ConvertTo-Json -Compress -Depth 5) -cne ($after | ConvertTo-Json -Compress -Depth 5)) {
+        throw 'Service fixture token differs from the original production service token'
+    }
+}
+
+function Invoke-UacpValidatorHostProbe {
+    <#.SYNOPSIS Runs a bounded probe inside the verified Validator service host. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][hashtable]$Plan)
+    $caseId = [Guid]::NewGuid().ToString('N')
+    $request = @{} + $Plan
+    $request.case_id = $caseId
+    Write-UacpJson -Path $Script:ValidatorControl -Value $request
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if (Test-Path -LiteralPath $Script:ValidatorOutput) {
+            $receipt = Get-Content -LiteralPath $Script:ValidatorOutput -Raw -ErrorAction Stop | ConvertFrom-Json
+            if ($receipt.case_id -eq $caseId) {
+                if ($null -ne $receipt.PSObject.Properties['error']) {
+                    throw ('Validator service probe failed: ' + ($receipt.error | ConvertTo-Json -Compress))
+                }
+                $state = [UacpAcceptanceNative]::State('UACPValidator')
+                if ($state.pid -eq 0 -or $state.pid -ne $receipt.token.pid) { throw 'Validator probe process identity mismatch' }
+                $token = [UacpAcceptanceNative]::Observe([int]$state.pid)
+                if ($receipt.token.sid -ne $token.sid -or $token.sid -ne $Script:Identities.validator) {
+                    throw 'Validator probe token identity mismatch'
+                }
+                Assert-UacpServiceTokenEquivalent -Expected $Script:ProductionValidatorToken -Actual $token
+                if (-not $receipt.result.passed) { throw ('Validator service probe failed: ' + ($receipt.result | ConvertTo-Json -Depth 12 -Compress)) }
+                return @{ token = $token; data = $receipt.result }
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    throw 'Validator service probe did not complete within deadline'
 }
 
 function Invoke-UacpClientAccessDiagnostic {
@@ -1763,11 +1824,31 @@ function Start-UacpService {
     [CmdletBinding(SupportsShouldProcess)]
     param([Parameter(Mandatory = $true)][string]$Name)
     if ($PSCmdlet.ShouldProcess($Name, 'Start owned service')) {
-        Start-Service -Name $Name -ErrorAction Stop
-        (Get-Service -Name $Name -ErrorAction Stop).WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
-        $state = [UacpAcceptanceNative]::State($Name)
-        if ($state.pid -eq 0) { throw 'SCM reports no service process' }
-        return $state
+        if ($Script:ServiceWitnesses.ContainsKey($Name) -and
+            (-not $Script:ServiceWitnesses[$Name].exited -or $null -ne $Script:ServiceWitnesses[$Name].witness)) {
+            throw "Previous service process exit or witness closure is unconfirmed: $Name"
+        }
+        $Script:ServiceWitnesses[$Name] = @{ pid = 0; witness = $null; exited = $false }
+        (Get-Service -Name $Name -ErrorAction Stop).Start()
+        $deadline = [DateTime]::UtcNow.AddSeconds(60)
+        do {
+            $state = [UacpAcceptanceNative]::State($Name)
+            $record = $Script:ServiceWitnesses[$Name]
+            if ($state.pid -ne 0 -and $null -eq $record.witness) {
+                $witness = [UacpAcceptanceNative]::WatchProcessExit([int]$state.pid)
+                $record.pid = [int]$state.pid
+                $record.witness = $witness
+                $current = [UacpAcceptanceNative]::State($Name)
+                if ($current.pid -ne 0 -and $current.pid -ne $state.pid) {
+                    throw "Service process changed while acquiring exit witness for PID $($state.pid)"
+                }
+                $state = $current
+            }
+            if ($state.state -eq 4 -and $null -ne $record.witness) { return $state }
+            if ($state.state -eq 1) { throw "Service $Name stopped during startup" }
+            Start-Sleep -Milliseconds 20
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw "Service $Name did not start within deadline"
     }
 }
 
@@ -1778,12 +1859,21 @@ function Stop-UacpService {
     if ($PSCmdlet.ShouldProcess($Name, 'Stop owned service gracefully')) {
         $deadline = [DateTime]::UtcNow.AddSeconds(30)
         $oldPid = [UacpAcceptanceNative]::State($Name).pid
-        $witness = $null
+        $record = if ($Script:ServiceWitnesses.ContainsKey($Name)) { $Script:ServiceWitnesses[$Name] } else { $null }
+        $witness = if ($null -ne $record) { $record.witness } else { $null }
         $stopError = $null
         $result = $null
         try {
-            if ($oldPid -ne 0) {
+            if ($null -ne $record -and $record.exited -and $oldPid -ne 0) {
+                throw "Service process appeared after the previous witnessed exit: $Name"
+            }
+            if ($null -ne $record -and $record.pid -ne 0 -and $oldPid -ne 0 -and $record.pid -ne $oldPid) {
+                throw "Service process changed since exit witness was acquired for PID $($record.pid)"
+            }
+            if ($null -eq $witness -and $oldPid -ne 0 -and ($null -eq $record -or -not $record.exited)) {
                 $witness = [UacpAcceptanceNative]::WatchProcessExit([int]$oldPid)
+                $record = @{ pid = [int]$oldPid; witness = $witness; exited = $false }
+                $Script:ServiceWitnesses[$Name] = $record
                 if ([UacpAcceptanceNative]::State($Name).pid -ne $oldPid) {
                     throw "Service process changed while acquiring exit witness for PID $oldPid"
                 }
@@ -1796,7 +1886,7 @@ function Stop-UacpService {
             if ($remaining.TotalMilliseconds -le 0) { throw 'Service stop deadline expired' }
             $service.WaitForStatus('Stopped', $remaining)
             if ([UacpAcceptanceNative]::State($Name).state -ne 1) { throw 'SCM stop not confirmed' }
-            $exited = $false
+            $exited = $null -ne $record -and $record.exited
             if ($null -ne $witness) {
                 $remaining = $deadline - [DateTime]::UtcNow
                 $milliseconds = [int][Math]::Max(0, [Math]::Floor($remaining.TotalMilliseconds))
@@ -1804,13 +1894,15 @@ function Stop-UacpService {
                     throw "Stopped service process $oldPid did not exit within deadline"
                 }
                 $exited = $true
+                $record.exited = $true
             }
-            $result = @{ name = $Name; stopped = $true; pid = $oldPid; process_exited = $exited }
+            $witnessedPid = if ($null -ne $record -and $record.pid -ne 0) { $record.pid } else { $oldPid }
+            $result = @{ name = $Name; stopped = $true; pid = $witnessedPid; process_exited = $exited }
         } catch {
             $stopError = $_
         } finally {
-            if ($null -ne $witness) {
-                try { $witness.Dispose() }
+            if ($null -ne $witness -and $null -ne $record -and $record.exited) {
+                try { $witness.Dispose(); $record.witness = $null }
                 catch {
                     if ($null -ne $stopError) {
                         throw "Service stop failed: $($stopError.Exception.Message); exit witness closure failed: $($_.Exception.Message)"
@@ -2275,6 +2367,8 @@ try {
     New-Item -ItemType Directory -Path $Script:PlanRoot -ErrorAction Stop | Out-Null
     $Script:AuthorityControl = Join-Path $Script:PlanRoot 'authority-control.json'
     $validatorControl = Join-Path $Script:PlanRoot 'validator-control.json'
+    $Script:ValidatorControl = $validatorControl
+    $Script:ValidatorOutput = Join-Path $Script:ScratchRoot 'validator\controlled.json'
     Write-UacpJson -Path $Script:AuthorityControl -Value @{ case_id = 'idle' }
     Write-UacpJson -Path $validatorControl -Value @{ case_id = 'idle' }
     foreach ($role in @('consumer', 'other', 'reviewer', 'reviewer_other', 'unconfigured')) { New-UacpCredential -Role $role }
@@ -2377,6 +2471,7 @@ try {
     $candidateId = $submitted.data.candidate_id
     Add-UacpObservation -Id P05-consumer -Passed $true -Proof @{ token = $submitted.token; ipc = $submitted.data }
     $productionValidatorToken = [UacpAcceptanceNative]::Observe([int]$validator.pid)
+    $Script:ProductionValidatorToken = $productionValidatorToken
     $validatorBound = $submitted.data.status.report.validation.validator_sid -eq $productionValidatorToken.sid
     Add-UacpObservation -Id P07-validator -Passed $validatorBound -Proof @{ token = $productionValidatorToken; ipc = $submitted.data; audit = (Get-UacpAdministrativeProbe -Action audit) }
     Add-UacpObservation -Id P05-validator -Passed $validatorBound -Proof @{ token = $productionValidatorToken; ipc = $submitted.data }
@@ -2436,28 +2531,56 @@ try {
         token = $foreignReview.token;
         ipc = $bindingProof; audit = @{ before = $beforeReview; rejected = $rejectedReview; after = $afterReview }
     }
+    $Script:ActiveAssertion = 'sidecar_setup'
+    $productionAuthorityToken = [UacpAcceptanceNative]::Observe([int]$authority.pid)
+    Stop-UacpService -Name UACPValidator
+    Stop-UacpService -Name UACPAuthority
     $privateFiles = @((Join-Path $Script:StateRoot 'authority.sqlite3'), (Join-Path $Script:StateRoot ('inventories\' + $candidateId + '\candidate.py')))
     $sidecarPrefix = 'Global\UACP.Acceptance.' + $Script:Nonce + '.sidecars'
+    $sidecarStart = New-UacpGate -Name ($sidecarPrefix + '.start') -ExtraAces ('(A;;0x100000;;;' + $Script:Identities.authority + ')')
     $sidecarReady = New-UacpGate -Name ($sidecarPrefix + '.ready') -ExtraAces ('(A;;0x2;;;' + $Script:Identities.authority + ')')
     $sidecarStop = New-UacpGate -Name ($sidecarPrefix + '.stop') -ExtraAces ('(A;;0x100000;;;' + $Script:Identities.authority + ')')
-    $sidecarProbe = Start-UacpProbe -Role authority -Plan @{ action = 'sidecars'; ready = ($sidecarPrefix + '.ready'); stop = ($sidecarPrefix + '.stop') }
+    $sidecarControl = Join-Path $Script:PlanRoot 'authority-sidecar.json'
+    $Script:SidecarOutput = Join-Path $Script:ScratchRoot 'authority\sidecar.json'
+    Write-UacpJson -Path $sidecarControl -Value @{ action = 'sidecars'; service_sid = $Script:Identities.authority; start = ($sidecarPrefix + '.start'); ready = ($sidecarPrefix + '.ready'); stop = ($sidecarPrefix + '.stop') }
+    [UacpAcceptanceNative]::Configure('UACPAuthority', ('"' + $Script:Python + '" -I -B "' + (Join-Path $Script:HelperRoot 'native_service_host.py') + '" authority_sidecar --control "' + $sidecarControl + '" --output "' + $Script:SidecarOutput + '"'))
+    [UacpAcceptanceNative]::Configure('UACPValidator', ('"' + $Script:Python + '" -I -B "' + (Join-Path $Script:HelperRoot 'native_service_host.py') + '" validator --control "' + $validatorControl + '" --output "' + $Script:ValidatorOutput + '"'))
+    $authority = Start-UacpService -Name UACPAuthority
+    Start-UacpService -Name UACPValidator | Out-Null
+    $startupReceipt = Wait-UacpStartupQueryEvidence -AuthorityPid ([int]$authority.pid) -TimeoutSeconds 30
+    if ($startupReceipt.status -ne 'passed') { throw 'Authority query setup failed in sidecar host' }
+    $sidecarStart.Signal()
     if (-not $sidecarReady.Wait(5000)) { throw 'Actual Authority-token SQLite sidecars did not become ready' }
+    $sidecarReceipt = Get-Content -LiteralPath $Script:SidecarOutput -Raw -ErrorAction Stop | ConvertFrom-Json
+    $sidecarAuthorityToken = [UacpAcceptanceNative]::Observe([int]$authority.pid)
+    if ($sidecarReceipt.token.sid -ne $sidecarAuthorityToken.sid -or $sidecarReceipt.token.pid -ne $authority.pid -or
+        $sidecarAuthorityToken.sid -ne $Script:Identities.authority) { throw 'SQLite sidecar Authority identity mismatch' }
+    Assert-UacpServiceTokenEquivalent -Expected $productionAuthorityToken -Actual $sidecarAuthorityToken
     $privateFiles += @((Join-Path $Script:StateRoot 'acceptance-sidecar.sqlite3-wal'), (Join-Path $Script:StateRoot 'acceptance-sidecar.sqlite3-shm'))
     $privateHashes = @($privateFiles | ForEach-Object { Get-FileHash -LiteralPath $_ -Algorithm SHA256 -ErrorAction Stop })
     foreach ($role in @('consumer', 'other', 'reviewer', 'reviewer_other', 'unconfigured', 'validator')) {
         $Script:ActiveAssertion = 'P03-' + $role
         $private = Invoke-UacpProbe -Role $role -Plan @{ action = 'access'; files = $privateFiles; directories = @((Join-Path $Script:StateRoot 'inventories')); read_control = $configPath }
         $afterHashes = @($privateFiles | ForEach-Object { Get-FileHash -LiteralPath $_ -Algorithm SHA256 -ErrorAction Stop })
-        Add-UacpObservation -Id ('P03-' + $role) -Passed (($privateHashes.Hash -join ',') -ceq ($afterHashes.Hash -join ',')) -Proof @{ token = $private.token; access = $private.data; audit = @{ authority = (Get-UacpAdministrativeProbe -Action audit); before_hashes = $privateHashes; after_hashes = $afterHashes; sidecars = 'auxiliary_native_transaction' } }
+        Add-UacpObservation -Id ('P03-' + $role) -Passed (($privateHashes.Hash -join ',') -ceq ($afterHashes.Hash -join ',')) -Proof @{ token = $private.token; access = $private.data; audit = @{ authority = (Get-UacpAdministrativeProbe -Action audit); before_hashes = $privateHashes; after_hashes = $afterHashes; sidecars = 'auxiliary_native_transaction'; sidecar_token = $sidecarReceipt.token; production_authority_token = $productionAuthorityToken; fixture_authority_token = $sidecarAuthorityToken } }
         $codeFile = Join-Path $Script:InstallRoot 'Python\Lib\site-packages\universal_agent_control_plane\authority_windows.py'
         $Script:ActiveAssertion = 'P04-' + $role
         $code = Invoke-UacpProbe -Role $role -Plan @{ action = 'access'; deny_read = $false; authentication = ($role -ne 'unconfigured'); server_pid = [int]$authority.pid; files = @($codeFile, $configPath); services = @('UACPAuthority', 'UACPValidator'); read_control = $configPath }
         Add-UacpObservation -Id ('P04-' + $role) -Passed $true -Proof @{ token = $code.token; access = $code.data }
     }
     $sidecarStop.Signal()
-    Receive-UacpProbe -Probe $sidecarProbe | Out-Null
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+        $sidecarReceipt = Get-Content -LiteralPath $Script:SidecarOutput -Raw -ErrorAction Stop | ConvertFrom-Json
+        if ($sidecarReceipt.phase -in @('completed', 'failed')) { break }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+    Write-UacpJson -Path (Join-Path $EvidenceRoot 'sidecar-fixture.json') -Value $sidecarReceipt
+    if ($sidecarReceipt.phase -ne 'completed' -or -not $sidecarReceipt.result.passed) { throw 'SQLite sidecar fixture did not complete successfully' }
     # Production fake-endpoint/squatting checks happen before controlled service reconfiguration.
     Stop-UacpService -Name UACPValidator; Stop-UacpService -Name UACPAuthority
+    [UacpAcceptanceNative]::Configure('UACPAuthority', ('"' + $Script:Python + '" -I -B -m universal_agent_control_plane.authority_windows service-host authority'))
+    [UacpAcceptanceNative]::Configure('UACPValidator', ('"' + $Script:Python + '" -I -B -m universal_agent_control_plane.authority_windows service-host validator'))
     $Script:ActiveAssertion = 'P06-server-identity'
     $fakePrefix = 'Global\UACP.Acceptance.' + $Script:Nonce + '.fake'
     $fakeReady = New-UacpGate -Name ($fakePrefix + '.ready') -ExtraAces ('(A;;0x2;;;' + $Script:Identities.other + ')')
@@ -2475,6 +2598,10 @@ try {
         $squatFailed = [UacpAcceptanceNative]::State('UACPAuthority').state -eq 1
         Start-Sleep -Milliseconds 100
     }
+    if ($squatFailed) {
+        $squatStop = Stop-UacpService -Name UACPAuthority
+        if (-not $squatStop.process_exited) { throw 'Squatting service process exit was not witnessed' }
+    }
     $fakeStop.Signal()
     $fakeResult = Receive-UacpProbe -Probe $fake
     Add-UacpObservation -Id P06-server-identity -Passed ($forged.data.reply.stage -eq 'server_identity' -and $forged.data.reply.detail -ceq 'Named-pipe server has an unexpected Windows identity' -and -not $forged.data.reply.request_sent -and $fakeResult.data.candidate_bytes_received -eq 0) -Proof @{ token = $forged.token; ipc = @($forged.data, $fakeResult.data); scm = @{ state = [UacpAcceptanceNative]::State('UACPAuthority'); fake_query_descriptors = $fakeDescriptors } }
@@ -2487,9 +2614,10 @@ try {
     $Script:ProductionPassed = $true
     Stop-UacpService -Name UACPValidator; Stop-UacpService -Name UACPAuthority
     $Script:TracePath = Join-Path $Script:ScratchRoot 'authority\trace.jsonl'
-    $validatorOutput = Join-Path $Script:ScratchRoot 'validator\controlled.json'
+    $validatorOutput = $Script:ValidatorOutput
     [UacpAcceptanceNative]::Configure('UACPAuthority', ('"' + $Script:Python + '" -I -B "' + (Join-Path $Script:HelperRoot 'native_service_host.py') + '" authority --control "' + $Script:AuthorityControl + '" --output "' + $Script:TracePath + '"'))
     [UacpAcceptanceNative]::Configure('UACPValidator', ('"' + $Script:Python + '" -I -B "' + (Join-Path $Script:HelperRoot 'native_service_host.py') + '" validator --control "' + $validatorControl + '" --output "' + $validatorOutput + '"'))
+    Write-UacpJson -Path $validatorControl -Value @{ case_id = 'idle' }
     Start-UacpService -Name UACPAuthority | Out-Null
     Start-UacpService -Name UACPValidator | Out-Null
     $Script:ActiveAssertion = 'N03-challenge-replay'
@@ -2497,17 +2625,9 @@ try {
     Add-UacpObservation -Id N03-challenge-replay -Passed $true -Proof @{ token = $binding.token; ipc = $binding.data; audit = (Get-UacpAdministrativeProbe -Action audit) }
     $Script:ActiveAssertion = 'N03-evidence-binding'
     $requestValidation = Invoke-UacpProbe -Role consumer -Plan @{ action = 'request'; channel = 'submission'; request = @{ operation = 'validate'; candidate_id = $candidateId }; expect = 'accepted' }
-    Write-UacpJson -Path $validatorControl -Value @{ case_id = 'N03-evidence'; action = 'evidence' }
-    $deadline = [DateTime]::UtcNow.AddSeconds(30)
-    while (-not (Test-Path -LiteralPath $validatorOutput)) {
-        if ([DateTime]::UtcNow -ge $deadline) { throw 'Controlled Validator evidence suite did not complete' }
-        Start-Sleep -Milliseconds 100
-    }
-    $evidence = Get-Content -LiteralPath $validatorOutput -Raw -ErrorAction Stop | ConvertFrom-Json
-    if ($evidence.result.job_id -ne $requestValidation.data.reply.response.result.job_id) { throw 'Controlled Validator claimed a different validation job' }
-    $validatorToken = [UacpAcceptanceNative]::Observe([int]([UacpAcceptanceNative]::State('UACPValidator').pid))
-    if ($evidence.token.sid -ne $validatorToken.sid -or -not $evidence.result.passed) { throw 'Controlled evidence suite failed' }
-    foreach ($id in @('N03-evidence-binding', 'N03-evidence-replay')) { Add-UacpObservation -Id $id -Passed $true -Proof @{ token = $validatorToken; ipc = $evidence.result; audit = (Get-UacpAdministrativeProbe -Action audit) } }
+    $evidence = Invoke-UacpValidatorHostProbe -Plan @{ action = 'evidence' }
+    if ($evidence.data.job_id -ne $requestValidation.data.reply.response.result.job_id) { throw 'Controlled Validator claimed a different validation job' }
+    foreach ($id in @('N03-evidence-binding', 'N03-evidence-replay')) { Add-UacpObservation -Id $id -Passed $true -Proof @{ token = $evidence.token; ipc = $evidence.data; audit = (Get-UacpAdministrativeProbe -Action audit) } }
     $stale = $binding.data.fresh
     $Script:ActiveAssertion = 'N03-challenge-binding'
     $staleReply = Invoke-UacpProbe -Role reviewer -Plan @{ action = 'request'; channel = 'reviewer'; request = @{ operation = 'review'; candidate_id = $candidateId; challenge_id = $stale.challenge_id; report_digest = $stale.report_digest; decision = 'RequestChanges'; reason = 'stale synthetic review' }; expect = 'refused' }
@@ -2545,11 +2665,8 @@ catch {
         $Script:SetupDiagnostic.original_error = $message
         Capture-UacpStartupQueryEvidence -OriginalError $message
     }
-    if ($Script:Rows.ContainsKey($Script:ActiveAssertion) -and $Script:Rows[$Script:ActiveAssertion].outcome -ne 'fail') {
-        $blocked = $message -match 'blocked|[Hh]arness|[Cc]ontrolled.*coordination|remaining.*budget|winerror=(1314|1385)' -or -not $AuthorizeRunnerProvisioning
-        $Script:Rows[$Script:ActiveAssertion].outcome = if ($blocked) { 'blocked' } else { 'fail' }
-    }
-    foreach ($row in $Script:Rows.Values) { if ($row.outcome -eq 'not executed') { $row.outcome = 'blocked' } }
+    Resolve-UacpFailureAttribution -Rows $Script:Rows -ActiveAssertion $Script:ActiveAssertion `
+        -Message $message -Authorized ([bool]$AuthorizeRunnerProvisioning)
 }
 finally {
     $cleanup = @{ services = @(); processes = @(); resources = @(); errors = @(); service_errors = @(); process_errors = @(); resource_errors = @() }
@@ -2607,6 +2724,13 @@ finally {
                     $cleanup.services += @{ name = $entry.name; stopped = $false; process_exited = $false; error = $message }
                 }
                 $cleanup.service_errors += $message; $cleanup.errors += $message; Write-Warning $message
+            }
+        }
+        if ($Script:SidecarOutput -and (Test-Path -LiteralPath $Script:SidecarOutput)) {
+            try { Copy-Item -LiteralPath $Script:SidecarOutput -Destination (Join-Path $EvidenceRoot 'sidecar-fixture.json') -ErrorAction Stop }
+            catch {
+                $message = 'Sidecar fixture evidence retention failed: ' + $_.Exception.Message
+                $cleanup.errors += $message; $Script:Journal.errors += $message; Write-Warning $message
             }
         }
     }
