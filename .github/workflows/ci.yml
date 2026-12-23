@@ -72,7 +72,7 @@ jobs:
       - name: Verify pinned approved source revision
         shell: bash
         env:
-          APPROVED_SOURCE_REVISION: 182d6539279abed6a308f982837dccc115d741f5
+          APPROVED_SOURCE_REVISION: 37d626d945964e7fbcea8cef75402ad933a6fccc
         run: |
           set -e
           git fetch --no-tags --depth=1 origin "$APPROVED_SOURCE_REVISION"
