@@ -16,14 +16,22 @@ from typing import Any
 from universal_agent_control_plane.authority import AuthorityError, Channel
 from universal_agent_control_plane.authority_models import CandidateBundle, MAX_FRAME_BYTES
 from universal_agent_control_plane.authority_windows import (
-    ADMIN_SID, CLIENT_PIPE_RIGHTS, INSTALL_ROOT, PIPE_NAMES, WindowsSecurity,
-    _read_exact, load_config, preflight, read_frame, write_frame,
+    ADMIN_SID, CLIENT_PIPE_RIGHTS, DACL_SECURITY_INFORMATION, INSTALL_ROOT, PIPE_NAMES,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_QUERY_SETUP, SE_KERNEL_OBJECT,
+    TOKEN_QUERY, TOKEN_QUERY_SETUP, WindowsSecurity, _read_exact, load_config,
+    preflight, read_frame, write_frame,
 )
 from universal_agent_control_plane.component_validation import canonical_digest, validate_static_inventory
 
 AUTHORITY_DATABASE = Path(r"C:\ProgramData\UACP\authority.sqlite3")
 CLIENT_ACCESS_DIAGNOSTIC_MASKS = (0x1, 0x2, 0x3, CLIENT_PIPE_RIGHTS)
 CLIENT_ACCESS_WAIT_MILLISECONDS = 2000
+
+
+class FakeEndpointSetupError(AuthorityError):
+    def __init__(self, message: str, evidence: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.evidence = evidence
 
 
 def _require(result: bool, message: str) -> None:
@@ -672,17 +680,147 @@ def peer(plan: dict[str, Any]) -> dict[str, Any]:
     return {"received_bytes": received, "mode": plan["mode"], "passed": True}
 
 
+def _configure_owned_fake_query_dacl(
+    native: WindowsSecurity,
+    handle: Any,
+    recipient: str,
+    rights: int,
+    object_name: str,
+    evidence: dict[str, Any],
+) -> None:
+    before, dacl = native._kernel_descriptor_snapshot(handle)
+    evidence["dacl_before"] = before
+    added = native._ensure_query_dacl(dacl, [recipient], rights, object_name)
+    evidence["aces_added"] = added
+    if added:
+        native.security.SetSecurityInfo(
+            handle, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, None, None, dacl, None,
+        )
+        evidence["update_completed"] = True
+    else:
+        evidence["update_completed"] = True
+        evidence["idempotent"] = True
+    after, _ = native._kernel_descriptor_snapshot(handle)
+    evidence["dacl_after"] = after
+    native._validate_descriptor_preservation(
+        before, after, [recipient], rights, added, object_name,
+    )
+    native._validate_query_dacl(after, [recipient], rights, object_name)
+
+
+def _prepare_owned_fake_query_security(
+    native: WindowsSecurity,
+    intended_sid: str,
+    consumer_sid: str,
+) -> dict[str, Any]:
+    observed_sid = native.current_sid()
+    evidence: dict[str, Any] = {
+        "phase": "fake_endpoint_owned_query_setup",
+        "status": "preparing",
+        "intended_sid": intended_sid,
+        "observed_sid": observed_sid,
+        "consumer_sid": consumer_sid,
+        "process": {
+            "pid": os.getpid(),
+            "requested_access": hex(PROCESS_QUERY_SETUP),
+            "granted_access": hex(PROCESS_QUERY_LIMITED_INFORMATION),
+            "handle_acquired": False,
+        },
+        "token": {
+            "requested_access": hex(TOKEN_QUERY_SETUP),
+            "granted_access": hex(TOKEN_QUERY),
+            "handle_acquired": False,
+        },
+        "cleanup_errors": [],
+    }
+    if observed_sid != intended_sid:
+        error = AuthorityError(
+            f"Fake endpoint identity mismatch: intended {intended_sid}, observed {observed_sid}"
+        )
+        evidence["status"] = "failed"
+        evidence["error"] = str(error)
+        raise FakeEndpointSetupError(str(error), evidence) from error
+
+    process = None
+    token = None
+    setup_error: Exception | None = None
+    try:
+        process = native.api.OpenProcess(PROCESS_QUERY_SETUP, False, os.getpid())
+        evidence["process"]["handle_acquired"] = True
+        _configure_owned_fake_query_dacl(
+            native, process, consumer_sid, PROCESS_QUERY_LIMITED_INFORMATION,
+            "Fake endpoint process", evidence["process"],
+        )
+        token = native.security.OpenProcessToken(process, TOKEN_QUERY_SETUP)
+        evidence["token"]["handle_acquired"] = True
+        _configure_owned_fake_query_dacl(
+            native, token, consumer_sid, TOKEN_QUERY, "Fake endpoint token",
+            evidence["token"],
+        )
+        evidence["status"] = "passed"
+    except Exception as exc:
+        setup_error = exc
+        evidence["status"] = "failed"
+        evidence["error"] = str(exc)
+        evidence["winerror"] = getattr(exc, "winerror", None)
+    finally:
+        for name, handle in (("token", token), ("process", process)):
+            if handle is None:
+                continue
+            evidence[name]["handle_close_attempted"] = True
+            try:
+                handle.Close()
+                evidence[name]["handle_close_succeeded"] = True
+            except Exception as exc:
+                evidence[name]["handle_close_succeeded"] = False
+                evidence[name]["handle_close_error"] = str(exc)
+                evidence["cleanup_errors"].append(
+                    f"{name} handle close failed: {exc}"
+                )
+    if setup_error is not None:
+        raise FakeEndpointSetupError(
+            f"Fake endpoint owned query setup failed: {setup_error}", evidence,
+        ) from setup_error
+    if evidence["cleanup_errors"]:
+        cleanup_error = AuthorityError("; ".join(evidence["cleanup_errors"]))
+        raise FakeEndpointSetupError(str(cleanup_error), evidence) from cleanup_error
+    return evidence
+
+
+def _close_fake_server_resource(
+    evidence: dict[str, Any],
+    name: str,
+    resource: Any,
+) -> None:
+    if resource is None:
+        return
+    try:
+        resource.Close()
+    except Exception as exc:
+        evidence["cleanup_errors"].append(f"{name} close failed: {exc}")
+
+
 def fake_server(plan: dict[str, Any]) -> dict[str, Any]:
     native = WindowsSecurity()
-    descriptor = native.pipe_descriptor(native.current_sid(), [plan["client_sid"]])
-    handle = native.pipe.CreateNamedPipe(PIPE_NAMES["submission"], 3 | 0x40000000 | 0x80000,
-                                        8, 1, 65536, 65536, 5000, descriptor)
-    ready = native.event.OpenEvent(2, False, plan["ready"])
-    stop = native.event.OpenEvent(0x100000, False, plan["stop"])
-    connection = native.types.OVERLAPPED()
-    connection.hEvent = native.event.CreateEvent(None, True, False, None)
+    security = _prepare_owned_fake_query_security(
+        native, plan["server_sid"], plan["client_sid"],
+    )
+    handle = None
+    ready = None
+    stop = None
+    connection = None
     count = 0
+    operation_error: Exception | None = None
     try:
+        descriptor = native.pipe_descriptor(security["observed_sid"], [plan["client_sid"]])
+        handle = native.pipe.CreateNamedPipe(
+            PIPE_NAMES["submission"], 3 | 0x40000000 | 0x80000,
+            8, 1, 65536, 65536, 5000, descriptor,
+        )
+        ready = native.event.OpenEvent(2, False, plan["ready"])
+        stop = native.event.OpenEvent(0x100000, False, plan["stop"])
+        connection = native.types.OVERLAPPED()
+        connection.hEvent = native.event.CreateEvent(None, True, False, None)
         native.event.SetEvent(ready)
         already_connected = False
         try:
@@ -703,12 +841,27 @@ def fake_server(plan: dict[str, Any]) -> dict[str, Any]:
         except native.types.error as exc:
             _require(exc.winerror in {109, 232, 233}, f"Unexpected fake-server read error {exc.winerror}")
         _require(native.event.WaitForSingleObject(stop, 15000) == 0, "Fake server stop timeout")
+    except Exception as exc:
+        operation_error = exc
     finally:
-        ready.Close()
-        stop.Close()
-        connection.hEvent.Close()
-        handle.Close()
-    return {"candidate_bytes_received": count, "passed": count == 0}
+        _close_fake_server_resource(
+            security, "connection_event", connection.hEvent if connection is not None else None,
+        )
+        _close_fake_server_resource(security, "stop_gate", stop)
+        _close_fake_server_resource(security, "ready_gate", ready)
+        _close_fake_server_resource(security, "pipe", handle)
+    if operation_error is not None:
+        raise FakeEndpointSetupError(
+            f"Fake endpoint failed: {operation_error}", security,
+        ) from operation_error
+    if security["cleanup_errors"]:
+        cleanup_error = AuthorityError("; ".join(security["cleanup_errors"]))
+        raise FakeEndpointSetupError(str(cleanup_error), security) from cleanup_error
+    return {
+        "candidate_bytes_received": count,
+        "passed": count == 0,
+        "security": security,
+    }
 
 
 def sidecars(plan: dict[str, Any]) -> dict[str, Any]:
@@ -817,6 +970,8 @@ def main() -> None:
     except (AuthorityError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         result = {"token": _token(), "error": type(exc).__name__,
                   "winerror": getattr(exc, "winerror", None), "detail": str(exc), "result": {"passed": False}}
+        if isinstance(exc, FakeEndpointSetupError):
+            result["fixture_evidence"] = exc.evidence
     args.output.write_text(json.dumps(result, indent=2), encoding="utf-8")
     raise SystemExit(0 if result["result"]["passed"] else 1)
 

@@ -1211,10 +1211,21 @@ privilege is forbidden. Interactive logon refusal, native import errors,
 incompatible ancestor ownership/ACLs or failed server authentication block
 acceptance. No privilege enablement, account-right assignment,
 SYSTEM fallback or preflight relaxation exists.
-The owned fake-server process/token receives consumer query-only access so its
-negative assertion must demonstrate an actual SID mismatch, not merely access
-denial while querying the server. A sink read timeout or integrity error cannot
-stand in for proof of zero candidate bytes.
+The owned fake endpoint configures its own process DACL and primary-token DACL
+before it signals readiness. The configured consumer receives only process
+`0x1000` and primary-token `0x8` query rights. The coordinator does not open the
+endpoint token with administrative DACL rights. The fake process validates that
+the added ACEs are exact and direct, that the remaining descriptor is unchanged,
+and that its observed SID matches the configured `other` identity. Setup
+failures retain the exact before/after descriptors, original exception and close
+results, and cannot signal readiness.
+
+P06 still requires the real production consumer to reach server-identity
+verification, observe the unexpected `other` SID, reject with the exact
+`Named-pipe server has an unexpected Windows identity` reason, and send no
+application request. The fake endpoint independently confirms that it received
+zero request bytes. A generic access denial, unavailable identity, failed launch,
+setup failure, timeout or descriptor error cannot satisfy P06.
 
 ## Checkpoints and evidence classes
 
