@@ -464,13 +464,13 @@ public static class UacpAcceptanceNative {
             return TokenSnapshot(token,pid==0 ? System.Diagnostics.Process.GetCurrentProcess().Id : pid);
         } finally { if(token!=IntPtr.Zero) CloseHandle(token); if(pid!=0) CloseHandle(process); }
     }
-    static Exception CleanupFailedChild(Child child,Exception original) {
+    static Exception CleanupFailedChild(Child child,Exception original,bool allowTermination=true) {
         child.MarkLaunchFailed();
         bool alive=false,known=false;
         try {
             alive=child.Alive();
             known=true;
-            if(alive) {
+            if(alive && allowTermination) {
                 try { child.Terminate(); }
                 catch { }
             }
@@ -500,7 +500,7 @@ public static class UacpAcceptanceNative {
             throw new InvalidOperationException("Suspended credential child holds SeDebugPrivilege");
     }
     static Child CompleteLaunch(
-        PROCESS_INFORMATION information,int pid,string expectedSid,IChildNative native
+        PROCESS_INFORMATION information,int pid,string expectedSid,IChildNative native,bool allowTermination=true
     ) {
         Child child=new Child(native,information.process,information.thread,pid);
         try {
@@ -508,7 +508,7 @@ public static class UacpAcceptanceNative {
             if(expectedSid!=null) VerifyCredentialChild(child.token,expectedSid);
             return child;
         } catch(Exception original) {
-            throw CleanupFailedChild(child,original);
+            throw CleanupFailedChild(child,original,allowTermination);
         }
     }
     static Child LaunchWithToken(IntPtr token,string executable,string arguments,string directory,string[] environment) {
@@ -526,6 +526,12 @@ public static class UacpAcceptanceNative {
         string user,string expectedSid,IntPtr password,string executable,string arguments,
         string directory,string[] environment
     ) {
+        return Credential(user,expectedSid,password,executable,arguments,directory,environment,true);
+    }
+    public static Child Credential(
+        string user,string expectedSid,IntPtr password,string executable,string arguments,
+        string directory,string[] environment,bool allowTermination
+    ) {
         string block=String.Join("\0",environment)+"\0";
         IntPtr env=Marshal.StringToHGlobalUni(block);
         STARTUPINFO startup=new STARTUPINFO(); startup.cb=Marshal.SizeOf(typeof(STARTUPINFO)); startup.desktop="";
@@ -535,7 +541,7 @@ public static class UacpAcceptanceNative {
                 0x08000404,env,directory,ref startup,out information)) Error("CreateProcessWithLogonW");
         } finally { Marshal.FreeHGlobal(env); }
         return CompleteLaunch(
-            information,(int)information.pid,expectedSid,new NativeChildOperations()
+            information,(int)information.pid,expectedSid,new NativeChildOperations(),allowTermination
         );
     }
     public static Child ServiceToken(int pid,string executable,string arguments,string directory,string[] environment) {
@@ -550,19 +556,24 @@ public static class UacpAcceptanceNative {
     public static ChildLaunchFixtureResult ExerciseCredentialLaunch(
         ChildNativeOutcomes outcomes,string expectedSid
     ) {
+        return ExerciseCredentialLaunch(outcomes,expectedSid,true);
+    }
+    public static ChildLaunchFixtureResult ExerciseCredentialLaunch(
+        ChildNativeOutcomes outcomes,string expectedSid,bool allowTermination
+    ) {
         PROCESS_INFORMATION information=new PROCESS_INFORMATION {
             process=new IntPtr(101),thread=new IntPtr(202),pid=424242,tid=424243
         };
         ChildLaunchFixtureResult result=new ChildLaunchFixtureResult();
         try {
-            result.child=CompleteLaunch(information,(int)information.pid,expectedSid,outcomes);
+            result.child=CompleteLaunch(information,(int)information.pid,expectedSid,outcomes,allowTermination);
             result.child.VerifyAndResume(expectedSid);
         } catch(Exception error) {
             result.error=error;
             ChildLaunchException launchError=error as ChildLaunchException;
             if(launchError!=null) result.child=launchError.child;
             else if(result.child!=null) {
-                try { throw CleanupFailedChild(result.child,error); }
+                try { throw CleanupFailedChild(result.child,error,allowTermination); }
                 catch(Exception cleanupError) {
                     result.error=cleanupError;
                     result.child=((ChildLaunchException)cleanupError).child;
@@ -1363,9 +1374,15 @@ function Start-UacpProbe {
             $credential = $Script:Credentials[$Role]
             $buffer = [System.Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($credential.Password)
             try {
-                $child = [UacpAcceptanceNative]::Credential(
-                    $credential.UserName, $Script:Identities[$Role],
-                    $buffer, $Script:Python, $arguments, $scratch, $environment)
+                if ($FourCaseReproduction) {
+                    $child = [UacpAcceptanceNative]::Credential(
+                        $credential.UserName, $Script:Identities[$Role],
+                        $buffer, $Script:Python, $arguments, $scratch, $environment, $false)
+                } else {
+                    $child = [UacpAcceptanceNative]::Credential(
+                        $credential.UserName, $Script:Identities[$Role],
+                        $buffer, $Script:Python, $arguments, $scratch, $environment)
+                }
             } finally {
                 [System.Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($buffer)
             }
@@ -1701,12 +1718,15 @@ function Start-UacpService {
 function Stop-UacpService {
     <#.SYNOPSIS Stops an owned service without forceful termination. #>
     [CmdletBinding(SupportsShouldProcess)]
-    param([Parameter(Mandatory = $true)][string]$Name)
+    param([Parameter(Mandatory = $true)][string]$Name, [switch]$NonBlockingStop)
     if ($PSCmdlet.ShouldProcess($Name, 'Stop owned service gracefully')) {
         $deadline = [DateTime]::UtcNow.AddSeconds(30)
         $oldPid = [UacpAcceptanceNative]::State($Name).pid
         $service = Get-Service -Name $Name -ErrorAction Stop
-        if ($service.Status -ne 'Stopped') { Stop-Service -Name $Name -ErrorAction Stop }
+        if ($service.Status -ne 'Stopped') {
+            if ($NonBlockingStop) { Stop-Service -Name $Name -NoWait -ErrorAction Stop }
+            else { Stop-Service -Name $Name -ErrorAction Stop }
+        }
         $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
         if ([UacpAcceptanceNative]::State($Name).state -ne 1) { throw 'SCM stop not confirmed' }
         while ($oldPid -ne 0 -and (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {
@@ -1931,7 +1951,8 @@ function Get-UacpFourCaseProblems {
             $serverArgs.pipe_mode -ne 8 -or $serverArgs.max_instances -ne 1 -or
             $serverArgs.in_buffer_size -ne 65536 -or $serverArgs.out_buffer_size -ne 65536 -or
             $serverArgs.default_timeout -ne 5000 -or $serverArgs.inherit_handle -ne $false -or
-            @($item.close | Where-Object { $_.status -eq 'closed' }).Count -ne 2) {
+            @($item.close | Where-Object { $_.status -eq 'closed' }).Count -ne 2 -or
+            @($item.close | Where-Object { $_.status -ne 'closed' }).Count -gt 0) {
             $problems += "$($spec.case): incomplete server evidence"
         }
         if ($item.dacl.status -eq 'observed') {
@@ -2452,7 +2473,7 @@ finally {
     }
     foreach ($entry in $Script:Journal.services) {
         if ($entry.created) {
-            try { $cleanup.services += (Stop-UacpService -Name $entry.name) }
+            try { $cleanup.services += (Stop-UacpService -Name $entry.name -NonBlockingStop:$FourCaseReproduction) }
             catch { $cleanup.service_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
         }
     }
@@ -2477,12 +2498,13 @@ finally {
                 $stateBefore = $child.CleanupState
                 try {
                     if (-not $stateBefore.launchFailed) { $child.Wait(30000) | Out-Null }
+                    elseif ($FourCaseReproduction) { throw 'Diagnostic child launch failed; process retained without forced termination' }
                     else { $child.Terminate(); $Script:ForcedTermination = $true }
                 } catch {
                     $cleanup.process_errors += $_.Exception.Message
                     $cleanup.errors += $_.Exception.Message
                     Write-Warning $_.Exception.Message
-                    if ($stateBefore.launchFailed) { throw }
+                    if ($stateBefore.launchFailed -or $FourCaseReproduction) { throw }
                     try {
                         $child.Terminate()
                         $Script:ForcedTermination = $true
@@ -2530,8 +2552,24 @@ finally {
             }
         }
     }
+    $retainOwnedResources = $false
+    if ($FourCaseReproduction) {
+        $exit = $cleanup.diagnostic_service_exit
+        $retainOwnedResources = ($exit.status -ne 'exited' -or $exit.pid -ne $witnessPid -or
+            $exit.handle_close -ne 'closed' -or @($cleanup.processes | Where-Object { -not $_.exited }).Count -gt 0)
+        if ($retainOwnedResources) {
+            $message = 'Run-owned services, accounts, and roots retained because diagnostic process exit is unconfirmed'
+            $cleanup.resource_errors += $message; $cleanup.errors += $message; Write-Warning $message
+        }
+    }
     foreach ($entry in $Script:Journal.services) {
         if ($entry.created) {
+            if ($retainOwnedResources) {
+                $role = if ($entry.name -eq 'UACPAuthority') { 'authority' } else { 'validator' }
+                $cleanup.resources += @{ service = $entry.name; sid = $Script:Identities[$role]; created = $true;
+                    disposition = 'retained'; reason = 'diagnostic_process_exit_unconfirmed' }
+                continue
+            }
             try {
                 [UacpAcceptanceNative]::Remove($entry.name)
                 $end = [DateTime]::UtcNow.AddSeconds(30)
@@ -2544,6 +2582,11 @@ finally {
     }
     foreach ($entry in $Script:Journal.users) {
         if ($entry.created) {
+            if ($retainOwnedResources) {
+                $cleanup.resources += @{ name = $entry.name; role = $entry.role; sid = $entry.sid; created = $true;
+                    disposition = 'retained'; reason = 'diagnostic_process_exit_unconfirmed' }
+                continue
+            }
             try {
                 $user = Get-LocalUser -Name $entry.name -ErrorAction Stop
                 if ($user.SID.Value -ne $entry.sid) { throw 'Cleanup account ownership mismatch' }
@@ -2556,6 +2599,11 @@ finally {
     foreach ($credential in $Script:Credentials.Values) { $credential.Password.Dispose() }
     foreach ($entry in @($Script:Journal.roots | Select-Object -Last 4)) {
         if ($entry.created) {
+            if ($retainOwnedResources) {
+                $cleanup.resources += @{ path = $entry.path; created = $true; disposition = 'retained';
+                    reason = 'diagnostic_process_exit_unconfirmed' }
+                continue
+            }
             try {
                 if ($PSCmdlet.ShouldProcess($entry.path, 'Remove verified run-owned location')) {
                     if ((Get-Item -LiteralPath $entry.path -Force -ErrorAction Stop).Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Cleanup root is a reparse point' }

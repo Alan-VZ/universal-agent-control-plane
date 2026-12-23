@@ -3,9 +3,11 @@ from __future__ import annotations
 import base64
 import copy
 import json
+import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -121,7 +123,7 @@ def server_native(label_error: bool = False) -> SimpleNamespace:
                               OVERLAPPED=lambda: SimpleNamespace(hEvent=None)),
         pipe=SimpleNamespace(CreateNamedPipe=Mock(return_value=pipe), ConnectNamedPipe=Mock(return_value=997)),
         event=SimpleNamespace(CreateEvent=Mock(return_value=event), WaitForSingleObject=Mock(return_value=0)),
-        file=SimpleNamespace(CancelIo=Mock()),
+        file=SimpleNamespace(CancelIo=Mock(), GetOverlappedResult=Mock(return_value=0)),
         _dacl_descriptor_snapshot=Mock(return_value={"aces": ["actual"]}),
         _mandatory_label_snapshot=Mock(return_value={"status": "unavailable", "labels": []}),
     )
@@ -195,6 +197,74 @@ def test_server_does_not_close_pending_overlapped_handles_after_bounded_wait() -
     native.pipe.CreateNamedPipe.return_value.Close.assert_not_called()
 
 
+def test_deferred_io_is_retained_until_completion_and_preserves_cancellation_error() -> None:
+    native = server_native()
+    native.file.CancelIo.side_effect = NativeError(5)
+    released = threading.Event()
+    waiting = threading.Event()
+
+    def wait(_event: object, timeout: int) -> int:
+        assert timeout == 2000
+        waiting.set()
+        return 0 if released.wait(2) else 258
+
+    native.event.WaitForSingleObject.side_effect = wait
+    native.file.GetOverlappedResult.side_effect = NativeError(995)
+    row, handles = reproduction.start_server_case(
+        native, {"case": "A", "pipe_name": "pipe-A", "allow_mask": 0x100003},
+        "service-sid", "consumer-sid",
+    )
+    assert reproduction.close_server_case(native, row, handles) is False
+    snapshots = [copy.deepcopy(row)]
+    worker = threading.Thread(
+        target=reproduction.keep_deferred_io,
+        args=(native, [(row, handles)], lambda: snapshots.append(copy.deepcopy(row))),
+    )
+    worker.start()
+    try:
+        assert waiting.wait(5)
+        assert worker.is_alive()
+        native.pipe.CreateNamedPipe.return_value.Close.assert_not_called()
+        native.event.CreateEvent.return_value.Close.assert_not_called()
+    finally:
+        released.set()
+        worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert snapshots[0]["cancel"]["winerror"] == 5
+    assert snapshots[-1]["close"][0]["status"] == "deferred_to_process_exit"
+    assert snapshots[-1]["deferred_completion"]["winerror"] == 995
+    native.pipe.CreateNamedPipe.return_value.Close.assert_called_once()
+    native.event.CreateEvent.return_value.Close.assert_called_once()
+
+
+def test_pending_io_is_not_closed_when_completion_cannot_be_collected() -> None:
+    native = server_native()
+    native.file.GetOverlappedResult.side_effect = NativeError(996)
+    row, handles = reproduction.start_server_case(
+        native, {"case": "A", "pipe_name": "pipe-A", "allow_mask": 0x100003},
+        "service-sid", "consumer-sid",
+    )
+    assert reproduction.close_server_case(native, row, handles) is False
+    assert row["io_completion"]["winerror"] == 996
+    assert row["close"][0]["status"] == "deferred_to_process_exit"
+    native.pipe.CreateNamedPipe.return_value.Close.assert_not_called()
+    native.event.CreateEvent.return_value.Close.assert_not_called()
+
+
+def test_unknown_connect_return_is_treated_as_pending_until_confirmed() -> None:
+    native = server_native()
+    native.pipe.ConnectNamedPipe.return_value = None
+    native.event.WaitForSingleObject.return_value = 258
+    row, handles = reproduction.start_server_case(
+        native, {"case": "A", "pipe_name": "pipe-A", "allow_mask": 0x100003},
+        "service-sid", "consumer-sid",
+    )
+    assert reproduction.close_server_case(native, row, handles) is False
+    assert row["close"][0]["status"] == "deferred_to_process_exit"
+    native.pipe.CreateNamedPipe.return_value.Close.assert_not_called()
+    native.event.CreateEvent.return_value.Close.assert_not_called()
+
+
 @pytest.mark.parametrize("filename", ["native_probe.py", "native_service_host.py"])
 def test_helpers_import_from_protected_directory_in_isolated_python(filename: str) -> None:
     path = Path(__file__).with_name(filename)
@@ -211,9 +281,31 @@ def test_helpers_import_from_protected_directory_in_isolated_python(filename: st
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_probe_lazily_imports_reproduction_from_its_protected_directory() -> None:
+    path = Path(__file__).with_name("native_probe.py")
+    code = (
+        "import pathlib,sys,types; p=pathlib.Path(sys.argv[1]); "
+        "ns={'__name__':'isolated_fixture','__file__':str(p)}; "
+        "exec(compile(p.read_bytes(),str(p),'exec'),ns); "
+        "assert 'pipe_reproduction' not in sys.modules; "
+        "ns['WindowsSecurity']=lambda: types.SimpleNamespace(current_sid=lambda:'consumer'); "
+        "result=ns['perform']({'action':'four_case_reproduction','progress_path':'unused',"
+        "'cases':[],'expected_sid':'consumer'}); "
+        "assert result['diagnostic']['identity_matches']; "
+        "assert pathlib.Path(sys.modules['pipe_reproduction'].__file__).resolve().parent == p.parent"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", code, str(path)],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("fail", [False, True])
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize("retention_failure", [False, True])
 def test_service_host_preserves_cases_and_closes_created_handles(
-    monkeypatch: pytest.MonkeyPatch, fail: bool,
+    monkeypatch: pytest.MonkeyPatch, fail: bool, deferred: bool, retention_failure: bool,
 ) -> None:
     plan = {
         "service_sid": "service", "consumer_sid": "consumer",
@@ -223,10 +315,13 @@ def test_service_host_preserves_cases_and_closes_created_handles(
     reads = iter([json.dumps(plan), json.dumps({"action": "release"})])
     reports = []
     monkeypatch.setattr(Path, "read_text", lambda *_args, **_kwargs: next(reads))
-    monkeypatch.setattr(
-        Path, "write_text",
-        lambda _path, content, **_kwargs: reports.append(json.loads(content)),
-    )
+    def write_report(_path: Path, content: str, **_kwargs: Any) -> None:
+        report = json.loads(content)
+        reports.append(report)
+        if retention_failure and report["phase"] == "closed":
+            raise OSError("report retention failed")
+
+    monkeypatch.setattr(Path, "write_text", write_report)
     monkeypatch.setattr(Path, "replace", lambda _path, target: target)
     monkeypatch.setattr(native_service_host, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(native_service_host.production, "INSTALL_ROOT", Path(__file__).resolve().parent)
@@ -245,12 +340,21 @@ def test_service_host_preserves_cases_and_closes_created_handles(
         created.append(row)
         return row, [("pipe", object())]
 
-    def close(_native: object, row: dict[str, Any], _handles: list[tuple[str, Any]]) -> None:
+    def close(_native: object, row: dict[str, Any], _handles: list[tuple[str, Any]]) -> bool:
         closed.append(row["case"])
-        row["close"].append({"status": "closed"})
+        is_deferred = deferred and row["case"] == "A"
+        row["close"].append({"status": "deferred_to_process_exit" if is_deferred else "closed"})
+        return not is_deferred
 
     monkeypatch.setattr(reproduction, "start_server_case", create)
     monkeypatch.setattr(reproduction, "close_server_case", close)
+    retained = []
+
+    def keep(_native: object, resources: list[Any], _publish: object) -> None:
+        assert reports[-1]["phase"] == "closed"
+        retained.extend(resources)
+
+    monkeypatch.setattr(reproduction, "keep_deferred_io", keep)
     framework = type("ServiceFramework", (), {"__init__": lambda self, args: None})
     manager = SimpleNamespace(Initialize=Mock(), PrepareToHostSingle=Mock())
     manager.StartServiceCtrlDispatcher = lambda: manager.PrepareToHostSingle.call_args.args[0]([]).SvcDoRun()
@@ -260,9 +364,14 @@ def test_service_host_preserves_cases_and_closes_created_handles(
         sys, "argv",
         ["native_service_host.py", "pipe_reproduction", "--control", "control.json", "--output", "output.json"],
     )
-    native_service_host.main()
+    if retention_failure:
+        with pytest.raises(OSError, match="report retention failed"):
+            native_service_host.main()
+    else:
+        native_service_host.main()
     assert closed == [row["case"] for row in created]
     assert reports[-1]["phase"] == "closed"
+    assert [row["case"] for row, _handles in retained] == (["A"] if deferred else [])
     if fail:
         assert reports[-1]["errors"][0]["detail"] == "server fixture failure"
         assert closed == ["A"]
@@ -425,6 +534,164 @@ Complete-UacpFourCaseExitWitness -Witness $witness -ExpectedPid 42 | ConvertTo-J
 
 
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+@pytest.mark.parametrize("state", ["confirmed", "unconfirmed", "child_alive"])
+def test_diagnostic_cleanup_retains_owned_resources_without_exit_confirmation(runtime: str, state: str) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    script = r"""
+class UacpAcceptanceNative {
+    static [void] Remove([string]$name) { $global:deleted.Add("service:$name") }
+}
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
+$main=@($ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.TryStatementAst] -and
+    $_.Body.Extent.Text -like '*Test-UacpExecutionAdmission -ReviewedSha*'
+})[0]
+$statements=@($main.Finally.Statements)
+$start=-1; $end=-1
+for ($i=0; $i -lt $statements.Count; $i++) {
+    if ($statements[$i].Extent.Text -eq '$retainOwnedResources = $false') { $start=$i }
+    if ($start -ge 0 -and $statements[$i].Extent.Text -like 'if ($Script:AdmissionPassed -and $Script:EvidenceInitialized)*') { $end=$i-1; break }
+}
+if ($start -lt 0 -or $end -lt $start) { throw 'Cleanup statements missing' }
+$code=($statements[$start..$end] | ForEach-Object { $_.Extent.Text }) -join "`n"
+$global:deleted=[System.Collections.Generic.List[string]]::new()
+$Script:Journal=@{services=@(@{name='UACPAuthority';created=$true});users=@(@{name='owned-user';role='consumer';sid='user-sid';created=$true});roots=@(@{path='owned-root';created=$true})}
+$Script:Identities=@{authority='service-sid'}
+$Script:Credentials=@{}
+$FourCaseReproduction=$true; $witnessPid=42
+$cleanup=@{resources=@();errors=@();resource_errors=@();processes=@();diagnostic_service_exit=@{pid=42;status='exited';handle_close='closed'}}
+if ($env:CASE_STATE -eq 'unconfirmed') { $cleanup.diagnostic_service_exit.status='not_confirmed' }
+if ($env:CASE_STATE -eq 'child_alive') { $cleanup.processes=@(@{exited=$false}) }
+$WarningPreference='SilentlyContinue'
+function Get-Service { return $null }
+function Get-LocalUser { param($Name,$ErrorAction) if ($global:deleted -notcontains 'user') { return @{ SID=@{Value='user-sid'} } } }
+function Remove-LocalUser { $global:deleted.Add('user') }
+function Get-Item { return @{Attributes=0} }
+function Get-ChildItem { return @() }
+function Remove-Item { $global:deleted.Add('root') }
+function Test-Path { return $false }
+function Invoke-CleanupFixture {
+    [CmdletBinding(SupportsShouldProcess)]
+    param()
+    . ([scriptblock]::Create($code))
+}
+Invoke-CleanupFixture -Confirm:$false
+@{resources=$cleanup.resources;errors=$cleanup.errors;deleted=@($global:deleted)} | ConvertTo-Json -Depth 10 -Compress
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    import os
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "CASE_STATE": state},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    evidence = json.loads(result.stdout)
+    if state == "confirmed":
+        assert sorted(evidence["deleted"]) == ["root", "service:UACPAuthority", "user"]
+        assert not evidence["errors"]
+    else:
+        assert evidence["deleted"] == []
+        assert evidence["errors"]
+        assert len(evidence["resources"]) == 3
+        assert all(item["disposition"] == "retained" and item["created"] for item in evidence["resources"])
+        assert any(item.get("sid") == "user-sid" and item.get("name") == "owned-user" for item in evidence["resources"])
+        assert any(item.get("sid") == "service-sid" for item in evidence["resources"])
+        assert any(item.get("path") == "owned-root" for item in evidence["resources"])
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+def test_diagnostic_service_stop_uses_nonblocking_request(runtime: str) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    script = r"""
+class UacpAcceptanceNative {
+    static [object] State([string]$name) { return @{pid=0;state=1} }
+}
+class FakeService {
+    [string]$Status='Running'
+    [void] WaitForStatus([string]$status,[timespan]$timeout) {
+        if ($status -ne 'Stopped' -or $timeout.TotalSeconds -ne 30) { throw 'Incorrect stop deadline' }
+    }
+}
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
+$fn=$ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Stop-UacpService' }
+. ([scriptblock]::Create($fn.Extent.Text))
+function Get-Service { return [FakeService]::new() }
+function Stop-Service {
+    param([string]$Name,[switch]$NoWait)
+    if (-not $NoWait) { throw 'Diagnostic stop blocked in Stop-Service' }
+}
+$result=Stop-UacpService -Name 'UACPAuthority' -NonBlockingStop -Confirm:$false
+if (-not $result.stopped) { throw 'Stop result missing' }
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    import os
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator)},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+@pytest.mark.parametrize("launch_failed", [False, True])
+def test_diagnostic_child_failure_never_forces_termination(runtime: str, launch_failed: bool) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    script = r"""
+class FakeChild {
+    [int]$pid=42
+    [int]$terminations=0
+    [hashtable]$CleanupState=@{launchFailed=$false;aliveQuerySucceeded=$true;alive=$true;surviving=$true;survivalUnknown=$false;errors=@()}
+    [bool] Alive() { return $true }
+    [void] Wait([int]$timeout) { throw 'bounded child wait expired' }
+    [void] Terminate() { $this.terminations++ }
+    [void] Dispose() { }
+}
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
+$main=@($ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.TryStatementAst] -and
+    $_.Body.Extent.Text -like '*Test-UacpExecutionAdmission -ReviewedSha*'
+})[0]
+$loop=@($main.Finally.Statements | Where-Object {
+    $_.Extent.Text -like 'foreach ($child in $Script:Launches)*'
+})[0]
+if ($null -eq $loop) { throw 'Child cleanup loop missing' }
+$child=[FakeChild]::new()
+$child.CleanupState.launchFailed=($env:LAUNCH_FAILED -eq 'true')
+$Script:Launches=@($child); $Script:ForcedTermination=$false; $FourCaseReproduction=$true
+$cleanup=@{processes=@();errors=@();process_errors=@()}
+$WarningPreference='SilentlyContinue'
+. ([scriptblock]::Create($loop.Extent.Text))
+@{terminations=$child.terminations;forced=$Script:ForcedTermination;cleanup=$cleanup} | ConvertTo-Json -Depth 10 -Compress
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "LAUNCH_FAILED": str(launch_failed).lower()},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    evidence = json.loads(result.stdout)
+    assert evidence["terminations"] == 0
+    assert evidence["forced"] is False
+    assert evidence["cleanup"]["processes"][0]["surviving"] is True
+    assert evidence["cleanup"]["errors"]
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
 def test_embedded_exit_witness_compiles_without_calling_native_apis(runtime: str, tmp_path: Path) -> None:
     executable = shutil.which(runtime)
     if not executable:
@@ -442,6 +709,13 @@ if ($assignment.Count -ne 1) { throw 'Native source assignment missing' }
 . ([scriptblock]::Create($assignment[0].Extent.Text))
 Add-Type -TypeDefinition $Script:NativeCode -ErrorAction Stop
 if ($null -eq [UacpAcceptanceNative].GetMethod('WatchProcessExit')) { throw 'Exit witness missing' }
+$fixture=[UacpAcceptanceNative+ChildNativeOutcomes]::new()
+$fixture.observationError='identity inspection failed'
+$launch=[UacpAcceptanceNative]::ExerciseCredentialLaunch($fixture,'expected-sid',$false)
+if ($null -eq $launch.error -or $fixture.terminateCalls -ne 0 -or
+    -not $launch.child.CleanupState.surviving -or -not $launch.child.CleanupState.processHandleRetained) {
+    throw 'Diagnostic launch failure did not retain the child without termination'
+}
 """
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     import os
@@ -455,7 +729,7 @@ if ($null -eq [UacpAcceptanceNative].GetMethod('WatchProcessExit')) { throw 'Exi
 
 @pytest.mark.parametrize("alter", [
     "none", "acl", "readiness", "exit_missing", "exit_unconfirmed",
-    "exit_mismatch", "exit_unclosed", "deferred", "deferred_no_exit",
+    "exit_mismatch", "exit_unclosed", "deferred", "deferred_no_exit", "deferred_then_closed",
 ])
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
 def test_powershell_evidence_completeness_preserves_unexpected_outcomes(alter: str, runtime: str) -> None:
@@ -514,9 +788,11 @@ def test_powershell_evidence_completeness_preserves_unexpected_outcomes(alter: s
         witness["pid"] = 43
     elif alter == "exit_unclosed":
         witness["handle_close"] = "failed"
-    elif alter in ("deferred", "deferred_no_exit"):
+    elif alter in ("deferred", "deferred_no_exit", "deferred_then_closed"):
         server_cases[1]["cancel"] = {"status": "failed", "winerror": 5}
         server_cases[1]["close"] = [{"handle": "pipe_and_event", "status": "deferred_to_process_exit"}]
+        if alter == "deferred_then_closed":
+            server_cases[1]["close"].extend([{"status": "closed"}, {"status": "closed"}])
         if alter == "deferred_no_exit":
             witness = None
     payload = {
@@ -557,7 +833,7 @@ $result=@(Get-UacpFourCaseProblems -Report $report -Cleanup $cleanup)
         assert any("observed DACL" in problem for problem in problems)
     elif alter == "readiness":
         assert any("client evidence" in problem for problem in problems)
-    elif alter in ("deferred", "deferred_no_exit"):
+    elif alter in ("deferred", "deferred_no_exit", "deferred_then_closed"):
         assert any("server evidence" in problem for problem in problems)
         if alter == "deferred_no_exit":
             assert any("exit is not independently confirmed" in problem for problem in problems)
@@ -622,6 +898,7 @@ def test_four_case_workflow_is_fixture_gated_and_separate_from_acceptance() -> N
     assert any("test_pipe_reproduction.py" in step.get("run", "") for step in fixtures["steps"])
     job = native["jobs"]["four_case_reproduction"]
     assert job["needs"] == "fixtures"
+    assert job["timeout-minutes"] == 40
     assert "needs.fixtures.result == 'success'" in job["if"]
     assert "needs.fixtures.outputs.upload_outcome == 'success'" in job["if"]
     steps = job["steps"]

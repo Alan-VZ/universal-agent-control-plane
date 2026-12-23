@@ -13,10 +13,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-# Isolated Python omits the protected helper directory from sys.path.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import pipe_reproduction
-
 from universal_agent_control_plane.authority import AuthorityError, Channel
 from universal_agent_control_plane.authority_models import CandidateBundle, MAX_FRAME_BYTES
 from universal_agent_control_plane.authority_windows import (
@@ -759,6 +755,10 @@ def perform(plan: dict[str, Any]) -> dict[str, Any]:
             "passed": True,
         }
     if action == "four_case_reproduction":
+        # Isolated Python omits the protected helper directory from sys.path.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import pipe_reproduction
+
         progress_path = Path(plan["progress_path"])
 
         def wait_with_trace(native: WindowsSecurity, endpoint: str) -> dict[str, Any]:

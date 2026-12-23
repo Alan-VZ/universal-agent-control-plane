@@ -1081,6 +1081,15 @@ confirmed exit of that exact process and a closed witness handle. If cancellatio
 cannot be confirmed, deferred pipe/event closure and the original failure remain
 in the report; a later confirmed process exit does not relabel those handles as
 explicitly closed, and the reproduction remains incomplete.
+The host publishes its closed-phase snapshot before waiting for deferred I/O
+completion, and retains the pipe, event, and overlapped objects in its service
+callback until completion is collected. Individual waits are bounded, but their
+total duration is not: if completion never arrives, the service may remain
+alive until the disposable runner is retired. The coordinator's stop and exit
+checks remain bounded. If service or diagnostic-child exit is unconfirmed,
+cleanup retains run-owned services, accounts, and roots, recording their
+identities and disposition rather than forcefully terminating processes or
+removing resources they may still use. Such cleanup is incomplete.
 
 The hypothesis that adding `0x80` changes the consumer result, and the
 expectation that D is denied, require a separately authorized native run.

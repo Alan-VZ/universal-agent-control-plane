@@ -12,10 +12,6 @@ from pathlib import Path
 from types import FrameType
 from typing import Any, Callable
 
-# Isolated Python omits the protected helper directory from sys.path.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import pipe_reproduction
-
 from universal_agent_control_plane import authority_windows as production
 
 
@@ -150,6 +146,8 @@ def main() -> None:
     from native_probe import _token, perform
 
     if args.role == "pipe_reproduction":
+        import pipe_reproduction
+
         class PipeReproductionService(win32serviceutil.ServiceFramework):
             _svc_name_ = "UACPAuthority"
             _svc_display_name_ = "UACPAuthority test-only pipe reproduction"
@@ -198,11 +196,17 @@ def main() -> None:
                 except Exception as error:
                     report["errors"].append(pipe_reproduction.error_record(error))
                 finally:
+                    deferred = []
                     if native is not None:
                         for row, handles in resources:
-                            pipe_reproduction.close_server_case(native, row, handles)
+                            if not pipe_reproduction.close_server_case(native, row, handles):
+                                deferred.append((row, handles))
                     report["phase"] = "closed"
-                    publish()
+                    try:
+                        publish()
+                    finally:
+                        if deferred:
+                            pipe_reproduction.keep_deferred_io(native, deferred, publish)
 
         servicemanager.Initialize()
         servicemanager.PrepareToHostSingle(PipeReproductionService)

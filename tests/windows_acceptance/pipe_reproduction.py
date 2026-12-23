@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any, Callable
 
 def error_record(error: BaseException) -> dict[str, Any]:
@@ -150,11 +151,36 @@ def start_server_case(
     return row, handles
 
 
-def close_server_case(native: Any, row: dict[str, Any], handles: list[tuple[str, Any]]) -> None:
+def _collect_completion(native: Any, pipe: Any, overlap: Any) -> dict[str, Any]:
+    try:
+        result = native.file.GetOverlappedResult(pipe, overlap, False)
+        return {"status": "completed", "result": result}
+    except Exception as error:
+        status = "cancelled" if getattr(error, "winerror", None) == 995 else "unconfirmed"
+        return {"status": status, **error_record(error)}
+
+
+def _close_handles(row: dict[str, Any], handles: list[tuple[str, Any]]) -> None:
+    for kind, handle in handles:
+        if kind == "overlapped":
+            continue
+        try:
+            handle.Close()
+            row["close"].append({"handle": kind, "status": "closed"})
+        except Exception as error:
+            row["close"].append({"handle": kind, "status": "failed", **error_record(error)})
+
+
+def close_server_case(native: Any, row: dict[str, Any], handles: list[tuple[str, Any]]) -> bool:
     """Record each server-owned handle close without suppressing failures."""
     pipe = next((value for kind, value in handles if kind == "pipe"), None)
     overlap = next((value for kind, value in handles if kind == "overlapped"), None)
-    if pipe is not None and overlap is not None and row["connect"]["status"] == "pending_or_connected":
+    connection = row["connect"]
+    pending = connection.get("status") == "pending_or_connected" and (
+        connection.get("winerror") == 997 or
+        ("return_value" in connection and connection["return_value"] in (None, 997))
+    )
+    if pipe is not None and overlap is not None and pending:
         try:
             native.file.CancelIo(pipe)
             wait = native.event.WaitForSingleObject(overlap.hEvent, 2000)
@@ -164,16 +190,49 @@ def close_server_case(native: Any, row: dict[str, Any], handles: list[tuple[str,
             }
             if wait != 0:
                 row["close"].append({"handle": "pipe_and_event", "status": "deferred_to_process_exit"})
-                return
-        except (native.types.error, OSError, RuntimeError) as error:
+                return False
+            row["io_completion"] = _collect_completion(native, pipe, overlap)
+            if row["io_completion"]["status"] == "unconfirmed":
+                row["close"].append({"handle": "pipe_and_event", "status": "deferred_to_process_exit"})
+                return False
+        except Exception as error:
             row["cancel"] = {"status": "failed", **error_record(error)}
             row["close"].append({"handle": "pipe_and_event", "status": "deferred_to_process_exit"})
-            return
-    for kind, handle in handles:
-        if kind == "overlapped":
-            continue
-        try:
-            handle.Close()
-            row["close"].append({"handle": kind, "status": "closed"})
-        except (native.types.error, OSError, RuntimeError) as error:
-            row["close"].append({"handle": kind, "status": "failed", **error_record(error)})
+            return False
+    _close_handles(row, handles)
+    return True
+
+
+def keep_deferred_io(
+    native: Any, deferred: list[tuple[dict[str, Any], list[tuple[str, Any]]]],
+    publish: Callable[[], None],
+) -> None:
+    """Keep the service callback and its I/O objects alive until completion."""
+    for row, handles in deferred:
+        pipe = next(value for kind, value in handles if kind == "pipe")
+        overlap = next(value for kind, value in handles if kind == "overlapped")
+        while True:
+            try:
+                wait = native.event.WaitForSingleObject(overlap.hEvent, 2000)
+                if wait == 0:
+                    completion = _collect_completion(native, pipe, overlap)
+                    if completion["status"] != "unconfirmed":
+                        row["deferred_completion"] = completion
+                        _close_handles(row, handles)
+                        try:
+                            publish()
+                        except Exception as error:
+                            row["deferred_publish_error"] = error_record(error)
+                        break
+                    row["deferred_completion"] = completion
+                elif wait != 258:
+                    row["deferred_wait"] = {"status": "failed", "wait": wait}
+                else:
+                    continue
+            except Exception as error:
+                row["deferred_wait"] = {"status": "failed", **error_record(error)}
+            try:
+                publish()
+            except Exception as error:
+                row["deferred_publish_error"] = error_record(error)
+            time.sleep(2)
