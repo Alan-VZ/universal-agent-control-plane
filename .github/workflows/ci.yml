@@ -17,6 +17,9 @@ on:
       authorize_runner_provisioning:
         type: boolean
         default: false
+      initial_submission_diagnostic:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -34,12 +37,15 @@ jobs:
           EVENT_SHA: ${{ github.sha }}
           EVENT_REF: ${{ github.ref }}
           EVENT_REPOSITORY: ${{ github.repository }}
+          INITIAL_DIAGNOSTIC: ${{ inputs.initial_submission_diagnostic }}
         run: |
           python3 - <<'PY'
           import os, re
           e = os.environ
           if e["STAGE"] not in {"ordinary", "windows-acceptance", "four-case-reproduction"}:
               raise SystemExit("Unknown manual test stage")
+          if e["INITIAL_DIAGNOSTIC"] == "true" and e["STAGE"] != "windows-acceptance":
+              raise SystemExit("Initial submission diagnostics require windows-acceptance")
           if e["STAGE"] in {"windows-acceptance", "four-case-reproduction"}:
               if (e["EVENT_REPOSITORY"] != "Alan-VZ/universal-agent-control-plane"
                   or e["EVENT_REF"] != "refs/heads/review/lifecycle-authority-containment"
@@ -72,7 +78,7 @@ jobs:
       - name: Verify pinned approved source revision
         shell: bash
         env:
-          APPROVED_SOURCE_REVISION: 37d626d945964e7fbcea8cef75402ad933a6fccc
+          APPROVED_SOURCE_REVISION: 07a09dfd6832f6c661e852de6c5aef9cfb1da9f9
         run: |
           set -e
           git fetch --no-tags --depth=1 origin "$APPROVED_SOURCE_REVISION"
@@ -119,6 +125,7 @@ jobs:
     with:
       reviewed_sha: ${{ inputs.reviewed_sha }}
       authorize_runner_provisioning: ${{ inputs.authorize_runner_provisioning }}
+      initial_submission_diagnostic: ${{ inputs.initial_submission_diagnostic }}
 
   four_case_reproduction:
     needs: validate_dispatch

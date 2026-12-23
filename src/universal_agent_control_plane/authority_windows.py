@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from contextlib import contextmanager
 from collections.abc import Iterator
 from pathlib import Path
+from queue import Empty, Full, Queue
 from typing import Any
 
 from pydantic import ValidationError
@@ -109,6 +110,111 @@ class _FrameSizeError(AuthorityError):
 
 class _ConnectionFailure(AuthorityError):
     """The peer disconnected or its connection deadline expired."""
+
+
+class _InitialSubmissionDiagnostic:
+    """Bounded, opt-in progress evidence; never records request contents."""
+
+    def __init__(self) -> None:
+        self.events: Queue[dict[str, Any]] = Queue(maxsize=256)
+        self.lock = threading.Lock()
+        self.stopping = threading.Event()
+        self.capturing = threading.Event()
+        self.capturing.set()
+        self.count = 0
+        self.dropped = 0
+        self.worker: threading.Thread | None = None
+
+    def start(self, root: Path) -> None:
+        path = root / "authority-initial-submission-diagnostic.jsonl"
+        stream = path.open("x", encoding="utf-8")
+        marker = root / "authority-initial-submission-diagnostic-stop"
+
+        def write() -> None:
+            marker_failed = False
+            try:
+                with stream:
+                    while True:
+                        if self.capturing.is_set() and not marker_failed:
+                            try:
+                                if marker.exists():
+                                    self.capturing.clear()
+                                    self.record("capture_stopped", force=True)
+                            except OSError as exc:
+                                marker_failed = True
+                                self.record("marker_error", force=True, error=type(exc).__name__)
+                        try:
+                            entry = self.events.get(timeout=0.1)
+                        except Empty:
+                            if self.stopping.is_set() and self.events.empty():
+                                break
+                            continue
+                        stream.write(json.dumps(entry, ensure_ascii=True) + "\n")
+                        stream.flush()
+                    with self.lock:
+                        dropped = self.dropped
+                    stream.write(json.dumps({"event": "diagnostic_closed", "dropped": dropped}) + "\n")
+                    stream.flush()
+            except OSError as exc:
+                logger.error("Initial submission diagnostic writer failed: %s", type(exc).__name__)
+
+        self.worker = threading.Thread(target=write, name="uacp-initial-diagnostic", daemon=True)
+        self.worker.start()
+        self.record("diagnostic_started", force=True, pid=os.getpid())
+
+    def record(self, event: str, *, force: bool = False, **fields: Any) -> None:
+        if not force and not self.capturing.is_set():
+            return
+        with self.lock:
+            if self.count >= 2048:
+                self.dropped += 1
+                return
+            self.count += 1
+            entry = {"event": event, "time": time.monotonic(),
+                     "thread": threading.get_ident(), **fields}
+            try:
+                self.events.put_nowait(entry)
+            except Full:
+                self.dropped += 1
+
+    def exception(self, stage: str, exc: BaseException, connection: int) -> None:
+        winerror = None
+        cause: BaseException | None = exc
+        for _ in range(8):
+            if cause is None:
+                break
+            code = getattr(cause, "winerror", None)
+            if isinstance(code, int):
+                winerror = code
+                break
+            cause = cause.__cause__
+        self.record("exception", stage=stage, connection=connection, error=type(exc).__name__,
+                    winerror=winerror)
+
+    def shutdown(self) -> None:
+        names = {"_listen_native", "_listen", "read_frame", "_read_exact", "read",
+                 "write_frame", "write", "finish_io", "handle", "submit", "SvcDoRun",
+                 "SvcStop", "run_authority", "join", "listen", "authenticated_client_sid"}
+        threads = []
+        frames = sys._current_frames()
+        for ident, frame in frames.items():
+            if len(threads) >= 64:
+                break
+            stack = []
+            depth = 0
+            while frame is not None and depth < 256 and len(stack) < 16:
+                if frame.f_code.co_name in names:
+                    stack.append({"function": frame.f_code.co_name, "line": frame.f_lineno})
+                frame = frame.f_back
+                depth += 1
+            threads.append({"thread": ident, "stack": stack, "stack_truncated": frame is not None})
+        self.record("shutdown_requested", force=True, threads=threads,
+                    threads_truncated=len(frames) > len(threads))
+
+    def finish(self) -> None:
+        self.stopping.set()
+        if self.worker is not None:
+            self.worker.join(0.25)
 
 
 class WindowsSecurity:
@@ -919,22 +1025,26 @@ def _request_service(
 
 def _listen(
     config: AuthorityConfig, application: AuthorityApplication, channel: Channel,
-    stop: threading.Event,
+    stop: threading.Event, diagnostic: _InitialSubmissionDiagnostic | None = None,
 ) -> None:
     native = WindowsSecurity()
     with native.errors():
-        _listen_native(native, config, application, channel, stop)
+        _listen_native(native, config, application, channel, stop, diagnostic)
 
 
 def _listen_native(
     native: WindowsSecurity, config: AuthorityConfig, application: AuthorityApplication,
-    channel: Channel, stop: threading.Event,
+    channel: Channel, stop: threading.Event, diagnostic: _InitialSubmissionDiagnostic | None = None,
 ) -> None:
     clients = {
         "submission": config.submitter_sids, "reviewer": config.reviewer_sids,
         "validator": [config.validator_sid],
     }[channel]
+    trace = diagnostic if channel == "submission" else None
+    sequence = 0
     while not stop.is_set():
+        sequence += 1
+        stage = "accept"
         attributes = native.pipe_descriptor(config.authority_sid, clients)
         handle = native.pipe.CreateNamedPipe(
             PIPE_NAMES[channel], 0x3 | 0x40000000 | 0x80000, 0x8, 1,
@@ -984,50 +1094,112 @@ def _listen_native(
                         if exc.winerror != 995:
                             raise
                     return
+            if trace:
+                trace.record("connected", connection=sequence)
             try:
+                stage = "frame_read"
+                if trace:
+                    trace.record("frame_read_started", connection=sequence)
                 raw = read_frame(native, handle)
+                stage = "authentication"
+                if trace:
+                    trace.record("frame_received", connection=sequence)
+                    trace.record("authentication_started", connection=sequence)
                 sid = native.authenticated_client_sid(handle)
+                stage = "validation"
+                if trace:
+                    trace.record("authenticated", connection=sequence)
+                    trace.record("validation_started", connection=sequence)
                 request = REQUEST_ADAPTER.validate_json(raw)
+                stage = "application"
+                if trace:
+                    trace.record("application_started", connection=sequence)
                 result = application.handle(channel, sid, request)
+                if trace:
+                    trace.record("application_returned", connection=sequence)
                 response = {"protocol_version": 1, "ok": True, "result": result}
-            except _ConnectionFailure:
+            except _ConnectionFailure as exc:
+                if trace:
+                    trace.exception(stage, exc, sequence)
                 raise
             except (AuthorityError, ValidationError, ValueError, OSError, RecursionError) as exc:
+                if trace:
+                    trace.exception(stage, exc, sequence)
                 logger.warning("Authority request refused: %s", type(exc).__name__)
                 response = {"protocol_version": 1, "ok": False,
                             "code": "AUTHORITY_REFUSED", "error": str(exc)[:4096]}
             try:
                 try:
+                    stage = "response_write"
+                    if trace:
+                        trace.record("response_write_started", connection=sequence)
                     write_frame(native, handle, response)
-                except _FrameSizeError:
+                    if trace:
+                        trace.record("response_write_completed", connection=sequence)
+                except _FrameSizeError as exc:
+                    if trace:
+                        trace.exception(stage, exc, sequence)
+                    stage = "fallback_write"
+                    if trace:
+                        trace.record("fallback_write_started", connection=sequence)
                     logger.warning("Authority response exceeds the supported size")
                     write_frame(native, handle, {
                         "protocol_version": 1, "ok": False, "code": "RESPONSE_TOO_LARGE",
                         "error": "Authority response exceeds the supported size",
                     })
+                    if trace:
+                        trace.record("fallback_write_completed", connection=sequence)
             except native.types.error as exc:
+                if trace:
+                    trace.exception(stage, exc, sequence)
                 if exc.winerror not in PEER_DISCONNECT_ERRORS:
                     raise
                 raise _ConnectionFailure(f"Named-pipe peer disconnected ({exc.winerror})") from exc
         except _ConnectionFailure as exc:
+            if trace:
+                trace.exception(stage, exc, sequence)
             logger.warning("Authority connection closed: %s", exc)
+        except BaseException as exc:
+            if trace:
+                trace.exception(stage, exc, sequence)
+            raise
         finally:
-            connection.hEvent.Close()
-            handle.Close()
+            try:
+                connection.hEvent.Close()
+                handle.Close()
+            except BaseException as exc:
+                if trace:
+                    trace.exception("close", exc, sequence)
+                raise
+            if trace:
+                trace.record("connection_closed", connection=sequence)
 
 
-def run_authority(stop: threading.Event) -> None:
+def run_authority(
+    stop: threading.Event, diagnostic: _InitialSubmissionDiagnostic | None = None,
+) -> None:
     config = load_config()
     native = WindowsSecurity()
     with native.errors():
         verify_deployment(config, native, "authority", require_identity=True)
         native.configure_authority_query_access(config)
-    application = AuthorityApplication(AuthorityStore(config))
+    if diagnostic:
+        diagnostic.start(Path(config.state_root))
+    try:
+        application = AuthorityApplication(AuthorityStore(config))
+    except BaseException as exc:
+        if diagnostic:
+            diagnostic.exception("startup", exc, 0)
+            diagnostic.finish()
+        raise
     errors: list[BaseException] = []
 
     def listen(channel: Channel) -> None:
         try:
-            _listen(config, application, channel, stop)
+            if diagnostic and channel == "submission":
+                _listen(config, application, channel, stop, diagnostic)
+            else:
+                _listen(config, application, channel, stop)
         except (AuthorityError, IdentityCleanupError, OSError, ValueError, RecursionError, sqlite3.Error) as exc:
             logger.exception("Authority pipe listener stopped")
             errors.append(exc)
@@ -1037,10 +1209,14 @@ def run_authority(stop: threading.Event) -> None:
         threading.Thread(target=listen, args=(channel,), daemon=False)
         for channel in PIPE_NAMES
     ]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        if diagnostic:
+            diagnostic.finish()
     if errors:
         raise AuthorityError("Authority listener failed; service stopped") from errors[0]
 
@@ -1063,7 +1239,7 @@ def run_validator(stop: threading.Event) -> None:
         })
 
 
-def _service_host(role: str) -> None:
+def _service_host(role: str, *, diagnose_initial_submission: bool = False) -> None:
     import servicemanager
     import win32serviceutil
 
@@ -1074,14 +1250,24 @@ def _service_host(role: str) -> None:
         def __init__(self, args: list[str]) -> None:
             super().__init__(args)
             self.stop = threading.Event()
+            self.diagnostic = _InitialSubmissionDiagnostic() if diagnose_initial_submission else None
 
         def SvcStop(self) -> None:
             self.ReportServiceStatus(3)
-            self.stop.set()
+            try:
+                if self.diagnostic:
+                    self.diagnostic.shutdown()
+            except Exception:
+                logger.exception("Initial submission shutdown diagnostic failed")
+            finally:
+                self.stop.set()
 
         def SvcDoRun(self) -> None:
             if role == "authority":
-                run_authority(self.stop)
+                if self.diagnostic:
+                    run_authority(self.stop, self.diagnostic)
+                else:
+                    run_authority(self.stop)
             else:
                 run_validator(self.stop)
 
@@ -1101,6 +1287,7 @@ def main() -> None:
     request.add_argument("request_json")
     host = commands.add_parser("service-host", help="SCM entry point; does not install a service")
     host.add_argument("role", choices=["authority", "validator"])
+    host.add_argument("--diagnose-initial-submission", action="store_true")
     arguments = parser.parse_args()
     try:
         if arguments.command == "preflight":
@@ -1113,8 +1300,10 @@ def main() -> None:
             print(validator_toolchain_digest())
             return
         if arguments.command == "service-host":
+            if arguments.diagnose_initial_submission and arguments.role != "authority":
+                raise AuthorityError("Initial submission diagnostics require the Authority service")
             with WindowsSecurity().errors():
-                _service_host(arguments.role)
+                _service_host(arguments.role, diagnose_initial_submission=arguments.diagnose_initial_submission)
             return
         config = load_config()
         result = request_service(config, arguments.channel, json.loads(arguments.request_json))

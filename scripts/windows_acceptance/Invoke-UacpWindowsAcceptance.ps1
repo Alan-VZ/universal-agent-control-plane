@@ -13,7 +13,8 @@ param(
     [Parameter(Mandatory = $true)][string]$FixtureResult,
     [bool]$AuthorizeRunnerProvisioning = $false,
     [Parameter(Mandatory = $true)][string]$EvidenceRoot,
-    [switch]$FourCaseReproduction
+    [switch]$FourCaseReproduction,
+    [switch]$InitialSubmissionDiagnostic
 )
 
 Set-StrictMode -Version Latest
@@ -22,7 +23,7 @@ $Script:RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Script:InstallRoot = 'C:\Program Files\UACP'
 $Script:StateRoot = 'C:\ProgramData\UACP'
 $Script:HistoricalBaseline = '45e7d67ccd60909dc8bac25924b90845fb152c86'
-$Script:ApprovedSourceRevision = '37d626d945964e7fbcea8cef75402ad933a6fccc'
+$Script:ApprovedSourceRevision = '07a09dfd6832f6c661e852de6c5aef9cfb1da9f9'
 $Script:Nonce = [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $Script:Journal = [ordered]@{ roots = @(); users = @(); services = @(); processes = @(); events = @(); errors = @() }
 $Script:Identities = @{}
@@ -1169,6 +1170,61 @@ function Save-UacpFinalEvidence {
     }
 }
 
+function Copy-UacpInitialSubmissionDiagnostic {
+    <#.SYNOPSIS Retains and checks a bounded, payload-free Authority diagnostic snapshot. #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory = $true)][string]$StateRoot,
+        [Parameter(Mandatory = $true)][string]$EvidenceRoot,
+        [Parameter(Mandatory = $true)][ValidateSet('before-stop', 'after-stop')][string]$Phase
+    )
+    $result = @{ phase = $Phase; status = 'incomplete'; retained = $null; errors = @(); events = 0 }
+    $source = Join-Path $StateRoot 'authority-initial-submission-diagnostic.jsonl'
+    $name = 'initial-submission-' + $Phase + '.jsonl'
+    $destination = Join-Path $EvidenceRoot $name
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+        $result.errors += 'Diagnostic source is missing'
+        return $result
+    }
+    if (-not $PSCmdlet.ShouldProcess($destination, 'Retain initial submission diagnostic')) {
+        $result.errors += 'Diagnostic retention was not authorized'
+        return $result
+    }
+    try {
+        Copy-Item -LiteralPath $source -Destination $destination -ErrorAction Stop
+        $result.retained = $name
+        $records = @(Get-Content -LiteralPath $destination -ErrorAction Stop | ForEach-Object {
+            $_ | ConvertFrom-Json -ErrorAction Stop
+        })
+        $result.events = $records.Count
+        $events = @($records | ForEach-Object { Get-UacpObjectProperty -Object $_ -Name 'event' })
+        $closed = @($records | Where-Object { (Get-UacpObjectProperty -Object $_ -Name 'event') -eq 'diagnostic_closed' })
+        if ($events -notcontains 'diagnostic_started') { $result.errors += 'Diagnostic start is missing' }
+        if ($events -notcontains 'capture_stopped') { $result.errors += 'Capture stop is unconfirmed' }
+        if ($events -notcontains 'shutdown_requested') { $result.errors += 'Shutdown snapshot is missing' }
+        if ($events -contains 'marker_error') { $result.errors += 'Capture marker could not be inspected' }
+        if ($closed.Count -ne 1 -or $events[-1] -ne 'diagnostic_closed') {
+            $result.errors += 'Diagnostic termination is unconfirmed'
+        } elseif ((Get-UacpObjectProperty -Object $closed[0] -Name 'dropped' -Default -1) -ne 0) {
+            $result.errors += 'Diagnostic records were dropped or drop count is unavailable'
+        }
+        foreach ($record in @($records | Where-Object { (Get-UacpObjectProperty -Object $_ -Name 'event') -eq 'shutdown_requested' })) {
+            if (Get-UacpObjectProperty -Object $record -Name 'threads_truncated' -Default $true) {
+                $result.errors += 'Shutdown thread snapshot was truncated'
+            }
+            foreach ($thread in @(Get-UacpObjectProperty -Object $record -Name 'threads' -Default @())) {
+                if (Get-UacpObjectProperty -Object $thread -Name 'stack_truncated' -Default $true) {
+                    $result.errors += 'Shutdown stack snapshot was truncated'
+                }
+            }
+        }
+        if ($result.errors.Count -eq 0) { $result.status = 'complete' }
+    } catch {
+        $result.errors += 'Diagnostic copy or parsing failed: ' + $_.Exception.Message
+    }
+    return $result
+}
+
 function Invoke-UacpPython {
     <#.SYNOPSIS Runs an explicit interpreter and fails on nonzero exit. #>
     [CmdletBinding()]
@@ -2168,6 +2224,9 @@ try {
     if ($Script:SourceContract.source_guard -ne 'pass') {
         throw 'Production source differs from the independently pinned approved source revision'
     }
+    if ($FourCaseReproduction -and $InitialSubmissionDiagnostic) {
+        throw 'Initial submission diagnostics cannot be combined with four-case reproduction'
+    }
     if (-not $PSCmdlet.ShouldProcess('Disposable GitHub runner', 'Provision and test reviewed UACP boundaries')) { throw 'Provisioning was not authorized' }
     Add-Type -TypeDefinition $Script:NativeCode -ErrorAction Stop
     $coordinator = [UacpAcceptanceNative]::Observe(0)
@@ -2222,7 +2281,9 @@ try {
     foreach ($role in @('authority', 'validator')) {
         $name = if ($role -eq 'authority') { 'UACPAuthority' } else { 'UACPValidator' }
         $entry = @{ name = $name; created = $false }; $Script:Journal.services += $entry; Save-UacpJournal
-        [UacpAcceptanceNative]::Register($name, ('"' + $Script:Python + '" -I -B -m universal_agent_control_plane.authority_windows service-host ' + $role))
+        $command = '"' + $Script:Python + '" -I -B -m universal_agent_control_plane.authority_windows service-host ' + $role
+        if ($role -eq 'authority' -and $InitialSubmissionDiagnostic) { $command += ' --diagnose-initial-submission' }
+        [UacpAcceptanceNative]::Register($name, $command)
         $entry.created = $true; Save-UacpJournal
         $account = New-Object System.Security.Principal.NTAccount('NT SERVICE', $name)
         $Script:Identities[$role] = $account.Translate([System.Security.Principal.SecurityIdentifier]).Value
@@ -2292,7 +2353,27 @@ try {
     }
     $Script:ActiveAssertion = 'P05-consumer'
     Invoke-UacpClientAccessDiagnostic | Out-Null
-    $submitted = Invoke-UacpProbe -Role consumer -Plan @{ action = 'submission' }
+    $diagnosticStopError = $null
+    try {
+        $submitted = Invoke-UacpProbe -Role consumer -Plan @{ action = 'submission' }
+    } finally {
+        if ($InitialSubmissionDiagnostic) {
+            try {
+                [System.IO.File]::WriteAllText(
+                    (Join-Path $Script:StateRoot 'authority-initial-submission-diagnostic-stop'), '')
+            } catch {
+                $message = 'Initial submission diagnostic stop marker failed: ' + $_.Exception.Message
+                $diagnosticStopError = $message
+                $Script:Journal.errors += $message
+                Write-Warning $message
+            }
+        }
+    }
+    if ($diagnosticStopError) { throw $diagnosticStopError }
+    if ($InitialSubmissionDiagnostic) {
+        [UacpAcceptanceNative]::Configure('UACPAuthority', ('"' + $Script:Python +
+            '" -I -B -m universal_agent_control_plane.authority_windows service-host authority'))
+    }
     $candidateId = $submitted.data.candidate_id
     Add-UacpObservation -Id P05-consumer -Passed $true -Proof @{ token = $submitted.token; ipc = $submitted.data }
     $productionValidatorToken = [UacpAcceptanceNative]::Observe([int]$validator.pid)
@@ -2472,6 +2553,15 @@ catch {
 }
 finally {
     $cleanup = @{ services = @(); processes = @(); resources = @(); errors = @(); service_errors = @(); process_errors = @(); resource_errors = @() }
+    $initialDiagnostic = @{ enabled = [bool]$InitialSubmissionDiagnostic; before_stop = $null; after_stop = $null }
+    if ($InitialSubmissionDiagnostic -and $Script:AdmissionPassed -and $Script:EvidenceInitialized) {
+        try {
+            $initialDiagnostic.before_stop = Copy-UacpInitialSubmissionDiagnostic `
+                -StateRoot $Script:StateRoot -EvidenceRoot $EvidenceRoot -Phase 'before-stop'
+        } catch {
+            $initialDiagnostic.before_stop = @{ status = 'incomplete'; retained = $null; errors = @($_.Exception.Message) }
+        }
+    }
     if ($Script:AdmissionPassed -and $Script:EvidenceInitialized -and -not $FourCaseReproduction) {
         $originalError = if ($Script:Journal.errors.Count -gt 0) {
             [string]$Script:Journal.errors[-1]
@@ -2518,6 +2608,30 @@ finally {
                 }
                 $cleanup.service_errors += $message; $cleanup.errors += $message; Write-Warning $message
             }
+        }
+    }
+    if ($InitialSubmissionDiagnostic -and $Script:AdmissionPassed -and $Script:EvidenceInitialized) {
+        try {
+            $initialDiagnostic.after_stop = Copy-UacpInitialSubmissionDiagnostic `
+                -StateRoot $Script:StateRoot -EvidenceRoot $EvidenceRoot -Phase 'after-stop'
+        } catch {
+            $initialDiagnostic.after_stop = @{ status = 'incomplete'; retained = $null; errors = @($_.Exception.Message) }
+        }
+        if ($null -eq $initialDiagnostic.before_stop.retained) {
+            $message = 'Initial submission diagnostic pre-stop snapshot was not retained'
+            $cleanup.errors += $message; $Script:Journal.errors += $message
+            Write-Warning $message
+        }
+        if ($initialDiagnostic.after_stop.status -ne 'complete') {
+            $message = 'Initial submission diagnostic evidence is incomplete: ' + ($initialDiagnostic.after_stop.errors -join ' | ')
+            $cleanup.errors += $message; $Script:Journal.errors += $message
+            Write-Warning $message
+        }
+        try { Write-UacpJson -Path (Join-Path $EvidenceRoot 'initial-submission-diagnostic-status.json') -Value $initialDiagnostic }
+        catch {
+            $message = 'Initial submission diagnostic status retention failed: ' + $_.Exception.Message
+            $cleanup.errors += $message; $Script:Journal.errors += $message
+            Write-Warning $message
         }
     }
     if ($FourCaseReproduction) {
@@ -2648,6 +2762,15 @@ finally {
             if ($retainOwnedResources) {
                 $cleanup.resources += @{ path = $entry.path; created = $true; disposition = 'retained';
                     reason = 'process_exit_unconfirmed' }
+                continue
+            }
+            if ($InitialSubmissionDiagnostic -and $Script:AdmissionPassed -and $Script:EvidenceInitialized -and
+                $entry.path -eq $Script:StateRoot -and $null -eq $initialDiagnostic.after_stop.retained) {
+                $message = 'State root retained because the after-stop diagnostic snapshot was not retained'
+                $cleanup.resources += @{ path = $entry.path; created = $true; disposition = 'retained';
+                    reason = 'diagnostic_snapshot_not_retained' }
+                $cleanup.resource_errors += $message; $cleanup.errors += $message
+                Write-Warning $message
                 continue
             }
             try {

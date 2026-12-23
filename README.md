@@ -109,6 +109,8 @@ The optional `windows-service` extra declares pywin32. Use a dedicated project
 environment if needed; no dependency, account or service provisioning occurs at
 startup. Windows CI explicitly installs `[dev,windows-service]`; native
 impersonation fixtures fail rather than skip if pywin32 is missing on Windows.
+The Authority service also supports an opt-in, payload-free initial-submission
+diagnostic; see the [deployment guide](docs/UACP_AUTHORITY_DEPLOYMENT.md).
 Read-only preflight is available through
 `python -m universal_agent_control_plane.authority_windows preflight` and refuses
 unprovisioned installations.

@@ -40,6 +40,150 @@ def _listener_fixture() -> tuple[Mock, Mock, threading.Event, list[Mock]]:
     return native, config, threading.Event(), handles
 
 
+@pytest.mark.parametrize("failure", [False, True])
+def test_initial_submission_diagnostic_records_phases_without_payloads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: bool,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native, config, stop, _ = _listener_fixture()
+    request = b'{"operation":"status","candidate_id":"sensitive-candidate"}'
+    monkeypatch.setattr(windows, "read_frame", Mock(return_value=request))
+    application = Mock()
+    if failure:
+        application.handle.side_effect = ValueError("sensitive exception text")
+    else:
+        application.handle.return_value = {"value": "sensitive response"}
+    native.write.side_effect = lambda *_args: stop.set()
+    diagnostic = windows._InitialSubmissionDiagnostic()
+    diagnostic.start(tmp_path)
+    windows._listen_native(native, config, application, "submission", stop, diagnostic)
+    diagnostic.shutdown()
+    diagnostic.finish()
+    assert diagnostic.worker is not None
+    diagnostic.worker.join(5)
+    assert not diagnostic.worker.is_alive()
+    text = (tmp_path / "authority-initial-submission-diagnostic.jsonl").read_text(encoding="utf-8")
+    entries = [json.loads(line) for line in text.splitlines()]
+    names = [entry["event"] for entry in entries]
+    for event in ("connected", "frame_read_started", "frame_received", "authentication_started",
+                  "authenticated", "application_started", "response_write_started",
+                  "response_write_completed", "connection_closed", "shutdown_requested"):
+        assert event in names
+    assert ("application_returned" in names) is not failure
+    if failure:
+        exception = next(entry for entry in entries if entry["event"] == "exception")
+        assert (exception["stage"], exception["error"], exception["connection"]) == (
+            "application", "ValueError", 1,
+        )
+    assert entries[-1] == {"event": "diagnostic_closed", "dropped": 0}
+    assert "sensitive" not in text
+
+
+def test_initial_submission_diagnostic_reports_drops_and_stop_marker(tmp_path: Path) -> None:
+    import time
+    from queue import Queue
+    import universal_agent_control_plane.authority_windows as windows
+
+    diagnostic = windows._InitialSubmissionDiagnostic()
+    diagnostic.events = Queue(maxsize=1)
+    diagnostic.record("first")
+    diagnostic.record("dropped")
+    diagnostic.start(tmp_path)
+    (tmp_path / "authority-initial-submission-diagnostic-stop").touch()
+    deadline = time.monotonic() + 5
+    while diagnostic.capturing.is_set() and time.monotonic() < deadline:
+        threading.Event().wait(0.01)
+    assert not diagnostic.capturing.is_set()
+    diagnostic.record("after_capture")
+    diagnostic.finish()
+    assert diagnostic.worker is not None
+    diagnostic.worker.join(5)
+    entries = [json.loads(line) for line in (
+        tmp_path / "authority-initial-submission-diagnostic.jsonl"
+    ).read_text(encoding="utf-8").splitlines()]
+    assert entries[-1]["event"] == "diagnostic_closed"
+    assert entries[-1]["dropped"] >= 1
+    assert all(entry["event"] != "after_capture" for entry in entries)
+
+
+def test_initial_diagnostic_drains_records_after_stale_empty(tmp_path: Path) -> None:
+    from queue import Empty, Queue
+    import universal_agent_control_plane.authority_windows as windows
+
+    waiting = threading.Event()
+    release = threading.Event()
+
+    class StaleEmptyQueue(Queue):
+        def get(self, *args, **kwargs):
+            if not waiting.is_set():
+                waiting.set()
+                assert release.wait(5)
+                raise Empty
+            return super().get(*args, **kwargs)
+
+    diagnostic = windows._InitialSubmissionDiagnostic()
+    diagnostic.events = StaleEmptyQueue(maxsize=256)
+    diagnostic.start(tmp_path)
+    try:
+        assert waiting.wait(5)
+        diagnostic.shutdown()
+        diagnostic.finish()
+    finally:
+        release.set()
+    assert diagnostic.worker is not None
+    diagnostic.worker.join(5)
+    assert not diagnostic.worker.is_alive()
+    entries = [json.loads(line) for line in (
+        tmp_path / "authority-initial-submission-diagnostic.jsonl"
+    ).read_text(encoding="utf-8").splitlines()]
+    assert "shutdown_requested" in [entry["event"] for entry in entries[:-1]]
+    assert entries[-1] == {"event": "diagnostic_closed", "dropped": 0}
+
+
+def test_initial_diagnostic_preserves_wrapped_windows_error() -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    class WindowsError(OSError):
+        winerror = 109
+
+    diagnostic = windows._InitialSubmissionDiagnostic()
+    underlying = WindowsError("private operating system detail")
+    wrapped = AuthorityError("private wrapped detail")
+    wrapped.__cause__ = underlying
+    diagnostic.exception("authentication", wrapped, 1)
+    record = diagnostic.events.get_nowait()
+    assert record["error"] == "AuthorityError"
+    assert record["winerror"] == 109
+    assert "private" not in json.dumps(record)
+
+
+@pytest.mark.parametrize("role,enabled", [("authority", False), ("authority", True), ("validator", True)])
+def test_initial_submission_diagnostic_is_explicit_and_authority_only(
+    monkeypatch: pytest.MonkeyPatch, role: str, enabled: bool,
+) -> None:
+    import sys
+    import universal_agent_control_plane.authority_windows as windows
+
+    args = ["authority_windows", "service-host", role]
+    if enabled:
+        args.append("--diagnose-initial-submission")
+    monkeypatch.setattr(sys, "argv", args)
+    native = Mock()
+    native.errors.return_value = nullcontext()
+    monkeypatch.setattr(windows, "WindowsSecurity", Mock(return_value=native))
+    host = Mock()
+    monkeypatch.setattr(windows, "_service_host", host)
+    if role == "validator" and enabled:
+        with pytest.raises(SystemExit) as failure:
+            windows.main()
+        assert failure.value.code == 1
+        host.assert_not_called()
+    else:
+        windows.main()
+        host.assert_called_once_with(role, diagnose_initial_submission=enabled)
+
+
 _SYSTEM_ANCESTOR_SDDLS = {
     "C:\\": (
         "O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464G:SYD:AI"

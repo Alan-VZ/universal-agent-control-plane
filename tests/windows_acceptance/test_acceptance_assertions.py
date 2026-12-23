@@ -23,7 +23,7 @@ import native_probe as probe
 from universal_agent_control_plane import authority_windows as production
 
 SHA = "1" * 40
-APPROVED_SOURCE_REVISION = "37d626d945964e7fbcea8cef75402ad933a6fccc"
+APPROVED_SOURCE_REVISION = "07a09dfd6832f6c661e852de6c5aef9cfb1da9f9"
 
 
 def resolve_pinned_source_revision(
@@ -4592,10 +4592,41 @@ def test_actual_manual_validation_script_is_failure_closed(change: dict[str, str
     environment = {**os.environ, "STAGE": "windows-acceptance", "REVIEWED_SHA": SHA,
                    "AUTHORIZED": "true", "EVENT_SHA": SHA,
                    "EVENT_REF": "refs/heads/review/lifecycle-authority-containment",
-                   "EVENT_REPOSITORY": "Alan-VZ/universal-agent-control-plane", **change}
+                   "EVENT_REPOSITORY": "Alan-VZ/universal-agent-control-plane",
+                   "INITIAL_DIAGNOSTIC": "false", **change}
     result = subprocess.run([sys.executable, "-c", script], env=environment, capture_output=True,
                             text=True, check=False)
     assert (result.returncode == 0) is (not change)
+
+
+@pytest.mark.parametrize("stage,allowed", [
+    ("windows-acceptance", True), ("ordinary", False), ("four-case-reproduction", False),
+])
+def test_initial_diagnostic_dispatch_is_explicitly_limited_to_acceptance(stage: str, allowed: bool) -> None:
+    import yaml
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load((root / ".github" / "workflows" / "ci.yml").read_text())
+    command = workflow["jobs"]["validate_dispatch"]["steps"][0]["run"]
+    script = command.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+    environment = {**os.environ, "STAGE": stage, "REVIEWED_SHA": SHA,
+                   "AUTHORIZED": "true", "EVENT_SHA": SHA,
+                   "EVENT_REF": "refs/heads/review/lifecycle-authority-containment",
+                   "EVENT_REPOSITORY": "Alan-VZ/universal-agent-control-plane",
+                   "INITIAL_DIAGNOSTIC": "true"}
+    result = subprocess.run([sys.executable, "-c", script], env=environment,
+                            capture_output=True, text=True, check=False)
+    assert (result.returncode == 0) is allowed
+
+
+def test_initial_diagnostic_workflow_input_defaults_off() -> None:
+    import yaml
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load((root / ".github" / "workflows" / "ci.yml").read_text())
+    trigger = workflow.get("on", workflow.get(True))
+    assert trigger["workflow_dispatch"]["inputs"]["initial_submission_diagnostic"]["default"] is False
+    assert workflow["jobs"]["windows_acceptance"]["with"]["initial_submission_diagnostic"] == (
+        "${{ inputs.initial_submission_diagnostic }}"
+    )
 
 
 def test_harness_source_contract_and_early_evidence_order_are_failure_closed() -> None:
