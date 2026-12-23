@@ -53,9 +53,10 @@ The three local endpoints are:
 - `\\.\pipe\UACP.Authority.Reviewer.v1`
 - `\\.\pipe\UACP.Authority.Validator.v1`
 
-Explicit pipe ACLs grant clients data read/write rights, not permission to
-create another pipe instance. Remote clients are rejected; first-instance
-creation detects squatting. Clients verify the server process token against
+Explicit pipe ACLs grant configured clients data read/write, read-attributes,
+and synchronization rights (`0x100083`); clients request `0x100003`. They do
+not grant permission to create another pipe instance. Remote clients are
+rejected; first-instance creation detects squatting. Clients verify the server process token against
 the configured authority SID before sending content. The endpoint name or
 reviewer executable path alone is not proof of identity.
 

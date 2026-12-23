@@ -139,6 +139,9 @@ evidence validator. Ordinary CI remains the default and never provisions service
 An independently selected [four-case pipe reproduction](docs/UACP_WINDOWS_ACCEPTANCE.md#four-case-pipe-reproduction)
 reuses the runner harness, requires a separately authorized manual dispatch and
 passing fixtures, and does not produce a deployment-acceptance verdict.
+Configured pipe clients are granted `FILE_READ_ATTRIBUTES` in addition to
+their existing data and synchronization rights; clients still request
+`0x100003`. Full native acceptance of this correction remains pending.
 The published infrastructure passed ordinary CI; earlier native attempts failed
 during journal/publication setup. The latest separately authorized attempt is
 documented below.

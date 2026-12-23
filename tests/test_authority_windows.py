@@ -11,7 +11,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -834,9 +834,49 @@ def test_client_refuses_forged_server_before_sending_candidate_bytes() -> None:
     config.authority_sid = "S-1-5-80-104"
     with pytest.raises(AuthorityError, match="identity"):
         _request_service(native, config, "submission", {"operation": "status", "candidate_id": "fixture"})
+    assert native.file.CreateFile.call_args.args[1] == 0x100003
     native.write.assert_not_called()
     native.read.assert_not_called()
     native.file.CreateFile.return_value.Close.assert_called_once()
+
+
+def test_pipe_descriptor_grants_only_service_and_configured_clients() -> None:
+    native = object.__new__(WindowsSecurity)
+    native.security = Mock()
+    native.security.ConvertStringSidToSid.side_effect = lambda sid: sid
+    native.types = SimpleNamespace(SECURITY_ATTRIBUTES=Mock(return_value=SimpleNamespace()))
+
+    attributes = native.pipe_descriptor("service", ["consumer", "reviewer"])
+
+    assert native.security.ACL().AddAccessAllowedAce.call_args_list == [
+        call(2, 0x1F01FF, "service"),
+        call(2, 0x100083, "consumer"),
+        call(2, 0x100083, "reviewer"),
+    ]
+    native.security.SECURITY_DESCRIPTOR().SetSecurityDescriptorDacl.assert_called_once_with(
+        True, native.security.ACL(), False,
+    )
+    assert attributes.bInheritHandle is False
+
+
+@pytest.mark.parametrize(
+    ("channel", "expected_clients"),
+    [
+        ("submission", ["S-1-5-21-101"]),
+        ("reviewer", ["S-1-5-21-102"]),
+        ("validator", ["S-1-5-80-103"]),
+    ],
+)
+def test_pipe_listener_uses_only_the_configured_channel_identities(
+    channel: str, expected_clients: list[str],
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native, config, stop, _handles = _listener_fixture()
+    native.pipe.CreateNamedPipe.side_effect = RuntimeError("fixture stop")
+    with pytest.raises(RuntimeError, match="fixture stop"):
+        windows._listen_native(native, config, Mock(), channel, stop)
+    native.pipe_descriptor.assert_called_once_with(config.authority_sid, expected_clients)
 
 
 def test_mcp_and_rest_adapters_use_service_submission_only(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -942,11 +982,11 @@ def _pipe_security_native(
 def test_pipe_security_evidence_observes_dacl_and_label_separately(tmp_path: Path) -> None:
     intended = _pipe_security_descriptor([
         ((0, 0), 0x1F01FF, "S-1-5-80-104"),
-        ((0, 0), 0x100003, "S-1-5-21-101"),
+        ((0, 0), 0x100083, "S-1-5-21-101"),
     ])
     dacl_observed = _pipe_security_descriptor([
         ((0, 0), 0x1F01FF, "S-1-5-80-104"),
-        ((0, 0), 0x100003, "S-1-5-21-101"),
+        ((0, 0), 0x100083, "S-1-5-21-101"),
     ])
     label_observed = _pipe_security_descriptor(
         [], [((0x11, 0), 0x1, "S-1-16-8192")],
@@ -972,7 +1012,7 @@ def test_pipe_security_evidence_observes_dacl_and_label_separately(tmp_path: Pat
     assert evidence["status"] == "complete"
     assert evidence["intended"]["dacl"]["status"] == "observed"
     assert evidence["observed"]["dacl"]["status"] == "observed"
-    assert evidence["observed"]["dacl"]["aces"][-1]["mask"] == 0x100003
+    assert evidence["observed"]["dacl"]["aces"][-1]["mask"] == 0x100083
     assert evidence["observed"]["mandatory_label"]["status"] == "observed"
     assert evidence["observed"]["mandatory_label"]["labels"] == [{
         "type": 0x11, "flags": 0, "mask": 0x1, "sid": "S-1-16-8192",

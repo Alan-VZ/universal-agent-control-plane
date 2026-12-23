@@ -5,6 +5,9 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
+SE_KERNEL_OBJECT = 6
+
+
 def error_record(error: BaseException) -> dict[str, Any]:
     return {
         "type": type(error).__name__,
@@ -88,7 +91,7 @@ def start_server_case(
                 {"sid": consumer_sid, "mask": mask},
             ],
         },
-        "security_object_type": 1,
+        "security_object_type": SE_KERNEL_OBJECT,
         "security_queries": {"dacl": 0x7, "label": 0x10},
         "event_arguments": {"security_attributes": None, "manual_reset": True,
                             "initial_state": False, "name": None},
@@ -122,7 +125,7 @@ def start_server_case(
             ("label", 0x10, native._mandatory_label_snapshot),
         ):
             try:
-                actual = native.security.GetSecurityInfo(handle, 1, info)
+                actual = native.security.GetSecurityInfo(handle, SE_KERNEL_OBJECT, info)
                 row[field] = {"status": "observed", **snapshot(actual)}
             except (native.types.error, OSError, AttributeError, TypeError, ValueError) as error:
                 row[field] = {"status": "failed", **error_record(error)}
