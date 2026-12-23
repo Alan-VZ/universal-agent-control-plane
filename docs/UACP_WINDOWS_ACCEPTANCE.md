@@ -1017,6 +1017,18 @@ run under the same registered `NT SERVICE` identities, without duplicating
 service tokens or enabling privileges. The original production commands are
 restored before the fake-endpoint, squatting and restart checks.
 
+The P03 baseline and post-probe checks hash the complete database, inventory
+file, WAL and SHM bytes through shared read-only file handles and read-only
+mapped views. SQLite's byte-range locks can prevent an ordinary stream from
+reading SHM even when the file is opened with compatible sharing. Each capture
+reads the fixed file length twice and fails on a changed digest or length;
+missing, inaccessible or incompatible files remain explicit failures. The
+auxiliary transaction is held without further fixture writes until the probes
+finish. These are byte comparisons in that controlled phase, not atomic SQLite
+snapshots: concurrent legitimate changes can make the check inconclusive and
+fail closed rather than prove unauthorized modification. A matching digest
+never substitutes for the actual per-role access-denial checks.
+
 Each service start retains a process-exit handle as soon as its PID is observed.
 An exit before a handle can be acquired remains unconfirmed: cleanup retains
 dependent resources rather than treating an SCM stopped state or PID zero as
@@ -1232,7 +1244,9 @@ unconfigured-account channel denials.
 The complete expanded ID catalog is executable in the assertion validator.
 Each row records expected result, expected/observed SID, host class, evidence
 references and hashes, and outcome `pass`, `fail`, `blocked` or `not executed`.
-Any mandatory non-pass or missing proof prevents eligibility.
+Valid unexecuted rows retain `blocked` or `not executed` without invented
+identity or evidence; malformed supplied proof remains a failure. Any mandatory
+non-pass or missing proof prevents eligibility.
 
 For cross-reviewer binding, B first obtains an authenticated report/challenge as
 a positive authorization control. A then obtains a fresh challenge. B submits

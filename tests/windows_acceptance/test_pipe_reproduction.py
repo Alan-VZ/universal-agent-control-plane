@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -1009,6 +1011,155 @@ def test_sidecar_fixture_holds_real_sqlite_transaction_until_stop(
     event.WaitForSingleObject.assert_called_once_with(stop, 30000)
     ready.Close.assert_called_once()
     stop.Close.assert_called_once()
+
+
+def _integrity_result(runtime: str, path: Path, mode: str = "helper") -> dict[str, Any]:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    script = r"""
+$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSVersion.Major -eq 5) {
+    Import-Module "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"
+}
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw $errors[0] }
+$fn = @($ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Get-UacpIntegrityHash'
+})
+if ($fn.Count -ne 1) { throw 'Integrity helper not found' }
+. ([scriptblock]::Create($fn[0].Extent.Text))
+$locked = $null
+try {
+    if ($env:HASH_MODE -eq 'exclusive') {
+        $locked = [IO.File]::Open($env:HASH_PATH, [IO.FileMode]::Open,
+            [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    }
+    if ($env:HASH_MODE -eq 'original') {
+        $value = Get-FileHash -LiteralPath $env:HASH_PATH -Algorithm SHA256 -ErrorAction Stop
+    } elseif ($env:HASH_MODE -eq 'shared-stream') {
+        $stream = [IO.File]::Open($env:HASH_PATH, [IO.FileMode]::Open,
+            [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        try {
+            $hasher = [Security.Cryptography.SHA256]::Create()
+            try { $null = $hasher.ComputeHash($stream) }
+            finally { $hasher.Dispose() }
+        } finally { $stream.Dispose() }
+        $value = @{ Hash = ''; Path = $env:HASH_PATH; Algorithm = 'SHA256' }
+    } else {
+        $value = Get-UacpIntegrityHash -LiteralPath $env:HASH_PATH
+    }
+    if ($env:HASH_MODE -eq 'check-disposal') {
+        $check = [IO.File]::Open($env:HASH_PATH, [IO.FileMode]::Open,
+            [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        $check.Dispose()
+    }
+    $result = @{ ok = $true; hash = $value.Hash; path = $value.Path; algorithm = $value.Algorithm }
+} catch {
+    $chain = @(); $errorValue = $_.Exception
+    while ($null -ne $errorValue) {
+        $chain += @{ type = $errorValue.GetType().FullName; message = $errorValue.Message;
+                     hresult = ('{0:X8}' -f $errorValue.HResult) }
+        $errorValue = $errorValue.InnerException
+    }
+    $result = @{ ok = $false; errors = $chain }
+} finally {
+    if ($null -ne $locked) { $locked.Dispose() }
+}
+$result | ConvertTo-Json -Depth 8 -Compress
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "HASH_PATH": str(path), "HASH_MODE": mode},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(result.stdout)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows SQLite sharing and byte-range locks required")
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+def test_live_sqlite_integrity_reads_include_locked_wal_and_shm(tmp_path: Path, runtime: str) -> None:
+    authority_path = tmp_path / "authority.sqlite3"
+    sidecar_path = tmp_path / "acceptance-sidecar.sqlite3"
+    candidate = tmp_path / "candidate.py"
+    candidate.write_bytes(b"first\n")
+    authority = sqlite3.connect(authority_path)
+    sidecar = sqlite3.connect(sidecar_path)
+    reader = None
+    try:
+        authority.execute("CREATE TABLE state (value INTEGER)")
+        authority.commit()
+        assert sidecar.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        sidecar.execute("CREATE TABLE fixture (value INTEGER)")
+        sidecar.commit()
+        sidecar.execute("BEGIN IMMEDIATE")
+        sidecar.execute("INSERT INTO fixture VALUES (1)")
+        wal = Path(str(sidecar_path) + "-wal")
+        shm = Path(str(sidecar_path) + "-shm")
+        assert wal.is_file() and shm.is_file()
+        for path in (authority_path, wal, shm):
+            original = _integrity_result(runtime, path, "original")
+            assert not original["ok"]
+            assert any("being used by another process" in error["message"] for error in original["errors"])
+            if runtime == "pwsh":
+                assert any(error["hresult"] == "80070020" for error in original["errors"])
+        locked_shm = _integrity_result(runtime, shm, "shared-stream")
+        assert not locked_shm["ok"]
+        assert any(error["hresult"] == "80070021" for error in locked_shm["errors"])
+
+        reader = sqlite3.connect(sidecar_path)
+        reader.execute("BEGIN")
+        assert reader.execute("SELECT COUNT(*) FROM fixture").fetchone()[0] == 0
+        paths = (authority_path, candidate, wal, shm)
+        before = [_integrity_result(runtime, path) for path in paths]
+        assert all(result["ok"] and result["algorithm"] == "SHA256" for result in before)
+        assert [result["path"] for result in before] == [str(path) for path in paths]
+        assert before[1]["hash"].lower() == hashlib.sha256(candidate.read_bytes()).hexdigest()
+        assert reader.execute("SELECT COUNT(*) FROM fixture").fetchone()[0] == 0
+        after = [_integrity_result(runtime, path) for path in paths]
+        assert [result["hash"] for result in before] == [result["hash"] for result in after]
+
+        candidate.write_bytes(b"changed\n")
+        assert _integrity_result(runtime, candidate)["hash"] != before[1]["hash"]
+        authority.execute("INSERT INTO state VALUES (1)")
+        authority.commit()
+        assert _integrity_result(runtime, authority_path)["hash"] != before[0]["hash"]
+    finally:
+        if reader is not None:
+            reader.close()
+        sidecar.rollback()
+        sidecar.close()
+        authority.close()
+    candidate.replace(tmp_path / "candidate-renamed.py")
+    authority_path.replace(tmp_path / "authority-renamed.sqlite3")
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+def test_integrity_capture_preserves_errors_and_closes_handles(tmp_path: Path, runtime: str) -> None:
+    file = tmp_path / "fixture.bin"
+    file.write_bytes(b"fixture")
+    success = _integrity_result(runtime, file, "check-disposal")
+    assert success["ok"]
+    assert success["hash"].lower() == hashlib.sha256(b"fixture").hexdigest()
+    if os.name == "nt":
+        locked = _integrity_result(runtime, file, "exclusive")
+        assert not locked["ok"]
+        assert any(error["hresult"] == "80070020" for error in locked["errors"])
+        assert str(file) in locked["errors"][0]["message"]
+    missing = tmp_path / "missing.bin"
+    for path, error_type in ((missing, "FileNotFoundException"), (tmp_path, "UnauthorizedAccessException")):
+        failure = _integrity_result(runtime, path)
+        assert not failure["ok"]
+        assert str(path) in failure["errors"][0]["message"]
+        assert any(error["type"].endswith(error_type) for error in failure["errors"])
+    empty = tmp_path / "empty.bin"
+    empty.touch()
+    assert _integrity_result(runtime, empty)["hash"].lower() == hashlib.sha256(b"").hexdigest()
+    file.replace(tmp_path / "renamed.bin")
 
 
 @pytest.mark.parametrize("fails", [True, False])

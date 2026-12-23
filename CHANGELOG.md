@@ -9,6 +9,9 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Capture private-file integrity during the controlled SQLite fixture with
+  shared read-only mapped views, and preserve blocked acceptance outcomes
+  without making them eligible.
 - Run Windows acceptance service-identity fixtures in verified service hosts
   rather than duplicating service tokens; retain startup exit witnesses and
   preserve completed assertion and launch-error evidence.

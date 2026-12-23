@@ -1387,6 +1387,47 @@ function New-UacpCredential {
     }
 }
 
+function Get-UacpIntegrityHash {
+    <#.SYNOPSIS Reads a stable, complete file digest without denying existing SQLite handles. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$LiteralPath)
+    $hashes = @()
+    try {
+        for ($pass = 0; $pass -lt 2; $pass++) {
+            $stream = [System.IO.File]::Open(
+                $LiteralPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+                [System.IO.FileShare]::ReadWrite)
+            try {
+                $length = $stream.Length
+                $algorithm = [System.Security.Cryptography.SHA256]::Create()
+                try {
+                    if ($length -eq 0) {
+                        $digest = $algorithm.ComputeHash([byte[]]@())
+                    } else {
+                        $mapping = [System.IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile(
+                            $stream, [System.Management.Automation.Language.NullString]::Value, 0,
+                            [System.IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read,
+                            [System.IO.HandleInheritability]::None, $true)
+                        try {
+                            $view = $mapping.CreateViewStream(
+                                0, $length, [System.IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+                            try { $digest = $algorithm.ComputeHash($view) }
+                            finally { $view.Dispose() }
+                        } finally { $mapping.Dispose() }
+                    }
+                    if ($stream.Length -ne $length) { throw 'File length changed during integrity capture' }
+                    $hashes += [BitConverter]::ToString($digest).Replace('-', '')
+                } finally { $algorithm.Dispose() }
+            } finally { $stream.Dispose() }
+        }
+        if ($hashes[0] -cne $hashes[1]) { throw 'File changed during integrity capture' }
+        return [PSCustomObject]@{ Algorithm = 'SHA256'; Hash = $hashes[0]; Path = $LiteralPath }
+    } catch {
+        throw [System.IO.IOException]::new(
+            "Integrity capture failed for '$LiteralPath': $($_.Exception.Message)", $_.Exception)
+    }
+}
+
 function Add-UacpObservation {
     <#.SYNOPSIS Records an assertion only with independently bound identity and retained proof. #>
     [CmdletBinding(SupportsShouldProcess)]
@@ -2557,11 +2598,11 @@ try {
         $sidecarAuthorityToken.sid -ne $Script:Identities.authority) { throw 'SQLite sidecar Authority identity mismatch' }
     Assert-UacpServiceTokenEquivalent -Expected $productionAuthorityToken -Actual $sidecarAuthorityToken
     $privateFiles += @((Join-Path $Script:StateRoot 'acceptance-sidecar.sqlite3-wal'), (Join-Path $Script:StateRoot 'acceptance-sidecar.sqlite3-shm'))
-    $privateHashes = @($privateFiles | ForEach-Object { Get-FileHash -LiteralPath $_ -Algorithm SHA256 -ErrorAction Stop })
+    $privateHashes = @($privateFiles | ForEach-Object { Get-UacpIntegrityHash -LiteralPath $_ })
     foreach ($role in @('consumer', 'other', 'reviewer', 'reviewer_other', 'unconfigured', 'validator')) {
         $Script:ActiveAssertion = 'P03-' + $role
         $private = Invoke-UacpProbe -Role $role -Plan @{ action = 'access'; files = $privateFiles; directories = @((Join-Path $Script:StateRoot 'inventories')); read_control = $configPath }
-        $afterHashes = @($privateFiles | ForEach-Object { Get-FileHash -LiteralPath $_ -Algorithm SHA256 -ErrorAction Stop })
+        $afterHashes = @($privateFiles | ForEach-Object { Get-UacpIntegrityHash -LiteralPath $_ })
         Add-UacpObservation -Id ('P03-' + $role) -Passed (($privateHashes.Hash -join ',') -ceq ($afterHashes.Hash -join ',')) -Proof @{ token = $private.token; access = $private.data; audit = @{ authority = (Get-UacpAdministrativeProbe -Action audit); before_hashes = $privateHashes; after_hashes = $afterHashes; sidecars = 'auxiliary_native_transaction'; sidecar_token = $sidecarReceipt.token; production_authority_token = $productionAuthorityToken; fixture_authority_token = $sidecarAuthorityToken } }
         $codeFile = Join-Path $Script:InstallRoot 'Python\Lib\site-packages\universal_agent_control_plane\authority_windows.py'
         $Script:ActiveAssertion = 'P04-' + $role
