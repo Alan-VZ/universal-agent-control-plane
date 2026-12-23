@@ -3098,6 +3098,47 @@ def test_complete_contract_fixture_is_eligible_not_native_attestation(contract_f
     assert assertions.validate_report(raw, root, SHA)["eligible_for_acceptance"]
 
 
+@pytest.mark.parametrize("outcome", ("blocked", "not executed"))
+def test_unexecuted_assertions_remain_distinct_and_ineligible(
+    contract_fixture: tuple[dict, Path], outcome: str,
+) -> None:
+    raw, root = contract_fixture
+    row = next(item for item in raw["assertions"] if item["id"] == "P03-consumer")
+    row.update(outcome=outcome, expected_sid="", observed_sid="", evidence=[])
+    report = assertions.validate_report(raw, root, SHA)
+    result = next(item for item in report["assertions"] if item["id"] == row["id"])
+    assert result["outcome"] == outcome
+    assert result["problems"] == []
+    assert not report["eligible_for_acceptance"]
+    with pytest.raises(ValueError, match="All assertions"):
+        assertions.result_index(report, SHA, "success", {}, {})
+
+    row["outcome"] = "pass"
+    forged = assertions.validate_report(raw, root, SHA)
+    assert not forged["eligible_for_acceptance"]
+    assert next(item for item in forged["assertions"] if item["id"] == row["id"])["outcome"] == "fail"
+
+
+@pytest.mark.parametrize("mutation", ("partial-identity", "malformed-evidence", "wrong-host"))
+def test_unexecuted_assertions_cannot_hide_malformed_evidence(
+    contract_fixture: tuple[dict, Path], mutation: str,
+) -> None:
+    raw, root = contract_fixture
+    row = next(item for item in raw["assertions"] if item["id"] == "P03-consumer")
+    row.update(outcome="blocked", expected_sid="", observed_sid="", evidence=[])
+    if mutation == "partial-identity":
+        row["observed_sid"] = raw["identities"]["consumer"]
+    elif mutation == "malformed-evidence":
+        row["evidence"] = [{"kind": "token"}]
+    else:
+        row["host"] = "production"
+    report = assertions.validate_report(raw, root, SHA)
+    result = next(item for item in report["assertions"] if item["id"] == row["id"])
+    assert result["outcome"] == "fail"
+    assert result["problems"]
+    assert not report["eligible_for_acceptance"]
+
+
 def test_p01_install_evidence_survives_later_process_token_setup_failure(
     contract_fixture: tuple[dict, Path],
 ) -> None:

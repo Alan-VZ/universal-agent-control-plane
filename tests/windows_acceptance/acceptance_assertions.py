@@ -218,13 +218,22 @@ def validate_report(raw: dict[str, Any], root: Path, sha: str) -> dict[str, Any]
         if row:
             if row.get("host") != spec.host or row.get("expected_result") != spec.expected_result:
                 problems.append("Wrong host or expected result")
-            if row.get("expected_sid") != identities.get(spec.role) or row.get("observed_sid") != identities.get(spec.role):
+            unexecuted = (
+                outcome in {"blocked", "not executed"}
+                and row.get("expected_sid") == ""
+                and row.get("observed_sid") == ""
+                and row.get("evidence") == []
+            )
+            if not unexecuted and (
+                row.get("expected_sid") != identities.get(spec.role)
+                or row.get("observed_sid") != identities.get(spec.role)
+            ):
                 problems.append("Wrong or missing independently observed identity")
             try:
-                kinds = _evidence(root, row.get("evidence"))
-                if not set(spec.required_evidence).issubset(kinds):
+                kinds = set() if unexecuted else _evidence(root, row.get("evidence"))
+                if not unexecuted and not set(spec.required_evidence).issubset(kinds):
                     problems.append("Missing required evidence kinds")
-                if spec.id == "P01-install":
+                if not unexecuted and spec.id == "P01-install":
                     refs = {
                         reference["kind"]: reference
                         for reference in row["evidence"]
