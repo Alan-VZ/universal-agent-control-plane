@@ -1817,7 +1817,9 @@ def test_authority_request_diagnostic_stops_after_reviewer_not_after_consumer() 
 
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
 @pytest.mark.parametrize("service_count", [0, 2])
-def test_initial_diagnostic_snapshots_surround_service_stops(runtime: str, service_count: int) -> None:
+def test_initial_diagnostic_snapshots_surround_service_stops(
+    runtime: str, service_count: int, tmp_path: Path,
+) -> None:
     executable = shutil.which(runtime)
     if not executable:
         pytest.skip("PowerShell unavailable")
@@ -1834,7 +1836,7 @@ $stops=@($main.Finally.Statements | Where-Object { $_.Extent.Text -like '*$stopR
 $after=@($main.Finally.Statements | Where-Object { $_.Extent.Text -like '*-Phase ''after-stop''*' })[0]
 if ($null -eq $before -or $null -eq $stops -or $null -eq $after) { throw 'Diagnostic cleanup blocks missing' }
 $InitialSubmissionDiagnostic=$true; $FourCaseReproduction=$false
-$Script:AdmissionPassed=$true; $Script:EvidenceInitialized=$true; $Script:StateRoot='state'; $EvidenceRoot='evidence'
+$Script:AdmissionPassed=$true; $Script:EvidenceInitialized=$true; $Script:StateRoot=$env:STATE_ROOT; $EvidenceRoot='evidence'
 $Script:Journal=@{services=@();errors=@('original response timeout')}
 if ($env:SERVICE_COUNT -eq '2') {
     $Script:Journal.services=@(@{name='UACPAuthority';created=$true},@{name='UACPValidator';created=$true})
@@ -1862,7 +1864,10 @@ function Write-UacpJson { param($Path,$Value) $global:calls += 'status' }
     result = subprocess.run(
         [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
         capture_output=True, text=True, timeout=30, check=False,
-        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "SERVICE_COUNT": str(service_count)},
+        env={
+            **os.environ, "REPRO_SCRIPT": str(coordinator),
+            "SERVICE_COUNT": str(service_count), "STATE_ROOT": str(tmp_path),
+        },
     )
     assert result.returncode == 0, result.stdout + result.stderr
     record = json.loads(result.stdout)
@@ -1888,9 +1893,9 @@ $main=@($ast.EndBlock.Statements | Where-Object {
 $probe=@($main.Body.FindAll({
     param($node)
     $node -is [System.Management.Automation.Language.TryStatementAst] -and
-    $node.Body.Extent.Text -like '*Invoke-UacpProbe -Role consumer*'
+    $node.Body.Extent.Text -like '*Invoke-UacpProbe -Role reviewer*'
 }, $true))[0]
-if ($null -eq $probe) { throw 'Initial probe block missing' }
+if ($null -eq $probe) { throw 'Reviewer probe block missing' }
 $InitialSubmissionDiagnostic=$true; $Script:StateRoot=$env:MISSING_ROOT
 $Script:Journal=@{errors=@()}; $diagnosticStopError=$null
 function Invoke-UacpProbe { throw 'original response timeout' }
