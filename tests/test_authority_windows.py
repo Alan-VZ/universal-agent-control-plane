@@ -1725,36 +1725,6 @@ def test_authority_startup_query_setup_records_readback_failure(tmp_path: Path) 
     assert "readback unavailable" in retained["error"]
 
 
-def test_authority_startup_runs_query_setup_before_listener_threads(monkeypatch: pytest.MonkeyPatch) -> None:
-    import universal_agent_control_plane.authority_windows as windows
-
-    sequence: list[str] = []
-    config = Mock()
-    native = Mock(spec=WindowsSecurity)
-    native.errors.return_value = nullcontext()
-    native.configure_authority_query_access.side_effect = lambda _config: sequence.append("setup")
-
-    monkeypatch.setattr(windows, "load_config", lambda: config)
-    monkeypatch.setattr(windows, "WindowsSecurity", Mock(return_value=native))
-    monkeypatch.setattr(
-        windows,
-        "verify_deployment",
-        lambda _config, _native, _role, require_identity: sequence.append("verify"),
-    )
-    monkeypatch.setattr(windows, "AuthorityStore", Mock(return_value=Mock()))
-    monkeypatch.setattr(windows, "AuthorityApplication", Mock(return_value=Mock()))
-
-    def listen(_config: Any, _application: Any, _channel: str, _stop: threading.Event) -> None:
-        sequence.append("listen")
-
-    monkeypatch.setattr(windows, "_listen", listen)
-
-    stop = threading.Event()
-    windows.run_authority(stop)
-
-    assert sequence.index("setup") < sequence.index("listen")
-
-
 def test_authority_diagnostic_is_attached_to_every_listener(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
@@ -1788,3 +1758,35 @@ def test_authority_diagnostic_is_attached_to_every_listener(
     assert all(active is diagnostic for _channel, active in captured)
     diagnostic.start.assert_called_once_with(tmp_path)
     diagnostic.finish.assert_called_once_with()
+
+
+def test_authority_startup_runs_query_setup_before_listener_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    sequence: list[str] = []
+    config = Mock()
+    native = Mock(spec=WindowsSecurity)
+    native.errors.return_value = nullcontext()
+    native.configure_authority_query_access.side_effect = lambda _config: sequence.append("setup")
+
+    monkeypatch.setattr(windows, "load_config", lambda: config)
+    monkeypatch.setattr(windows, "WindowsSecurity", Mock(return_value=native))
+    monkeypatch.setattr(
+        windows,
+        "verify_deployment",
+        lambda _config, _native, _role, require_identity: sequence.append("verify"),
+    )
+    monkeypatch.setattr(windows, "AuthorityStore", Mock(return_value=Mock()))
+    monkeypatch.setattr(windows, "AuthorityApplication", Mock(return_value=Mock()))
+
+    def listen(_config: Any, _application: Any, _channel: str, _stop: threading.Event) -> None:
+        sequence.append("listen")
+
+    monkeypatch.setattr(windows, "_listen", listen)
+
+    stop = threading.Event()
+    windows.run_authority(stop)
+
+    assert sequence.index("setup") < sequence.index("listen")
