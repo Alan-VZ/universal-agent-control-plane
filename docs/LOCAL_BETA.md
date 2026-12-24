@@ -20,13 +20,19 @@ Outbound model calls follow the client’s provider and data policies.
 
 ## Public-facing quality review
 
-- [ ] Check README links and rendered images on GitHub.
-- [ ] Verify the architecture map at phone, tablet and desktop sizes.
-- [ ] Lint Markdown and remove stale release claims.
-- [ ] Install from source on a fresh runner and verify restart persistence.
-- [ ] Test the Glama sandbox with disposable data and record its revision if available.
-- [ ] Review the description, topics and navigation.
-- [ ] Verify the prerelease tag, commit and public release page.
+- [x] Verify all 50 distinct README destinations, including 27 local targets.
+- [x] Confirm GitHub loads the three badges and the architecture PNG.
+- [x] Check the embedded map at 390, 768 and 1440 pixel viewport widths.
+- [x] Resolve Markdown warnings across 25 tracked files with markdownlint-cli 0.47.0.
+- [x] Remove obsolete README status and test counts.
+- [x] Verify [clean Windows installation and restart](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51618824445).
+- [x] Test [Glama Inspector](GLAMA_INSPECTOR.md) with public examples.
+- [x] Review README navigation and update the repository description and eight topics.
+- [x] Verify the published [Local Beta 1](https://github.com/Alan-VZ/universal-agent-control-plane/releases/tag/v0.2.0-beta.1)
+  tag points to the tested commit `d69be88ae217b5983e44f048f98cb4fcadf70f04`.
+
+The Windows Server 2025 runner used Python 3.13 and listed 26 tools on both starts.
+Registry validation, health and SQLite persistence passed. Windows 11 desktop checks remain open.
 
 ## Full release acceptance criteria
 

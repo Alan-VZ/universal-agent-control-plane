@@ -29,4 +29,8 @@ If the host provides neither a registry nor a writable location, use the
 [local setup](../README.md#optional-environment-variables) and report the
 packaging issue. A path on your laptop cannot upload files into the sandbox.
 
+During the Local Beta 1 review, the backend was initially unavailable. Reconnecting once worked.
+Validation passed and searching for `review` returned `prompts/code-review.md`. The sandbox listed
+seven tools and its revision was unconfirmed. The local beta listed 26.
+
 [Track the remaining demonstration and installation work](GLAMA_TODO.md).
