@@ -35,6 +35,7 @@ UACP validates the shared registry and exposes tools through the Model Context
 Protocol (MCP). Agents can discover skills and save selected state in a local
 SQLite database for later sessions. You choose which skills to trust and run.
 
+[Local Beta quick start](docs/LOCAL_BETA_QUICKSTART.md) · [Project status and handoff](docs/PROJECT_HANDOFF.md) ·
 [Try it in Glama](docs/GLAMA_INSPECTOR.md) · [Run locally](#local-launch) ·
 [Browse tools](docs/MCP_TOOLS.md) · [See the architecture](#architecture-map) ·
 [Review security](#security-baseline)

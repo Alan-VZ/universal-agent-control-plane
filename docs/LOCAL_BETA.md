@@ -1,5 +1,8 @@
 # Local Beta release checklist
 
+Start with the [Windows installation guide](LOCAL_BETA_QUICKSTART.md).
+See [project status and resumption steps](PROJECT_HANDOFF.md) for remaining blockers.
+
 UACP remains in alpha. This proposed first release supports one trusted user,
 one workstation, a local SQLite store and a client launching UACP over stdio.
 The initial target is VS Code on Windows 11. HTTP serving, shared accounts,
