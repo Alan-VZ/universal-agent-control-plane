@@ -6,12 +6,20 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT" /></a>
 </p>
 
-An open-source control plane for sharing instructions, Agent Skills, prompts, tools, and optional state across AI agents in VS Code and other MCP-compatible hosts.
+## Executive summary
 
-The project has one core goal:
+Universal Agent Control Plane (UACP) gives developers one place to maintain
+instructions, skills and prompts for multiple AI assistants. For example, a team
+can update its code review checklist once and make it available to agents in
+VS Code and other compatible tools. Each host controls how it uses that guidance.
 
-**Author reusable agent guidance once, validate it once, and deliver it through each
-host's supported mechanism without pretending every host has identical semantics.**
+UACP validates the shared registry and exposes tools through the Model Context
+Protocol (MCP). Agents can discover skills and save selected state in a local
+SQLite database for later sessions. You choose which skills to trust and run.
+
+[Try it in Glama](docs/GLAMA_INSPECTOR.md) · [Run locally](#local-launch) ·
+[Browse tools](docs/MCP_TOOLS.md) · [See the architecture](#architecture-map) ·
+[Review security](#security-baseline)
 
 > [!IMPORTANT]
 > UACP is in alpha. Use stdio on a trusted, single-user workstation. Review generated
