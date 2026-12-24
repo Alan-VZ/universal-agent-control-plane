@@ -9,6 +9,9 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Cache controlled Authority scheduling plans by file identity and reopen them
+  only after replacement, so the test host never continuously holds the
+  publication destination during N01/N02 trace callbacks.
 - Retain one controlled Windows Authority trace stream across listener callbacks.
   Verify its shutdown receipt, collect trace/descriptor/receipt evidence
   independently, and retain the source scratch root when collection is incomplete.
