@@ -75,11 +75,11 @@ jobs:
               $env:REVIEWED_SHA -cne $env:GITHUB_SHA) { throw 'Unreviewed or unauthorized caller' }
           $head = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:REVIEWED_SHA) { throw 'Incorrect checkout' }
-          git diff --exit-code 8fbe3add975cad217fdc9bfd8d0b861d20f80568 -- src
+          git diff --exit-code f1a62342b12e19b5f7ceefc055611fb218b74407 -- src
           if ($LASTEXITCODE -ne 0) { throw 'Committed or working-tree source differs from approved source revision' }
           $untrackedSource = @(git ls-files --others --exclude-standard -- src)
           if ($LASTEXITCODE -ne 0 -or $untrackedSource.Count -gt 0) { throw 'Unexpected untracked source files' }
-          git diff --exit-code 8fbe3add975cad217fdc9bfd8d0b861d20f80568 $env:REVIEWED_SHA -- src
+          git diff --exit-code f1a62342b12e19b5f7ceefc055611fb218b74407 $env:REVIEWED_SHA -- src
           if ($LASTEXITCODE -ne 0) { throw 'Checked-out committed source differs from approved source revision' }
       - name: Install locked fixture and build dependencies
         run: >-
