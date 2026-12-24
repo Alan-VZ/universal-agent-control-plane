@@ -261,7 +261,7 @@ class WindowsSecurity:
         return self.security.ConvertSidToStringSid(sid)
 
     def protected_path(
-        self, path: Path, writers: set[str], *, ancestor: bool = False,
+        self, path: Path, writers: set[str], *, ancestor: bool = False, descendant: bool = False,
         readers: set[str] | None = None, context: str = "protected_path",
     ) -> None:
         if not path.exists() or path.is_symlink():
@@ -279,7 +279,7 @@ class WindowsSecurity:
                 f", owner_sid={owner[:184]}",
             )
         control, _ = descriptor.GetSecurityDescriptorControl()
-        if not ancestor and fixed_policy is None and not control & 0x1000:
+        if not ancestor and not descendant and fixed_policy is None and not control & 0x1000:
             raise _path_refusal(
                 path, context, "Protected path must have inheritance disabled",
                 f", owner_sid={owner[:184]}",
@@ -293,7 +293,7 @@ class WindowsSecurity:
         for index in range(dacl.GetAceCount()):
             header, mask, sid = dacl.GetAce(index)
             ace_type, flags = header
-            if flags & 0x8:
+            if flags & 0x8 and ancestor:
                 continue
             ace_sid = self.security.ConvertSidToStringSid(sid)
             if ace_type not in {0, 1}:
@@ -921,7 +921,7 @@ def verify_deployment(
             for child in pending.pop().iterdir():
                 native.protected_path(
                     child, writers if root == state_root and child != CONFIG_PATH
-                    else {SYSTEM_SID, ADMIN_SID}, ancestor=True,
+                    else {SYSTEM_SID, ADMIN_SID}, descendant=True,
                     readers=writers if root == state_root and child != CONFIG_PATH else None,
                     context=f"verify_deployment.{role}.descendant",
                 )
@@ -1004,9 +1004,19 @@ def _request_service(
     native: WindowsSecurity, config: AuthorityConfig, channel: Channel, request: dict[str, Any],
 ) -> dict[str, Any]:
     REQUEST_ADAPTER.validate_python(request)
-    handle = native.file.CreateFile(
-        PIPE_NAMES[channel], CLIENT_PIPE_RIGHTS, 0, None, 3, 0x40000000, None,
-    )
+    # The single listener recreates the pipe between exchanges. Never replay a write.
+    deadline = time.monotonic() + 2.0
+    while True:
+        try:
+            handle = native.file.CreateFile(
+                PIPE_NAMES[channel], CLIENT_PIPE_RIGHTS, 0, None, 3, 0x40000000, None,
+            )
+            break
+        except native.types.error as exc:
+            remaining = deadline - time.monotonic()
+            if exc.winerror not in (2, 231) or remaining <= 0:
+                raise
+            time.sleep(min(0.025, remaining))
     try:
         native.verify_server(handle, config.authority_sid)
         write_frame(native, handle, request)

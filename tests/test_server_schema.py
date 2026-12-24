@@ -94,6 +94,7 @@ def test_discovery_inventory_and_mutation_hints() -> None:
         "state_put",
         "lifecycle_submit_candidate",
         "lifecycle_record_validation",
+        "perplexity_answer",
         "lifecycle_revoke",
         "authority_submit_candidate",
         "authority_request_validation",

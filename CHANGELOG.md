@@ -7,6 +7,14 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Integration
+
+- Add the optional Perplexity answer tool with mocked provider tests.
+- Reject recursive quarantine copies and mixed-case directory aliases. Revoke
+  all active records for a candidate and skip validation jobs from old policies.
+- Check future grants and descendant writes. Bound retries for missing or busy
+  pipe opens to two seconds before any request is sent.
+
 ### MCP discovery
 
 - Document Glama Inspector setup. Empty or whitespace-only registry and data

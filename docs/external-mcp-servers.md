@@ -128,6 +128,50 @@ If hosted HTTP is not suitable, Perplexity also publishes
 VS Code input. The hosted endpoint is preferred here because it requires no local package
 startup or updates.
 
+## UACP Perplexity Agent API
+
+The UACP server exposes `perplexity_answer` using the official Python SDK.
+Install the optional SDK with `python -m pip install -e ".[perplexity]"` from the checkout. The dev extra includes it too.
+Set `PERPLEXITY_API_KEY` securely in the environment of the UACP server process.
+On Windows, add it as a user environment variable and restart VS Code and the
+UACP server. Do not put its value in a configuration file or chat.
+
+For a native Copilot stdio server, explicitly forward the variable in the UACP
+server's `env` object if the host does not inherit it:
+
+```json
+{
+  "PERPLEXITY_API_KEY": "${PERPLEXITY_API_KEY}"
+}
+```
+
+Add this entry to the existing `env` object; do not replace its other entries.
+Configure the variable on the machine or container running UACP, including
+remote hosts. The server reports an error if the variable is missing.
+
+For example, invoke the UACP MCP tool with:
+
+```json
+{
+  "question": "Find the current official VS Code MCP configuration guide.",
+  "effort": "low"
+}
+```
+
+The `effort` parameter defaults to `low`; `fast`, `medium`, `high`, `xhigh`,
+and `ultra` are also accepted. Pass an earlier `response_id` as
+`previous_response_id` for a follow-up. The result contains `answer`,
+`response_id`, `model`, `sources`, and `citations`. Sources and citations may
+be empty: web search is enabled and requested, but the provider decides whether
+to call it. Failed or incomplete responses are errors. A `429` reports the
+provider's numeric `Retry-After` when supplied; the adapter does not retry.
+
+Questions leave the machine and may incur Perplexity charges. Perplexity can
+persist response and conversation state. Do not send sensitive material. The
+UACP HTTP MCP endpoint has no client authentication; keep it on loopback and
+restrict local access to trusted clients. This tool is separate from the
+hosted Perplexity MCP connection above.
+
 ## Playwright MCP
 
 ### Configuration
@@ -170,6 +214,8 @@ control browsers, so enabling only the one required for a task reduces tool ambi
 model context use.
 
 ## Firecrawl MCP
+
+See [Firecrawl connection options](FIRECRAWL_SETUP.md) for hosted and independent client setup.
 
 ### Configuration
 

@@ -244,7 +244,12 @@ and publication of `authority.json`; the run did not retain the target path or
 offending ACE, so that cause is not confirmed. The detailed guide links all three
 artifacts and records the local correction and its validation limits.
 
-The latest ordinary CI, [run 50587891955](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50587891955),
+[Ordinary CI 51604215328](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51604215328)
+passed at review commit `8cd45fb`. [Native run 51606000403](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51606000403)
+timed out waiting for a response after sending a request. Authority exit was
+unconfirmed. This run predates the combined MCP changes.
+
+Earlier ordinary CI, [run 50587891955](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50587891955),
 passed all six matrix jobs; native acceptance was skipped. The subsequent
 [native run 50588730880](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880)
 tested `9b35b975b3c24a1296474cd086dab2026ec3aa2c`: 288 fixtures passed, but
@@ -362,6 +367,10 @@ skill and prompt, SQLite-backed shared state, VS Code configuration, and focused
 
 ## Implemented MCP surface
 
+The optional [Perplexity Agent API](docs/external-mcp-servers.md#uacp-perplexity-agent-api)
+tool requires the optional `perplexity` extra and a configured key. Calling it
+sends the question to a paid remote service. Review prompts before sending. The local registry needs no provider key.
+
 Prefer standard MCP primitives instead of inventing REST-like endpoint names.
 
 ### Resources
@@ -385,12 +394,13 @@ Prompts provide user-selectable templates. They should not be treated as silentl
 
 ### Tools
 
-[MCP tool reference](docs/MCP_TOOLS.md) covers the 25 tools registered on this
+[MCP tool reference](docs/MCP_TOOLS.md) covers the 26 tools registered on this
 branch, their inputs, effects and examples. The following ten core tools work
 independently of the separate Windows Authority service.
 
 ```text
 registry_search
+perplexity_answer
 registry_validate
 registry_resolve
 skill_run

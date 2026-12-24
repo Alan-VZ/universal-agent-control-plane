@@ -60,6 +60,7 @@ with values from your registry or session. Do not send credentials in payloads.
 |---|---|---|
 | `registry_validate` | `{}` | Check references and runner definitions. Inspect both `valid` and `errors` before proceeding. |
 | `registry_resolve` | `{"profile":"default"}` | Return the selected profile, effective instructions and skill summaries. Omit the profile to use `default`. Discover profile names in `registry://manifest`. |
+| `perplexity_answer` | `{"question":"What is MCP?","effort":"low"}` | Paid external request requiring the perplexity extra and PERPLEXITY_API_KEY. The provider may retain the question. Use previous_response_id for follow-ups. Avoid automatic retries. |
 | `registry_search` | `{"query":"review"}` | Return paths and excerpts for a nonblank, case-insensitive substring. No wildcard or regex syntax. |
 | `skill_run` | `{"skill_name":"example-skill","payload":{"name":"Alan"}}` | Run one registered skill. Returns the skill name and runner-specific fields. Check the manifest and payload contract first. A retry can repeat side effects. |
 | `orchestration_route` | `{"target":"copilot","skill_name":"example-skill","payload":{"name":"Alan"}}` | Execute for one target or broadcast. Check `succeeded`, `failed`, `executions` and `errors` before retrying. |

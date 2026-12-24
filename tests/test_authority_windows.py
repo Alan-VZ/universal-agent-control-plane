@@ -11,7 +11,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock, call
+from unittest.mock import MagicMock, Mock, call
 
 import pytest
 
@@ -1634,3 +1634,54 @@ def test_authority_startup_runs_query_setup_before_listener_threads(monkeypatch:
     windows.run_authority(stop)
 
     assert sequence.index("setup") < sequence.index("listen")
+
+
+def test_busy_open_expires_without_writing(monkeypatch):
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = Mock()
+    native.types.error = OSError
+    error = OSError()
+    error.winerror = 231
+    native.file.CreateFile.side_effect = error
+    clock = Mock()
+    clock.monotonic.side_effect = [0.0, 0.01, 2.0]
+    monkeypatch.setattr(windows, "time", clock)
+    with pytest.raises(OSError) as caught:
+        _request_service(native, Mock(), "submission", {"operation": "status", "candidate_id": "fixture"})
+    assert caught.value is error
+    assert native.file.CreateFile.call_count == 2
+    native.write.assert_not_called()
+
+
+@pytest.mark.parametrize("code", [2, 231, 5])
+def test_only_transient_opens_retry_before_authentication(code):
+    native = Mock()
+    native.types.error = OSError
+    error = OSError()
+    error.winerror = code
+    native.file.CreateFile.side_effect = [error, Mock()]
+    native.verify_server.side_effect = AuthorityError("identity")
+    with pytest.raises(OSError if code == 5 else AuthorityError):
+        _request_service(native, Mock(), "submission", {"operation": "status", "candidate_id": "fixture"})
+    assert native.file.CreateFile.call_count == (1 if code == 5 else 2)
+    native.write.assert_not_called()
+
+
+@pytest.mark.parametrize("flags,mask,descendant", [(11, 1, False), (11, 2, False), (0, 2, True), (0, 4, True)])
+def test_protected_tree_checks_future_and_existing_writes(flags, mask, descendant):
+    path = MagicMock(spec=Path)
+    path.__fspath__.return_value = "fixture"
+    path.is_symlink.return_value = False
+    path.lstat.return_value.st_file_attributes = 0
+    native = object.__new__(WindowsSecurity)
+    native.security = Mock()
+    descriptor = native.security.GetFileSecurity.return_value
+    descriptor.GetSecurityDescriptorOwner.return_value = "owner"
+    descriptor.GetSecurityDescriptorControl.return_value = (0 if descendant else 0x1000, 1)
+    dacl = descriptor.GetSecurityDescriptorDacl.return_value
+    dacl.GetAceCount.return_value = 1
+    dacl.GetAce.return_value = ((0, flags), mask, "other")
+    native.security.ConvertSidToStringSid.side_effect = lambda sid: sid
+    with pytest.raises(AuthorityError, match="rights"):
+        native.protected_path(path, {"owner"}, readers={"owner"}, descendant=descendant)

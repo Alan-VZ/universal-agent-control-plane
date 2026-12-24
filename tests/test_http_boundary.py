@@ -44,6 +44,13 @@ def test_gateway_route_inventory(monkeypatch):
         routes.extend((method, path) for method in sorted(route.methods))
 
     assert mounts == [api.mcp_app]
+    # The SDK session manager can enter its lifespan only once per instance.
+    isolated = api.mcp.streamable_http_app(
+        streamable_http_path="/mcp", json_response=True, stateless_http=True, host="127.0.0.1",
+    )
+    mount = next(route for route in api.app.routes if isinstance(route, Mount))
+    monkeypatch.setattr(mount, "app", isolated)
+    monkeypatch.setattr(api, "mcp_app", isolated)
     assert routes
     with TestClient(api.app, base_url="http://127.0.0.1:8000") as client:
         for method, path in routes:

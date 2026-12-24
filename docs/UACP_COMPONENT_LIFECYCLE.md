@@ -1,5 +1,11 @@
 # UACP Component Lifecycle Design
 
+## Submission and revocation safeguards
+
+A source directory containing its quarantine destination is rejected before
+copying. Revocation retires every active activation for the candidate, including
+duplicates left in historical databases.
+
 ## Purpose
 
 This document defines UACP's internal candidate, approval, publication,

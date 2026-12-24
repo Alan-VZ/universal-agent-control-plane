@@ -301,3 +301,20 @@ def test_scanner_parser_never_confuses_scores_or_claims_with_complete_evidence()
     safe["issues"] = []
     safe["findings"] = []
     assert parse_skillspector_cli(json.dumps(safe).encode(), 0).status == "Incomplete"
+
+
+def test_skip_pending_jobs_for_old_policy(application):
+    first = _submit(application, _bundle())
+    _request(application, "submission", SUBMITTER, operation="validate", candidate_id=first)
+    application.store.policy_digest = "sha256:" + "a" * 64
+    assert application.store.claim(VALIDATOR) == {"job": None}
+    second = _submit(application, _bundle(b"x = 2"))
+    _validate(application, second)
+    assert application.store.claim(VALIDATOR) == {"job": None}
+
+
+def test_case_alias_of_inventory_parent_is_rejected():
+    data = _bundle().model_dump()
+    data["files"] = [_file("pkg/a.py", b"a"), _file("PKG/b.py", b"b")]
+    with pytest.raises(ValidationError, match="directory case collision"):
+        CandidateBundle.model_validate(data)

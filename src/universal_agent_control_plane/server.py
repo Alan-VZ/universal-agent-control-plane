@@ -18,6 +18,7 @@ from .execution import SkillExecutor
 from .hooks import HookDispatcher
 from .logging_config import configure_logging
 from .orchestration import AgentTarget, Orchestrator
+from .perplexity_agent import Effort, PerplexityAnswer, answer as perplexity_agent_answer
 from .registry import Registry, RegistryError
 from .storage import StateStore
 from .component_lifecycle import ComponentLifecycleStore
@@ -309,6 +310,39 @@ def registry_list_profiles(
     end = offset + limit
     return ProfilePage(profiles=names[offset:end], total=len(names),
                        next_offset=end if end < len(names) else None)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
+    )
+)
+def perplexity_answer(
+    question: Annotated[
+        str, Field(min_length=1, max_length=16000, description="Question to send to Perplexity.")
+    ],
+    effort: Annotated[
+        Effort, Field(description="Perplexity research effort level.")
+    ] = "low",
+    previous_response_id: Annotated[
+        str | None,
+        Field(
+            min_length=1,
+            max_length=256,
+            description="Optional completed Perplexity response ID for a follow-up.",
+        ),
+    ] = None,
+) -> PerplexityAnswer:
+    """Request a web-search-enabled answer from the paid Perplexity Agent API.
+
+    The question is sent to Perplexity, which may store conversation state.
+    Search is enabled but the provider decides whether to use it. Returns
+    answer text, response ID, model, search sources and URL citations.
+    """
+    return perplexity_agent_answer(question, effort, previous_response_id)
 
 
 @mcp.resource("registry://manifest")

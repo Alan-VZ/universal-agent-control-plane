@@ -157,7 +157,7 @@
     <div class="map-frame" id="current-map">
     <svg id="architecture-svg" viewBox="0 0 1280 1160" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="universal-agent-control-plane-title universal-agent-control-plane-desc">
       <title id="universal-agent-control-plane-title">Universal Agent Control Plane</title>
-      <desc id="universal-agent-control-plane-desc">Implemented runtime and a separate native authority development row, not provisioned or deployment-accepted. Implemented architecture showing one canonical registry feeding MCP runtime services and an idempotent global installer that links canonical registry content into user-level agent scopes while project files retain highest precedence. VS Code also connects to five workspace-configured external MCP servers. A localhost-only REST gateway is marked as a trust boundary, and agent host lifecycle hooks return into a shared hook dispatcher that journals session history.</desc>
+      <desc id="universal-agent-control-plane-desc">Implemented runtime and a separate native authority development row, not provisioned or deployment-accepted. The native MCP server can send questions across the provider boundary to the hosted Perplexity Agent API over HTTPS. One canonical registry feeds MCP runtime services and an idempotent global installer. VS Code also connects to external MCP servers. A localhost-only REST gateway is marked as a trust boundary, and agent host lifecycle hooks return into a shared hook dispatcher that journals session history.</desc>
       <defs>
         <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
           <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
@@ -267,7 +267,12 @@
       <rect x="620" y="140" width="48" height="16" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
       <text x="644" y="152" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">MCP</text>
       <text x="704" y="176" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Native MCP Server</text>
-      <text x="704" y="196" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">stdio · HTTP · 10 tools</text>
+      <text x="704" y="196" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">stdio · HTTP · Agent API tool</text>
+
+      <path d="M 800,148 H 960" fill="none" stroke="#eb6c36" stroke-width="1.2" stroke-dasharray="4,4" marker-end="url(#arrow-accent)"/>
+      <rect x="960" y="108" width="240" height="52" rx="6" fill="#ffffff" stroke="#eb6c36" stroke-width="1"/>
+      <text x="1080" y="128" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Perplexity Agent API</text>
+      <text x="1080" y="148" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">external HTTPS · questions · paid</text>
 
       <rect x="608" y="252" width="192" height="80" rx="6" fill="#f5f5f5"/>
       <rect x="596" y="240" width="216" height="104" rx="8" fill="rgba(235,108,54,0.04)" stroke="rgba(235,108,54,0.50)" stroke-width="1" stroke-dasharray="4,4"/>

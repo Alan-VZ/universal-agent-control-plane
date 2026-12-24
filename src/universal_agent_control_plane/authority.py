@@ -175,7 +175,7 @@ class AuthorityStore:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 "SELECT id,candidate_id,policy_digest FROM jobs WHERE state='Pending' "
-                "ORDER BY rowid LIMIT 1",
+                "AND policy_digest=? ORDER BY rowid LIMIT 1", (self.policy_digest,),
             ).fetchone()
             if row is None:
                 return {"job": None}

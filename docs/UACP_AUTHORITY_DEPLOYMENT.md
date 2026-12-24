@@ -5,7 +5,15 @@
 Step 2 provides development code for a Windows Authority service, a separate
 Validator service, strict request/evidence schemas, service-owned records and
 a reviewer client. **Native deployment acceptance has not been established.**
-The latest separately authorized disposable run, [50588730880](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880),
+The integrated client retries only missing or busy pipe opens for up to two
+seconds before authentication. It never retries a submitted request. Protected
+trees check inheritable grants and descendant write rights. Ancestor traversal
+retains its separate checks. Validation claims skip pending jobs from other
+policies. Inventory paths must use consistent directory casing.
+
+[Run 51606000403](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51606000403)
+on the pre-integration branch reported a response deadline and unconfirmed
+Authority exit. An earlier disposable run, [50588730880](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880),
 reached the native preflight but failed `P01-install` on a TrustedInstaller-owned
 Windows ancestor. The earlier journal and publication failures remain distinct
 historical runs. No laptop provisioning occurred. See the

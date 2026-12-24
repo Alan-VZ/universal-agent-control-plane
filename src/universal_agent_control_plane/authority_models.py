@@ -72,8 +72,14 @@ class CandidateBundle(AuthorityModel):
         if len(raw) > MAX_METADATA_BYTES:
             raise ValueError("Candidate metadata exceeds the combined byte limit")
         names: set[str] = set()
+        directories: dict[str, str] = {}
         total = 0
         for entry in self.files:
+            parts = entry.path.split("/")
+            for length in range(1, len(parts)):
+                prefix = "/".join(parts[:length])
+                if directories.setdefault(prefix.casefold(), prefix) != prefix:
+                    raise ValueError("Windows inventory directory case collision")
             name = entry.path.casefold()
             if name in names:
                 raise ValueError("Windows inventory path collision")

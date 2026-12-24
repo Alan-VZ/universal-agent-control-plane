@@ -191,6 +191,8 @@ class ComponentLifecycleStore:
 
         candidate_id = str(uuid.uuid4())
         quarantine = self.quarantine_root / candidate_id
+        if quarantine.resolve().is_relative_to(source_path):
+            raise LifecycleError("Candidate source contains the quarantine destination")
         shutil.copytree(source_path, quarantine, symlinks=False)
         digest = inventory_digest(quarantine)
         timestamp = _now()
@@ -436,8 +438,8 @@ class ComponentLifecycleStore:
         timestamp = _now()
         with self._connect() as connection:
             connection.execute(
-                "UPDATE activations SET state='Revoked', updated_at=? WHERE id=?",
-                (timestamp, activation.id),
+                "UPDATE activations SET state='Revoked', updated_at=? WHERE candidate_id=? AND state='Active'",
+                (timestamp, candidate_id),
             )
             connection.execute(
                 "UPDATE candidates SET state='Revoked', updated_at=? WHERE id=?",

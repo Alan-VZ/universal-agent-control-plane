@@ -296,3 +296,20 @@ def test_transport_handlers_refuse_generated_operations_and_mark_evidence_unveri
     assert report["validation"]["status"] == "Incomplete"
     assert report["validation"]["approvalEligible"] is False
     assert store.status(candidate.id)["generatedLifecycle"]["enabled"] is False
+
+
+def test_revoke_all_active_rows(candidate_store):
+    store, candidate = candidate_store
+    _seed_historical_records(store, candidate)
+    store.revoke(candidate.id)
+    assert store.active_activation(candidate.id) is None
+
+
+def test_quarantine_cannot_copy_itself(candidate_store, tmp_path):
+    store, _ = candidate_store
+    with pytest.raises(LifecycleError, match="quarantine destination"):
+        store.create_candidate(
+            name="probe", component_type="runner", source_revision="test",
+            source_path=tmp_path, environment_identity={}, requested_capabilities={},
+            runner_module="runner.py", runner_function="run",
+        )
