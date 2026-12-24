@@ -9,6 +9,9 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### MCP discovery
 
+- Add namespace-scoped key metadata with `state_list` and optional declarative
+  skill contracts with `skill_describe`.
+
 - Add read-only version, health, capability and profile discovery tools.
 - Describe lifecycle and Authority inputs and correct retry hints for mutations.
 

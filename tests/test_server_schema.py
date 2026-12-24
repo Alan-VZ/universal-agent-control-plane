@@ -12,6 +12,70 @@ from universal_agent_control_plane import server
 from universal_agent_control_plane.server import mcp
 
 
+def test_state_inventory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    store = server.StateStore(tmp_path)
+    monkeypatch.setattr(server, "state", store)
+    for key in ["a%_1", "a%_2", "abc1", "A%_1"]:
+        store.put("demo", key, None if key.endswith("2") else "private content")
+    store.put("other", "a%_3", 42)
+    page = server.state_list("demo", prefix="a%_", limit=1)
+    assert page.next_after == "a%_1" and len(page.entries) == 1
+    assert set(page.entries[0].model_dump()) == {"key", "updated_at", "size_bytes"}
+    assert "private content" not in page.model_dump_json()
+    last = server.state_list("demo", prefix="a%_", after=page.next_after, limit=1)
+    assert last.next_after is None and last.entries[0].key == "a%_2"
+    assert last.entries[0].size_bytes == 4
+    assert len(server.state_list("demo").entries) == 4
+    assert not server.state_list("demo' OR 1=1 --").entries
+    assert store.get("demo", "a%_1") == "private content"
+    for limit in (0, 101):
+        with pytest.raises(ValueError):
+            server.state_list("demo", limit=limit)
+    with pytest.raises(ValueError):
+        server.state_list("")
+
+
+def test_skill_contract_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server.executor, "run", lambda *args: pytest.fail("unexpected execution"))
+    skill = server.skill_describe("example-skill")
+    assert skill.runner_registered and "default" in skill.profiles
+    validate(skill.example_payload, skill.input_schema)
+    validate({"skill": "example-skill", "result": "Hello"}, skill.output_schema)
+    assert skill.effects
+    data = server.registry.manifest()
+    data.pop("skillContracts")
+    data["runners"] = {}
+    monkeypatch.setattr(server.registry, "manifest", lambda: data)
+    legacy = server.skill_describe("example-skill")
+    assert not legacy.runner_registered
+    assert legacy.input_schema is legacy.output_schema is legacy.example_payload is legacy.effects is None
+    for name in ("unknown", "../manifest.yaml"):
+        with pytest.raises(server.RegistryError):
+            server.skill_describe(name)
+
+
+@pytest.mark.parametrize(
+    "contracts",
+    [
+        {"unknown": {}},
+        {"example-skill": {"input_schema": {"type": "wrong"}}},
+        {"example-skill": {"example_payload": "invalid"}},
+    ],
+)
+def test_bad_registry_contracts(monkeypatch: pytest.MonkeyPatch, contracts: dict) -> None:
+    data = server.registry.manifest()
+    data["skillContracts"] = contracts
+    monkeypatch.setattr(server.registry, "manifest", lambda: data)
+    assert not server.registry.validate()["valid"]
+
+
+def test_new_discovery_hints() -> None:
+    tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
+    for name in ("state_list", "skill_describe"):
+        assert tools[name].annotations.read_only_hint is True
+        assert tools[name].annotations.open_world_hint is False
+
+
 def test_discovery_inventory_and_mutation_hints() -> None:
     tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
     inventory = asyncio.run(server.system_capabilities())

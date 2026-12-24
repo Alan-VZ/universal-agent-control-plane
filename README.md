@@ -357,7 +357,7 @@ Prompts provide user-selectable templates. They should not be treated as silentl
 
 ### Tools
 
-[MCP tool reference](docs/MCP_TOOLS.md) covers the 23 tools registered on this
+[MCP tool reference](docs/MCP_TOOLS.md) covers the 25 tools registered on this
 branch, their inputs, effects and examples. The following ten core tools work
 independently of the separate Windows Authority service.
 
@@ -376,7 +376,9 @@ journal_recent
 
 For a first connection, call `system_version`, `system_health` and
 `system_capabilities` with empty arguments. Use `registry_list_profiles`
-to discover names for `registry_resolve`. These checks do not contact the
+to discover names for `registry_resolve`. Call `skill_describe` before executing a
+skill and `state_list` to page through key metadata in one known namespace.
+These checks do not contact the
 Windows Authority. The remaining tools cover local candidate lifecycle and
 Authority requests. Generated activation and execution are disabled.
 
@@ -594,7 +596,7 @@ The server uses `stdio` by default and exposes:
 - resources: `registry://manifest`, `instructions://effective/{profile}`,
   `skills://catalog`, and `skills://{name}/manifest`
 - prompt: `review_code`
-- tools: [10 core, 4 discovery, 6 local lifecycle and 3 Authority tools](docs/MCP_TOOLS.md)
+- tools: [10 core, 6 discovery, 6 local lifecycle and 3 Authority tools](docs/MCP_TOOLS.md)
 
 ### HTTP MCP and REST compatibility gateway
 

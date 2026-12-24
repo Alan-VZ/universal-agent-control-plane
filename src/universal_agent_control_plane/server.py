@@ -128,6 +128,29 @@ class StatePutResult(BaseModel):
     key: str
 
 
+class StateKey(BaseModel):
+    key: str
+    updated_at: str
+    size_bytes: int
+
+
+class StatePage(BaseModel):
+    namespace: str
+    entries: list[StateKey]
+    next_after: str | None
+
+
+class SkillDescription(BaseModel):
+    name: str
+    description: str
+    runner_registered: bool
+    profiles: list[str]
+    input_schema: dict[str, Any] | None
+    output_schema: dict[str, Any] | None
+    example_payload: dict[str, Any] | None
+    effects: str | None
+
+
 class VersionResult(BaseModel):
     package_version: str
     python_version: str
@@ -158,6 +181,48 @@ class ProfilePage(BaseModel):
 READ_ONLY = ToolAnnotations(
     read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
 )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def state_list(
+    namespace: Annotated[str, Field(min_length=1, max_length=128, description="Exact namespace to inspect.")],
+    prefix: Annotated[
+        str, Field(max_length=128, description="Literal case-sensitive key prefix, no wildcards.")
+    ] = "",
+    after: Annotated[
+        str | None,
+        Field(
+            min_length=1,
+            max_length=128,
+            description="Previous page's next_after key, excluded from this page.",
+        ),
+    ] = None,
+    limit: Annotated[
+        int, Field(ge=1, le=100, description="Maximum metadata rows per page, default 25.")
+    ] = 25,
+) -> StatePage:
+    """List key names, UTC update times and serialized JSON byte counts in one namespace.
+
+    Reuse the same namespace and prefix with next_after until it is null. Pages
+    reflect live state. Use state_get for values. Namespaces organize data and
+    do not enforce authorization. No writes or cross-namespace inventory.
+    """
+    return StatePage.model_validate(state.list_keys(namespace, prefix, after, limit))
+
+
+@mcp.tool(annotations=READ_ONLY)
+def skill_describe(
+    skill_name: Annotated[str, Field(min_length=1, description="Exact skill name from skills://catalog.")],
+) -> SkillDescription:
+    """Inspect a skill's declared payload, result, example, effects and profile membership.
+
+    Use before skill_run or orchestration_route. Missing contract fields are null.
+    Registration does not prove readiness or safety. No runner is imported or run.
+    Unknown names fail. Read skills://{name}/manifest for full instructions.
+    """
+    return SkillDescription.model_validate(registry.describe_skill(skill_name))
+
+
 try:
     _SERVER_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 except OSError:
@@ -423,8 +488,8 @@ def skill_run(
             description=(
                 "JSON object of arguments passed through to the skill's "
                 "runner function. The accepted fields are defined by each "
-                "skill's own SKILL.md document, not by this tool; consult "
-                "that document (via the `skills://{name}/manifest` "
+                "skill. Call skill_describe for its declared schema or consult "
+                "SKILL.md (via the `skills://{name}/manifest` "
                 "resource) for the expected shape. Must be a JSON object, "
                 "not a list or scalar."
             )

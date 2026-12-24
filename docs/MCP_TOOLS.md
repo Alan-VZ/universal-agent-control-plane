@@ -11,7 +11,7 @@ Registration alone does not establish that a service is installed or an operatio
 
 ## First connection
 
-All four tools accept `{}`. They neither invoke skills nor test the Windows service.
+The first four tools accept `{}`. None invoke skills or test the Windows service.
 
 | Tool | Example arguments | Result and limits |
 |---|---|---|
@@ -19,6 +19,37 @@ All four tools accept `{}`. They neither invoke skills nor test the Windows serv
 | `system_health` | `{}` | Check registry validation and read access to the state and candidate tables. A healthy result does not establish write access or native acceptance. Authority connectivity is reported as `not_checked`. |
 | `system_capabilities` | `{}` | List registered names, disabled tools and tools requiring a separate Authority. This is inventory only, not an authorization decision. |
 | `registry_list_profiles` | `{"query":"def","offset":0,"limit":25}` | Find configured profile names by case-insensitive substring. Pass `next_offset` as the next offset until null. Pages contain at most 100 names. This does not count active agents. |
+| `state_list` | `{"namespace":"demo","prefix":"task-","limit":25}` | Inspect key names, UTC update times and serialized JSON byte counts in one namespace. No values are returned. |
+| `skill_describe` | `{"skill_name":"example-skill"}` | Inspect description, registered runner status, associated profiles, declared schemas, example payload and effects without running the skill. |
+
+### Browsing shared state
+
+Supply one exact namespace (1–128 characters). The optional prefix is literal
+and case-sensitive, including `%` and `_`. Keys use SQLite binary order.
+Keep the namespace and prefix fixed and pass a non-null `next_after` as
+`after` for the next page. The cursor itself is excluded. The page size is
+1–100, default 25. Each page sees live data, so an earlier key inserted
+between calls will only appear on a fresh scan.
+
+A stored JSON null still has a key and occupies four serialized bytes.
+Use `state_get` for the value. Namespaces organize data but do not isolate
+users. Avoid secrets in key names and restrict access to the server.
+
+### Discovering a skill contract
+
+Find names through `skills://catalog`. Pass the exact name to `skill_describe`.
+For the [example skill](../registry/manifest.yaml), `example_payload` is
+`{"name":"Alan"}`. The input schema describes the payload only. The output
+schema describes the complete `skill_run` result, including `skill`.
+
+Authors can provide an optional `skillContracts` mapping keyed by skill name
+in the registry manifest. Each entry may contain `input_schema` and
+`output_schema` (JSON Schema 2020-12 objects), `example_payload` (an object)
+and `effects` (text). Omitted fields return null. Existing registries need
+no migration. Validation checks schema definitions and referenced skill names.
+Contracts are descriptive. They do not change runner behavior or authorize
+execution. A registered runner may still be unavailable. Consult
+`skills://{name}/manifest` for instructions and review effects before calling.
 
 ## Core tools
 
