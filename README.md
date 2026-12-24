@@ -1,5 +1,23 @@
 # Universal Agent Instructions and Skills
 
+## The KISS Principle
+
+**Keep It Simple, Shithead!**
+
+- If it works, don't unnecessarily complicate it.
+- If it's broken, find out why before changing it.
+- If you're going to do it repeatedly, automate it.
+- If you make a mess, clean it up.
+- If you've already been given permission, quit asking.
+- If you don't know, say so.
+- If you're finished, stop.
+- Don't create three new problems solving one.
+
+**Don't spend more time explaining how you're going to do the work than it takes to do the work.**
+
+---
+
+
 <p align="center">
   <a href="https://github.com/Alan-VZ/universal-agent-control-plane/actions/workflows/ci.yml"><img src="https://github.com/Alan-VZ/universal-agent-control-plane/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB.svg" alt="Python 3.10+" /></a>
