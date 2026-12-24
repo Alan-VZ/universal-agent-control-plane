@@ -84,8 +84,12 @@ remain owned until a bounded background retirement check observes completion.
 They are not closed while the native operation can still be pending. A
 per-request SQLite failure is converted to a generic protocol refusal; the
 connection is closed, the SQLite transaction retains its normal rollback
-semantics, and the listener accepts the next request. Identity cleanup,
-unexpected native integrity failures and listener setup failures remain fatal.
+semantics, the run-owned inventory for a rolled-back submission is removed, and
+the listener accepts the next request. If a pipe handle cannot retire within
+the cleanup bound, that first-instance endpoint is not recreated and the
+listener fails closed rather than freeing pending native memory. Identity
+cleanup, unexpected native integrity failures and listener setup failures remain
+fatal.
 
 ## Records, evidence and review
 

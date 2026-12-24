@@ -17,7 +17,8 @@ from universal_agent_control_plane.authority import AuthorityError, Channel
 from universal_agent_control_plane.authority_models import CandidateBundle, MAX_FRAME_BYTES
 from universal_agent_control_plane.authority_windows import (
     ADMIN_SID, CLIENT_PIPE_RIGHTS, DACL_SECURITY_INFORMATION, INSTALL_ROOT, PIPE_NAMES,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_QUERY_SETUP, SE_KERNEL_OBJECT,
+    PENDING_IO_CLEANUP_SECONDS, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_QUERY_SETUP, SE_KERNEL_OBJECT,
     TOKEN_QUERY, TOKEN_QUERY_SETUP, WindowsSecurity, _read_exact, load_config,
     preflight, read_frame, write_frame,
 )
@@ -800,6 +801,31 @@ def _close_fake_server_resource(
         evidence["cleanup_errors"].append(f"{name} close failed: {exc}")
 
 
+def _release_fake_server_io(
+    evidence: dict[str, Any],
+    native: WindowsSecurity,
+    handle: Any,
+    connection: Any,
+) -> None:
+    try:
+        native.release_io_event(handle, connection)
+    except Exception as exc:
+        evidence["cleanup_errors"].append(
+            f"connection_event release failed: {exc}",
+        )
+    try:
+        retirement = native.release_io_handle(handle)
+        if (
+            retirement is not None
+            and not retirement.wait(PENDING_IO_CLEANUP_SECONDS + 0.25)
+        ):
+            evidence["cleanup_errors"].append(
+                "pipe retirement remained incomplete after the cleanup bound",
+            )
+    except Exception as exc:
+        evidence["cleanup_errors"].append(f"pipe release failed: {exc}")
+
+
 def fake_server(plan: dict[str, Any]) -> dict[str, Any]:
     native = WindowsSecurity()
     security = _prepare_owned_fake_query_security(
@@ -844,12 +870,16 @@ def fake_server(plan: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         operation_error = exc
     finally:
-        _close_fake_server_resource(
-            security, "connection_event", connection.hEvent if connection is not None else None,
-        )
+        if handle is not None and connection is not None:
+            _release_fake_server_io(security, native, handle, connection)
+        elif handle is not None:
+            _close_fake_server_resource(security, "pipe", handle)
+        elif connection is not None:
+            _close_fake_server_resource(
+                security, "connection_event", connection.hEvent,
+            )
         _close_fake_server_resource(security, "stop_gate", stop)
         _close_fake_server_resource(security, "ready_gate", ready)
-        _close_fake_server_resource(security, "pipe", handle)
     if operation_error is not None:
         raise FakeEndpointSetupError(
             f"Fake endpoint failed: {operation_error}", security,

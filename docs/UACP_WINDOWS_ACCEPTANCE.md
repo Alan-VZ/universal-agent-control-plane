@@ -62,8 +62,10 @@ overlapped-I/O cancellation no longer performs a blocking
 `GetOverlappedResult(..., True)` after a deadline. Pending native buffers,
 events, `OVERLAPPED` structures and pipe handles remain owned until cancellation
 completion is observed. Per-request SQLite failures are sanitized protocol
-refusals rather than listener-wide failures. These corrections require ordinary
-CI and a separately authorized native acceptance run; diagnostic evidence alone
+refusals rather than listener-wide failures, and rolled-back submissions remove
+their owned inventory. First-instance pipe recreation waits for confirmed handle
+retirement within a bounded interval. These corrections require ordinary CI
+and a separately authorized native acceptance run; diagnostic evidence alone
 does not prove them.
 
 Acceptance infrastructure was published at

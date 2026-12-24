@@ -95,6 +95,10 @@ class Observer:
             (production.WindowsSecurity.finish_io, production.WindowsSecurity.finish_io.__code__),
             (production.WindowsSecurity.read, production.WindowsSecurity.read.__code__),
             (production.WindowsSecurity.write, production.WindowsSecurity.write.__code__),
+            (production.WindowsSecurity.release_io_handle,
+             production.WindowsSecurity.release_io_handle.__code__),
+            (production.WindowsSecurity._close_pending_io,
+             production.WindowsSecurity._close_pending_io.__code__),
         ]
         self.line = remaining_line(production.write_frame)
         self.lock = threading.Lock()
@@ -192,12 +196,27 @@ class Observer:
             if name in {"WriteFile", "ReadFile", "WaitForSingleObject", "CancelIo", "GetOverlappedResult", "Close"}:
                 self.record(event, case_id=self.plan().get("case_id", ""), api=name,
                             function=frame.f_code.co_name)
-                if (event == "c_return" and name == "Close"
-                        and frame.f_code.co_name == "_listen_native"
-                        and getattr(argument, "__self__", None) is frame.f_locals.get("handle")):
-                    current = [production.write_frame, production._listen_native,
-                               production.WindowsSecurity.verify_server, production.WindowsSecurity.finish_io,
-                               production.WindowsSecurity.read, production.WindowsSecurity.write]
+                pending = frame.f_locals.get("pending")
+                closed_handle = (
+                    frame.f_locals.get("handle")
+                    if frame.f_code.co_name == "release_io_handle"
+                    else getattr(pending, "handle", None)
+                    if frame.f_code.co_name == "_close_pending_io"
+                    else None
+                )
+                if (
+                    event == "c_return" and name == "Close"
+                    and getattr(argument, "__self__", None) is closed_handle
+                ):
+                    current = [
+                        production.write_frame, production._listen_native,
+                        production.WindowsSecurity.verify_server,
+                        production.WindowsSecurity.finish_io,
+                        production.WindowsSecurity.read,
+                        production.WindowsSecurity.write,
+                        production.WindowsSecurity.release_io_handle,
+                        production.WindowsSecurity._close_pending_io,
+                    ]
                     unchanged = all(actual is function and actual.__code__ is code
                                     for actual, (function, code) in zip(current, self.references))
                     self.record("connection_closed", case_id=self.plan().get("case_id", ""),

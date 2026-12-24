@@ -215,6 +215,24 @@ def test_sqlite_request_failure_preserves_transaction_rollback(
         assert connection.execute("SELECT COUNT(*) FROM audit WHERE action='review.prepare'").fetchone()[0] == 0
 
 
+def test_sqlite_submit_failure_removes_uncommitted_inventory(
+    application: AuthorityApplication, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        application.store, "_audit",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            sqlite3.OperationalError("injected submit failure"),
+        ),
+    )
+
+    with pytest.raises(sqlite3.OperationalError, match="injected submit failure"):
+        application.store.submit(_bundle(), SUBMITTER)
+
+    assert list(application.store.inventory_root.iterdir()) == []
+    with application.store._connect() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
+
+
 def test_new_validation_request_invalidates_prepared_review(application: AuthorityApplication) -> None:
     candidate_id = _submit(application, _bundle())
     prepared = application.store.review_report(candidate_id, REVIEWER)

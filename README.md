@@ -126,8 +126,10 @@ only that connection, including during fallback delivery. Overlapped operations
 are cancelled without a blocking completion wait; any resources whose operation
 is still pending remain owned until completion can be observed safely. A
 per-request SQLite failure returns a sanitized refusal without stopping the
-Authority listener or partially committing the transaction. Operations and
-partial responses are not retried; completed records are not rolled back.
+Authority listener or partially committing the transaction. A rolled-back
+submission removes its run-owned inventory before the error is returned.
+Operations and partial responses are not retried; completed records are not
+rolled back.
 Identity cleanup and unexpected service-integrity failures remain fatal.
 
 Service-backed MCP `authority_*` tools and `/authority/...` REST routes submit

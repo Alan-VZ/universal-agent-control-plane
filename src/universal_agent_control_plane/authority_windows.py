@@ -11,7 +11,7 @@ import struct
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from contextlib import contextmanager
 from collections.abc import Iterator
 from pathlib import Path
@@ -55,6 +55,9 @@ PIPE_DACL_SECURITY_INFORMATION = (
     OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
 )
 PEER_DISCONNECT_ERRORS = {109, 232, 233}
+PENDING_IO_CLEANUP_SECONDS = 5.0
+DIAGNOSTIC_EVENT_LIMIT = 16384
+DIAGNOSTIC_FORCED_EVENT_RESERVE = 32
 logger = logging.getLogger(__name__)
 
 
@@ -121,20 +124,29 @@ class _PendingIo:
     handle_released: bool = False
     completed: bool = False
     worker_started: bool = False
+    retired: threading.Event = field(default_factory=threading.Event)
 
 
-def _release_io_event(native: WindowsSecurity, handle: Any, overlapped: Any) -> None:
+_PROCESS_PENDING_IO: list[_PendingIo] = []
+_PROCESS_PENDING_IO_LOCK = threading.Lock()
+
+
+def _release_io_event(
+    native: WindowsSecurity, handle: Any, overlapped: Any,
+) -> None:
     if "_pending_io" in getattr(native, "__dict__", {}):
         native.release_io_event(handle, overlapped)
     else:
         overlapped.hEvent.Close()
 
 
-def _release_io_handle(native: WindowsSecurity, handle: Any) -> None:
+def _release_io_handle(
+    native: WindowsSecurity, handle: Any,
+) -> threading.Event | None:
     if "_pending_io" in getattr(native, "__dict__", {}):
-        native.release_io_handle(handle)
-    else:
-        handle.Close()
+        return native.release_io_handle(handle)
+    handle.Close()
+    return None
 
 
 class _InitialSubmissionDiagnostic:
@@ -191,7 +203,10 @@ class _InitialSubmissionDiagnostic:
         if not force and not self.capturing.is_set():
             return
         with self.lock:
-            if self.count >= 2048:
+            limit = DIAGNOSTIC_EVENT_LIMIT
+            if not force:
+                limit -= DIAGNOSTIC_FORCED_EVENT_RESERVE
+            if self.count >= limit:
                 self.dropped += 1
                 return
             self.count += 1
@@ -886,9 +901,12 @@ class WindowsSecurity:
             if existing is not None and existing.overlapped is not overlapped:
                 raise AuthorityError("Named-pipe handle has multiple pending operations")
             if existing is None:
-                pending_io[key] = _PendingIo(
+                pending = _PendingIo(
                     handle=handle, overlapped=overlapped, retained=retained,
                 )
+                pending_io[key] = pending
+                with _PROCESS_PENDING_IO_LOCK:
+                    _PROCESS_PENDING_IO.append(pending)
 
     def _close_pending_io(
         self, key: int, pending: _PendingIo,
@@ -899,21 +917,30 @@ class WindowsSecurity:
                 pending.completed and pending.event_released and pending.handle_released
                 and pending_io.get(key) is pending
             ):
-                del pending_io[key]
                 close = True
             else:
                 close = False
         if not close:
             return
         errors = []
+        handle_closed = False
+        try:
+            pending.handle.Close()
+            handle_closed = True
+        except Exception as exc:
+            errors.append(type(exc).__name__)
         try:
             pending.overlapped.hEvent.Close()
         except Exception as exc:
             errors.append(type(exc).__name__)
-        try:
-            pending.handle.Close()
-        except Exception as exc:
-            errors.append(type(exc).__name__)
+        if handle_closed:
+            with pending_lock:
+                if pending_io.get(key) is pending:
+                    del pending_io[key]
+            with _PROCESS_PENDING_IO_LOCK:
+                if pending in _PROCESS_PENDING_IO:
+                    _PROCESS_PENDING_IO.remove(pending)
+            pending.retired.set()
         if errors:
             logger.error(
                 "Deferred named-pipe cleanup failed after pending I/O completed: %s",
@@ -941,7 +968,7 @@ class WindowsSecurity:
             )
 
     def _reap_pending_io(self, key: int, pending: _PendingIo) -> None:
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + PENDING_IO_CLEANUP_SECONDS
         while time.monotonic() < deadline:
             try:
                 wait = self.event.WaitForSingleObject(pending.overlapped.hEvent, 100)
@@ -988,7 +1015,7 @@ class WindowsSecurity:
         self._start_pending_io_reaper(key, pending)
         self._close_pending_io(key, pending)
 
-    def release_io_handle(self, handle: Any) -> None:
+    def release_io_handle(self, handle: Any) -> threading.Event | None:
         pending_io, pending_lock = self._pending_io_state()
         key = id(handle)
         with pending_lock:
@@ -997,9 +1024,10 @@ class WindowsSecurity:
                 pending.handle_released = True
         if pending is None:
             handle.Close()
-            return
+            return None
         self._start_pending_io_reaper(key, pending)
         self._close_pending_io(key, pending)
+        return pending.retired
 
     def _cancel_io(
         self, handle: Any, overlapped: Any, *retained: Any,
@@ -1390,7 +1418,14 @@ def _listen_native(
         finally:
             try:
                 _release_io_event(native, handle, connection)
-                _release_io_handle(native, handle)
+                retired = _release_io_handle(native, handle)
+                if (
+                    retired is not None and not stop.is_set()
+                    and not retired.wait(PENDING_IO_CLEANUP_SECONDS + 0.25)
+                ):
+                    raise _ConnectionFailure(
+                        "Named-pipe pending I/O did not retire before listener recreation",
+                    )
             except BaseException as exc:
                 if trace:
                     trace.exception("close", exc, sequence, channel=channel)

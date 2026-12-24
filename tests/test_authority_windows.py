@@ -161,6 +161,20 @@ def test_initial_diagnostic_preserves_wrapped_windows_error() -> None:
     assert "private" not in json.dumps(record)
 
 
+def test_initial_diagnostic_reserves_capacity_for_forced_terminal_records() -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    diagnostic = windows._InitialSubmissionDiagnostic()
+    diagnostic.count = (
+        windows.DIAGNOSTIC_EVENT_LIMIT - windows.DIAGNOSTIC_FORCED_EVENT_RESERVE
+    )
+    diagnostic.record("ordinary")
+    diagnostic.record("shutdown_requested", force=True)
+
+    assert diagnostic.dropped == 1
+    assert diagnostic.events.get_nowait()["event"] == "shutdown_requested"
+
+
 @pytest.mark.parametrize("role,enabled", [("authority", False), ("authority", True), ("validator", True)])
 def test_initial_submission_diagnostic_is_explicit_and_authority_only(
     monkeypatch: pytest.MonkeyPatch, role: str, enabled: bool,
@@ -510,6 +524,7 @@ def test_incomplete_io_retains_handle_event_and_buffer_until_completion(
     assert failure.value.__cause__.winerror == 996
     pending = next(iter(native._pending_io.values()))
     assert pending.retained == (retained,)
+    assert pending in windows._PROCESS_PENDING_IO
 
     native.release_io_event(handle, overlapped)
     native.release_io_handle(handle)
@@ -521,6 +536,7 @@ def test_incomplete_io_retains_handle_event_and_buffer_until_completion(
     event.Close.assert_called_once_with()
     handle.Close.assert_called_once_with()
     assert native._pending_io == {}
+    assert pending not in windows._PROCESS_PENDING_IO
 
 
 def test_cancel_failure_is_preserved_while_pending_io_is_retained() -> None:
@@ -542,8 +558,51 @@ def test_cancel_failure_is_preserved_while_pending_io_is_retained() -> None:
         native.finish_io(handle, overlapped, 0.25, b"buffer")
     assert failure.value.winerror == 5
     assert id(handle) in native._pending_io
+    pending = next(iter(native._pending_io.values()))
+    assert pending in windows._PROCESS_PENDING_IO
     overlapped.hEvent.Close.assert_not_called()
     handle.Close.assert_not_called()
+    native._pending_io.clear()
+    with windows._PROCESS_PENDING_IO_LOCK:
+        windows._PROCESS_PENDING_IO.remove(pending)
+
+
+@pytest.mark.parametrize("retired", [False, True])
+def test_listener_recreation_waits_for_deferred_pipe_retirement(
+    monkeypatch: pytest.MonkeyPatch, retired: bool,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native, config, stop, handles = _listener_fixture()
+    native._pending_io = {}
+    retirement = Mock()
+    retirement.wait.return_value = retired
+    native.release_io_handle.return_value = retirement
+    monkeypatch.setattr(windows, "read_frame", Mock(side_effect=[
+        b'{"operation":"status","candidate_id":"first"}',
+        b'{"operation":"status","candidate_id":"second"}',
+    ]))
+    application = Mock()
+    application.handle.return_value = {}
+
+    def write(handle: Mock, _data: bytes, _timeout: float) -> None:
+        if handle is handles[0]:
+            raise windows._ConnectionFailure("incomplete cancellation")
+        stop.set()
+
+    native.write.side_effect = write
+    if retired:
+        windows._listen_native(native, config, application, "submission", stop)
+        assert native.pipe.CreateNamedPipe.call_count == 2
+    else:
+        with pytest.raises(
+            windows._ConnectionFailure, match="did not retire",
+        ):
+            windows._listen_native(native, config, application, "submission", stop)
+        assert native.pipe.CreateNamedPipe.call_count == 1
+    retirement.wait.assert_called_once_with(
+        windows.PENDING_IO_CLEANUP_SECONDS + 0.25,
+    )
 
 
 def test_expired_response_frame_deadline_does_not_start_another_write(

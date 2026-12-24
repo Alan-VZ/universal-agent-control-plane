@@ -100,7 +100,8 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   processing the next connection after connection-local deadlines.
 - Contain Authority SQLite request failures as sanitized protocol refusals, so
   normal transaction rollback occurs without unnecessarily stopping all
-  listener threads. Keep authentication, identity-cleanup and unrelated native
+  listener threads, and remove the owned inventory left by a rolled-back
+  submission. Keep authentication, identity-cleanup and unrelated native
   integrity failures fatal.
 - Extend the opt-in, payload-free Authority P05 diagnostic across submission,
   reviewer and Validator stage events, and stop the bounded capture after the

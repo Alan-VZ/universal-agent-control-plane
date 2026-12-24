@@ -2884,6 +2884,8 @@ def test_fake_endpoint_connection_race_collects_only_issued_io(
         event=SimpleNamespace(OpenEvent=lambda *args: handle, CreateEvent=lambda *args: handle,
                               SetEvent=lambda *args: None, WaitForSingleObject=lambda *args: 0),
         finish_io=finish, read=read,
+        release_io_event=lambda _handle, connection: connection.hEvent.Close(),
+        release_io_handle=lambda owned: owned.Close(),
     )
     monkeypatch.setattr(probe, "WindowsSecurity", lambda: native)
     monkeypatch.setattr(probe, "_prepare_owned_fake_query_security", lambda *args: setup)
@@ -3082,6 +3084,8 @@ def test_fake_endpoint_signals_readiness_only_after_owned_security_setup(
         ),
         finish_io=lambda *args: events.append("connect-completed"),
         read=lambda *args: (_ for _ in ()).throw(NativeError(109)),
+        release_io_event=lambda *args: events.append("event-release"),
+        release_io_handle=lambda *args: events.append("pipe-release"),
     )
     monkeypatch.setattr(probe, "WindowsSecurity", lambda: native)
     monkeypatch.setattr(probe, "_prepare_owned_fake_query_security", prepare)
@@ -3101,6 +3105,25 @@ def test_fake_endpoint_signals_readiness_only_after_owned_security_setup(
         "ready-signaled",
     ]
     assert setup["cleanup_errors"] == []
+
+
+def test_fake_endpoint_pending_io_requires_bounded_handle_retirement() -> None:
+    retirement = Mock()
+    retirement.wait.return_value = False
+    native = SimpleNamespace(
+        release_io_event=Mock(),
+        release_io_handle=Mock(return_value=retirement),
+    )
+    evidence = {"cleanup_errors": []}
+
+    probe._release_fake_server_io(evidence, native, Mock(), Mock())
+
+    retirement.wait.assert_called_once_with(
+        probe.PENDING_IO_CLEANUP_SECONDS + 0.25,
+    )
+    assert evidence["cleanup_errors"] == [
+        "pipe retirement remained incomplete after the cleanup bound",
+    ]
 
 
 def test_fake_endpoint_setup_failure_never_signals_readiness(

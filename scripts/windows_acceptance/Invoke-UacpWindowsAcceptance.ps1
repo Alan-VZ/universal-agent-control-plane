@@ -2839,15 +2839,20 @@ finally {
     $cleanup = @{ services = @(); processes = @(); resources = @(); errors = @(); service_errors = @(); process_errors = @(); resource_errors = @() }
     $initialDiagnostic = @{ enabled = [bool]$InitialSubmissionDiagnostic; before_stop = $null; after_stop = $null }
     if ($InitialSubmissionDiagnostic -and $Script:AdmissionPassed -and $Script:EvidenceInitialized) {
-        try {
-            $diagnosticMarker = Join-Path $Script:StateRoot 'authority-initial-submission-diagnostic-stop'
-            if (-not (Test-Path -LiteralPath $diagnosticMarker)) {
-                [System.IO.File]::WriteAllText($diagnosticMarker, '')
+        $stateRootOwned = @($Script:Journal.roots | Where-Object {
+            $_.created -and $_.path -eq $Script:StateRoot
+        }).Count -gt 0
+        if ($stateRootOwned) {
+            try {
+                $diagnosticMarker = Join-Path $Script:StateRoot 'authority-initial-submission-diagnostic-stop'
+                if (-not (Test-Path -LiteralPath $diagnosticMarker)) {
+                    [System.IO.File]::WriteAllText($diagnosticMarker, '')
+                }
+            } catch {
+                $message = 'Authority request diagnostic fallback stop marker failed: ' + $_.Exception.Message
+                $cleanup.errors += $message
+                Write-Warning $message
             }
-        } catch {
-            $message = 'Authority request diagnostic fallback stop marker failed: ' + $_.Exception.Message
-            $cleanup.errors += $message; $Script:Journal.errors += $message
-            Write-Warning $message
         }
         try {
             $initialDiagnostic.before_stop = Copy-UacpInitialSubmissionDiagnostic `
