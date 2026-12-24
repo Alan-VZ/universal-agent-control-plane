@@ -221,6 +221,7 @@ def test_observer_refreshes_a_complete_stale_snapshot_without_retry(
     replacement = tmp_path / "authority-control.next.json"
     control.write_text('{"generation":0}', encoding="utf-8")
     replacement.write_text('{"generation":1}', encoding="utf-8")
+    monkeypatch.setattr(native_service_host.production.WindowsSecurity, "__init__", lambda self: None)
     observer = native_service_host.Observer(control, Mock())
     calls = 0
 
