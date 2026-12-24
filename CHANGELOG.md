@@ -10,7 +10,8 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Retain one controlled Windows Authority trace stream across listener callbacks.
-  Verify its shutdown receipt and preserve trace evidence after the stop attempt.
+  Verify its shutdown receipt, collect trace/descriptor/receipt evidence
+  independently, and retain the source scratch root when collection is incomplete.
 
 - Configure the P06 fake endpoint's exact consumer process/token query grants
   under its owned `other` identity, after descriptor readback and before
