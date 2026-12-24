@@ -102,6 +102,9 @@ class Observer:
         self.native = production.WindowsSecurity()
         self.stream: TextIO | None = None
         self.errors: dict[str, Any] = {}
+        self.plan_lock = threading.Lock()
+        self.plan_signature: tuple[int, int, int, int, int] | None = None
+        self.plan_snapshot: dict[str, Any] | None = None
 
     def _failure(self, stage: str, exc: Exception) -> None:
         self.errors.setdefault(stage, {"type": type(exc).__name__, "errno": getattr(exc, "errno", None),
@@ -125,7 +128,21 @@ class Observer:
                 self._failure(stage, exc)
 
     def plan(self) -> dict[str, Any]:
-        return read_control_json(self.native, self.control)
+        with self.plan_lock:
+            stat = self.control.stat()
+            signature = (
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_size,
+                stat.st_mtime_ns,
+                stat.st_ctime_ns,
+            )
+            if signature == self.plan_signature and self.plan_snapshot is not None:
+                return self.plan_snapshot
+            snapshot = read_control_json(self.native, self.control)
+            self.plan_signature = signature
+            self.plan_snapshot = snapshot
+            return snapshot
 
     def trace(self, frame: FrameType, event: str, argument: Any) -> Any:
         if frame.f_code.co_filename != production.__file__:

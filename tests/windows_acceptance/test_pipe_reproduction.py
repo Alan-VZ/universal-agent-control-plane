@@ -194,19 +194,52 @@ def test_control_reader_deadline_closes_without_reading(monkeypatch: pytest.Monk
 )
 def test_observer_plan_is_the_shared_control_reader_for_remaining_cases(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     case_id: str,
     mode: str,
 ) -> None:
     monkeypatch.setattr(native_service_host.production.WindowsSecurity, "__init__", lambda self: None)
+    control = tmp_path / "authority-control.json"
+    control.write_text("{}", encoding="utf-8")
     native = object()
-    observer = native_service_host.Observer(Path("authority-control.json"), Mock())
+    observer = native_service_host.Observer(control, Mock())
     observer.native = native
     plan = {"case_id": case_id, "mode": mode}
     reader = Mock(return_value=plan)
     monkeypatch.setattr(native_service_host, "read_control_json", reader)
 
     assert observer.plan() == plan
-    reader.assert_called_once_with(native, Path("authority-control.json"))
+    assert observer.plan() == plan
+    reader.assert_called_once_with(native, control)
+
+
+def test_observer_refreshes_a_complete_stale_snapshot_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    control = tmp_path / "authority-control.json"
+    replacement = tmp_path / "authority-control.next.json"
+    control.write_text('{"generation":0}', encoding="utf-8")
+    replacement.write_text('{"generation":1}', encoding="utf-8")
+    observer = native_service_host.Observer(control, Mock())
+    calls = 0
+
+    def reader(_native: object, _path: Path) -> dict[str, int]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            replacement.replace(control)
+            return {"generation": 0}
+        return {"generation": 1}
+
+    monkeypatch.setattr(native_service_host, "read_control_json", reader)
+    monkeypatch.setattr(observer, "native", object())
+
+    assert observer.plan() == {"generation": 0}
+    assert calls == 1
+    assert observer.plan() == {"generation": 1}
+    assert observer.plan() == {"generation": 1}
+    assert calls == 2
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows file sharing and atomic replacement required")
@@ -224,37 +257,38 @@ def test_default_python_reader_blocks_atomic_replacement(
             replacement.replace(control)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows file sharing and atomic replacement required")
-def test_control_reader_reads_complete_stale_generations_through_atomic_replacements(
+@pytest.mark.skipif(os.name != "nt", reason="Windows atomic replacement required")
+def test_observer_reads_complete_generations_between_atomic_replacements(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     control = tmp_path / "authority-control.json"
     control.write_text('{"generation":0}', encoding="utf-8")
     native = native_service_host.production.WindowsSecurity()
-    real_read = native.file.ReadFile
-    replacements = 0
+    observer = native_service_host.Observer(control, Mock())
+    observer.native = native
+    reader = native_service_host.read_control_json
+    calls = 0
 
-    def replace_then_read(handle: object, size: int, overlapped: object) -> tuple[int, bytes]:
-        nonlocal replacements
-        if replacements < 4:
-            replacements += 1
-            replacement = tmp_path / f"authority-control-{replacements}.json"
-            replacement.write_text(
-                json.dumps({"generation": replacements}), encoding="utf-8",
-            )
-            replacement.replace(control)
-        return real_read(handle, size, overlapped)
+    def counted_reader(reader_native: object, path: Path) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return reader(reader_native, path)
 
-    monkeypatch.setattr(native.file, "ReadFile", replace_then_read)
-    generations = [
-        native_service_host.read_control_json(native, control)["generation"]
-        for _ in range(4)
-    ]
-    monkeypatch.undo()
+    monkeypatch.setattr(native_service_host, "read_control_json", counted_reader)
+    generations = [observer.plan()["generation"]]
+    assert observer.plan()["generation"] == 0 and calls == 1
+    for generation in range(1, 5):
+        replacement = tmp_path / f"authority-control-{generation}.json"
+        replacement.write_text(
+            json.dumps({"generation": generation}), encoding="utf-8",
+        )
+        replacement.replace(control)
+        generations.append(observer.plan()["generation"])
+        assert observer.plan()["generation"] == generation
 
-    assert generations == [0, 1, 2, 3]
-    assert native_service_host.read_control_json(native, control)["generation"] == 4
+    assert generations == [0, 1, 2, 3, 4]
+    assert calls == 5
 
 
 @pytest.mark.parametrize("failure", ["none", "open", "initial", "write", "flush", "close", "receipt"])

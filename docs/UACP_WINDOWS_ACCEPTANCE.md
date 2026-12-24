@@ -1248,17 +1248,20 @@ For controlled Authority scheduling, the test service host reads
 `authority-control.json` through a replacement-compatible Windows file handle.
 The reader opens with `GENERIC_READ` and `FILE_SHARE_READ | FILE_SHARE_WRITE |
 FILE_SHARE_DELETE`, reads the fixed file length once, requires a complete
-bounded JSON object, and closes the handle in `finally`. A concurrently
-published replacement can therefore rename the path while the reader retains
-the old file object; the reader may observe either complete old or complete new
-content, but never a partial mix. Complete stale snapshots are treated as
-snapshots rather than retried. Malformed data and open/read/parse errors remain
-failures, and the reader preserves the original exception while retaining any
-close failure. The coordinator's protected atomic writer and its exact
-security/ownership verification are unchanged. Ordinary Windows regressions
-reproduce the default reader's share conflict and exercise the explicit reader
-across repeated replacements, N01/N02 case snapshots, deadline expiry,
-malformed data and handle cleanup.
+bounded JSON object, and closes the handle in `finally`. The observer separately
+keys its in-memory snapshot by the file's Windows identity, size and timestamps,
+so it does not reopen unchanged control files in background trace callbacks.
+Coordinated case publication occurs before a probe starts and idle publication
+occurs after target I/O is closed; therefore an observed identity change is read
+only after the coordinator's rename has completed, and the handle is closed
+before any later publication. A complete stale snapshot remains a valid whole
+snapshot and is refreshed on the next identity change rather than retried.
+Malformed data and open/read/parse errors remain failures, and the reader
+preserves the original exception while retaining any close failure. The
+coordinator's protected legacy atomic writer and its exact security/ownership
+verification are unchanged. Ordinary Windows regressions reproduce the default
+held-reader share conflict and exercise repeated replacements, N01/N02 case
+snapshots, deadline expiry, malformed data and handle cleanup.
 
 ## Checkpoints and evidence classes
 
