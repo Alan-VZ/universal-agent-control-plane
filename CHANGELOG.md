@@ -7,6 +7,11 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0-beta.1]
+
+Local stdio source preview for one trusted user. Windows service deployment
+remains blocked. Generated approval, activation and execution stay disabled.
+
 ### Integration
 
 - Add the optional Perplexity answer tool with mocked provider tests.
@@ -146,13 +151,15 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Dry-run, sync, doctor, conflict detection, and managed-only uninstall commands.
 - Architecture documentation and automated tests.
 
-[Unreleased]: https://github.com/Alan-VZ/universal-agent-control-plane/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/Alan-VZ/universal-agent-control-plane/releases/tag/v0.1.0
-
+[Unreleased]: https://github.com/Alan-VZ/universal-agent-control-plane/compare/v0.2.0-beta.1...integration/uacp-release
+[0.2.0-beta.1]: https://github.com/Alan-VZ/universal-agent-control-plane/releases/tag/v0.2.0-beta.1
+[0.1.0]: https://github.com/Alan-VZ/universal-agent-control-plane/tree/c770b26
 
 ## 2026-11-17 — Universal tool contracts
 
-- Add host-independent ToolGateway/ToolSpec with schema validation, readiness, bounded execution, status/results, redaction hooks, optional SQLite records and conservative replay.
+- Add host-independent ToolGateway/ToolSpec with schema validation, readiness, bounded execution,
+  status/results, redaction hooks, optional SQLite records and conservative replay.
 - Add GatewayMCPServer with explicit individual tool schemas/structured envelopes and persistent MCPConnection.
 - Add jsonschema dependency; pin minimum supported MCP SDK to 2.3.0.
-- Document Playpen integration, observed failure categories, timeout/auth/model limitations and upstream creator acknowledgements; update both architecture maps and diagram checks.
+- Document Playpen integration, observed failure categories, timeout/auth/model limitations and upstream
+  creator acknowledgements; update both architecture maps and diagram checks.

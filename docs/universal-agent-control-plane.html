@@ -131,7 +131,14 @@
     }
 
     @media (max-width: 1040px) {
-      body { overflow-x: auto; }
+      body { padding: 24px 16px; overflow-wrap: anywhere; }
+      .planned { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      #current-map { min-height: 0; }
+      #architecture-svg { min-width: 960px; }
+    }
+    @media (max-width: 560px) {
+      .planned { grid-template-columns: 1fr; }
+      .view-links a { max-width: 100%; }
     }
   </style>
 </head>
@@ -143,10 +150,10 @@
 
     <div class="view-links">
       <a href="universal-agent-control-plane.svg">Open full-size SVG</a>
-      <a href="https://github.com/Alan-VZ/universal-agent-control-plane/blob/main/docs/tool-gateway.md">ToolGateway guide</a>
-      <a href="https://github.com/Alan-VZ/universal-agent-control-plane/blob/main/skillspector_Install.md">SkillSpector guide</a>
-      <a href="https://github.com/Alan-VZ/universal-agent-control-plane/blob/main/docs/UACP_UMBILICAL.md">Umbilical contract</a>
-      <a href="https://github.com/Alan-VZ/universal-agent-control-plane/blob/main/docs/UACP_COMPONENT_LIFECYCLE.md">Lifecycle design</a>
+      <a href="tool-gateway.md">ToolGateway guide</a>
+      <a href="../skillspector_Install.md">SkillSpector guide</a>
+      <a href="UACP_UMBILICAL.md">Umbilical contract</a>
+      <a href="UACP_COMPONENT_LIFECYCLE.md">Lifecycle design</a>
     </div>
     <div class="toolbar" aria-label="Architecture map controls">
       <button type="button" data-scale="1">Fit</button>
@@ -154,7 +161,8 @@
       <button type="button" data-scale="1.5">150%</button>
     </div>
 
-    <div class="map-frame" id="current-map">
+    <p>On smaller screens, scroll inside the map to explore it.</p>
+    <div class="map-frame" id="current-map" tabindex="0" role="region" aria-label="Scrollable architecture map">
     <svg id="architecture-svg" viewBox="0 0 1280 1160" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="universal-agent-control-plane-title universal-agent-control-plane-desc">
       <title id="universal-agent-control-plane-title">Universal Agent Control Plane</title>
       <desc id="universal-agent-control-plane-desc">Implemented runtime and a separate native authority development row, not provisioned or deployment-accepted. The native MCP server can send questions across the provider boundary to the hosted Perplexity Agent API over HTTPS. One canonical registry feeds MCP runtime services and an idempotent global installer. VS Code also connects to external MCP servers. A localhost-only REST gateway is marked as a trust boundary, and agent host lifecycle hooks return into a shared hook dispatcher that journals session history.</desc>
@@ -410,6 +418,7 @@
     for (const button of document.querySelectorAll("[data-scale]")) {
       button.addEventListener("click", () => {
         const scale = Number(button.dataset.scale);
+        map.style.minWidth = scale === 1 ? "0" : `${960 * scale}px`;
         map.style.width = scale === 1 ? "100%" : `${scale * 100}%`;
         map.style.maxWidth = "none";
       });

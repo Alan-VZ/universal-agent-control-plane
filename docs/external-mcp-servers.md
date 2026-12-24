@@ -131,7 +131,8 @@ startup or updates.
 ## UACP Perplexity Agent API
 
 The UACP server exposes `perplexity_answer` using the official Python SDK.
-Install the optional SDK with `python -m pip install -e ".[perplexity]"` from the checkout. The dev extra includes it too.
+Install the optional SDK with `python -m pip install -e ".[perplexity]"` from the checkout. The dev extra
+includes it too.
 Set `PERPLEXITY_API_KEY` securely in the environment of the UACP server process.
 On Windows, add it as a user environment variable and restart VS Code and the
 UACP server. Do not put its value in a configuration file or chat.
@@ -201,7 +202,7 @@ semantic page structure is more useful than low-level debugging data.
 
 Start `playwright`, then ask:
 
-> Open https://example.com with Playwright and report the page title and main heading.
+> Open <https://example.com> with Playwright and report the page title and main heading.
 
 The browser may be downloaded or initialized on first use. Keep the browser profile free
 of personal sessions and sensitive data.
@@ -251,7 +252,7 @@ provider credits and can retrieve substantially more data than a single-page scr
 
 Start `firecrawl`, then ask:
 
-> Use Firecrawl to scrape https://example.com and return its title and primary text.
+> Use Firecrawl to scrape <https://example.com> and return its title and primary text.
 
 ### Hosted alternatives
 
@@ -336,7 +337,7 @@ starting the MCP server does not necessarily launch a browser.
 
 Start `chrome-devtools`, then ask:
 
-> Use Chrome DevTools to open https://developers.chrome.com and check its performance.
+> Use Chrome DevTools to open <https://developers.chrome.com> and check its performance.
 
 ### Privacy and telemetry
 
@@ -394,7 +395,7 @@ npx --version
 
 - Confirm the key came from the Perplexity API Console.
 - Confirm the account has API access and available billing/credits.
-- Re-enter the key without quotes or a `Bearer ` prefix; the configuration adds that
+- Re-enter the key without quotes or a `Bearer` prefix; the configuration adds that
   prefix.
 - Rotate the key if it may have been exposed.
 
@@ -429,10 +430,15 @@ npx --version
 - [Playwright MCP](https://github.com/microsoft/playwright-mcp)
 - [Firecrawl MCP](https://github.com/firecrawl/firecrawl-mcp-server)
 - [Higgsfield MCP overview](https://higgsfield.ai/creator-hub/help-center/integrations/what-is-higgsfield-mcp)
-- [Higgsfield connection guide](https://higgsfield.ai/creator-hub/help-center/integrations/how-do-i-connect-higgsfield-to-ai-agent)
+- [Higgsfield connection
+  guide](https://higgsfield.ai/creator-hub/help-center/integrations/how-do-i-connect-higgsfield-to-ai-agent)
 - [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)
-
 
 ## Shared tool gateway integration
 
-The new [ToolGateway API and MCP transport](tool-gateway.md) lets a host register explicit tool contracts and use persistent MCP connections. Agent Playpen integrates this library with a local allowlist and credential-aware adapters. This is distinct from the VS Code server configuration described above; no third-party server is installed or connected merely by importing the gateway. HTTP/OAuth authentication is not supplied by MCPConnection; use public endpoints or the host-specific authenticated integration until that feature is implemented.
+The new [ToolGateway API and MCP transport](tool-gateway.md) lets a host register explicit tool contracts
+and use persistent MCP connections. Agent Playpen integrates this library with a local allowlist and
+credential-aware adapters. This is distinct from the VS Code server configuration described above; no
+third-party server is installed or connected merely by importing the gateway. HTTP/OAuth authentication
+is not supplied by MCPConnection; use public endpoints or the host-specific authenticated integration
+until that feature is implemented.

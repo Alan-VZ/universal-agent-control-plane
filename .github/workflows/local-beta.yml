@@ -1,0 +1,28 @@
+name: Local beta install
+on:
+  push:
+    branches: [integration/uacp-release]
+    paths:
+      - '.github/workflows/local-beta.yml'
+      - 'scripts/check_local_beta.py'
+      - 'pyproject.toml'
+      - 'src/**'
+      - 'registry/**'
+      - 'docs/LOCAL_BETA_QUICKSTART.md'
+permissions:
+  contents: read
+jobs:
+  stdio:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m venv .venv
+      - run: .\.venv\Scripts\python.exe -m pip install -e .
+      - run: .\.venv\Scripts\python.exe -m pip check
+      - run: .\.venv\Scripts\python.exe scripts/check_local_beta.py

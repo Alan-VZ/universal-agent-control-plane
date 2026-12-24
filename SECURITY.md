@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-This project is currently in alpha. Security fixes are applied to the latest code on the
-`main` branch and the most recent release.
+Local Beta 1 is for single-user stdio evaluation. Keep the HTTP gateway private.
+Windows service deployment and generated component activation remain outside the beta.
 
 ## Reporting a vulnerability
 

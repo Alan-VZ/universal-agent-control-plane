@@ -1,4 +1,4 @@
-# Universal Agent Instructions and Skills
+# Universal Agent Control Plane (UACP)
 
 ## The KISS Principle
 
@@ -17,10 +17,13 @@
 
 ---
 
-
 <p align="center">
-  <a href="https://github.com/Alan-VZ/universal-agent-control-plane/actions/workflows/ci.yml"><img src="https://github.com/Alan-VZ/universal-agent-control-plane/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB.svg" alt="Python 3.10+" /></a>
+  <a href="https://github.com/Alan-VZ/universal-agent-control-plane/actions/workflows/ci.yml">
+    <img src="https://github.com/Alan-VZ/universal-agent-control-plane/actions/workflows/ci.yml/badge.svg"
+      alt="Default branch CI" /></a>
+  <a href="https://www.python.org/downloads/">
+    <img src="https://img.shields.io/badge/python-3.10%2B-3776AB.svg"
+      alt="Python 3.10+" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT" /></a>
 </p>
 
@@ -41,7 +44,7 @@ SQLite database for later sessions. You choose which skills to trust and run.
 [Review security](#security-baseline)
 
 > [!IMPORTANT]
-> UACP is in alpha. Use stdio on a trusted, single-user workstation. Review generated
+> **Local Beta 1 · v0.2.0-beta.1** supports stdio evaluation on a trusted, single-user workstation. Review generated
 > configuration before applying it and run only trusted skills. Keep the optional
 > development HTTP gateway on loopback. Do not publish it through a proxy or tunnel.
 > A client can still use remote models over outbound HTTPS. Review what the client
@@ -51,11 +54,13 @@ SQLite database for later sessions. You choose which skills to trust and run.
 
 <p align="center">
   <a href="docs/universal-agent-control-plane.png">
-    <img src="docs/universal-agent-control-plane.png" alt="Universal Agent Control Plane current architecture" width="1200" />
+    <img src="docs/universal-agent-control-plane.png" alt="Universal Agent Control Plane current architecture"
+         width="1200" />
   </a>
 </p>
 
-- [Open the full-size diagram](docs/universal-agent-control-plane.png) · [Download SVG source](docs/universal-agent-control-plane.svg?raw=true)
+- [Open the full-size diagram](docs/universal-agent-control-plane.png) · [Download SVG
+  source](docs/universal-agent-control-plane.svg?raw=true)
 - [View the HTML source](docs/universal-agent-control-plane.html)
 
 The architecture page distinguishes implemented surfaces, authority development
@@ -64,26 +69,37 @@ GitHub Pages publication remains separate and pending.
 
 The design uses two complementary delivery paths:
 
-1. **Native user-scope installation** creates host-compatible instruction projections and live links to canonical skills.
+1. **Native user-scope installation** creates host-compatible instruction projections and live links to
+canonical skills.
 2. **MCP delivery** exposes tools, prompts, resources, and optional shared state through the Model Context Protocol.
 
-MCP is the integration protocol, not an instruction override mechanism. Each agent host still decides which resources, prompts, and tools it discovers, loads, or invokes.
+MCP is the integration protocol, not an instruction override mechanism. Each agent host still decides
+which resources, prompts, and tools it discovers, loads, or invokes.
 
 ## Current platform reality
 
 The original concept is valid, but several assumptions have changed:
 
-- GitHub Copilot in VS Code supports MCP servers natively. A custom REST wrapper is not required for current MCP-capable versions of VS Code.
-- VS Code supports portable Agent Skills stored in `.github/skills/`, `.claude/skills/`, or `.agents/skills/`, as well as user-level equivalents.
-- VS Code recognizes multiple instruction formats, including `.github/copilot-instructions.md`, `AGENTS.md`, `CLAUDE.md`, `.github/instructions/*.instructions.md`, and `.claude/rules/`.
+- GitHub Copilot in VS Code supports MCP servers natively. A custom REST wrapper is not required for
+  current MCP-capable versions of VS Code.
+- VS Code supports portable Agent Skills stored in `.github/skills/`, `.claude/skills/`, or
+  `.agents/skills/`, as well as user-level equivalents.
+- VS Code recognizes multiple instruction formats, including `.github/copilot-instructions.md`,
+  `AGENTS.md`, `CLAUDE.md`, `.github/instructions/*.instructions.md`, and `.claude/rules/`.
 - Claude Code supports MCP, `CLAUDE.md`, `.claude/rules/`, and filesystem-based Agent Skills.
 - OpenAI Codex CLI supports MCP servers via `~/.codex/config.toml`, an always-on
   `~/.codex/AGENTS.md` instructions file, and filesystem-based Agent Skills under
   `~/.codex/skills/`.
-- **GitHub Copilot, Claude Code, and Codex CLI all ship native lifecycle hooks.** Copilot reads hook files from `.github/hooks/`, `~/.copilot/hooks/`, and its settings; Claude Code reads them from `~/.claude/settings.json` and `.claude/settings.json`; Codex reads them from `~/.codex/hooks.json`. Hooks therefore do not need to be simulated — this server acts as the shared hook backend all three hosts call.
-- Skills and instructions are portable only where their host semantics overlap. A resolver and adapter layer is still useful for validation, precedence, compatibility checks, and installation.
+- **GitHub Copilot, Claude Code, and Codex CLI all ship native lifecycle hooks.** Copilot reads hook
+  files from `.github/hooks/`, `~/.copilot/hooks/`, and its settings; Claude Code reads them from
+  `~/.claude/settings.json` and `.claude/settings.json`; Codex reads them from `~/.codex/hooks.json`.
+  Hooks therefore do not need to be simulated — this server acts as the shared hook backend all three
+  hosts call.
+- Skills and instructions are portable only where their host semantics overlap. A resolver and adapter
+  layer is still useful for validation, precedence, compatibility checks, and installation.
 
-This repository therefore aims for **shared source, explicit adapters, and honest capability negotiation** rather than claiming that all agents behave identically.
+This repository therefore aims for **shared source, explicit adapters, and honest capability
+negotiation** rather than claiming that all agents behave identically.
 
 ## Component design documents
 
@@ -161,107 +177,14 @@ parses inventory/Python syntax only; scanner, behavior and runtime checks remain
 unperformed. See the [authority development and explicit provisioning plan](docs/UACP_AUTHORITY_DEPLOYMENT.md)
 for identity assumptions, protocol limits and separate-account acceptance gates.
 
-### Windows acceptance infrastructure (deployment blocked)
+### Windows deployment remains blocked
 
-The [disposable Windows acceptance guide](docs/UACP_WINDOWS_ACCEPTANCE.md)
-describes a same-commit reusable workflow, real-account provisioning coordinator,
-native probes, controlled test-only SCM hosts, hashed dependency lock and mandatory
-evidence validator. Ordinary CI remains the default and never provisions services.
-An independently selected [four-case pipe reproduction](docs/UACP_WINDOWS_ACCEPTANCE.md#four-case-pipe-reproduction)
-reuses the runner harness, requires a separately authorized manual dispatch and
-passing fixtures, and does not produce a deployment-acceptance verdict.
-Configured pipe clients are granted `FILE_READ_ATTRIBUTES` in addition to
-their existing data and synchronization rights; clients still request
-`0x100003`. Full native acceptance of this correction remains pending.
-The published infrastructure passed ordinary CI; earlier native attempts failed
-during journal/publication setup. The latest separately authorized attempt is
-documented below.
-Retained ordinary-run controls locate inherited-ACL duplication at `File.Replace`;
-passing setup-modified layouts start with different inheritance flags, while the
-underlying Windows cause remains unresolved. The guide records
-the runs and limitations. Ordinary Windows CI is configured to retain raw ACL diagnostics and
-an identity-checked manifest in separate, three-day artifacts even after test
-failures. Untouched-parent writer controls retain the original permission check;
-raw replacement controls are separately characterized. The integrated
-`Write-UacpJson` now uses the shared native publication helper and reports whether
-content was not published, published or indeterminate; it does not repair or roll
-back after publication. The 51-case PowerShell-focused selection ran under Windows
-PowerShell 5.1.26100.9818 and PowerShell 7.7.0: each had 45 passes, six failures
-and no skips. The wider focused regression suite had 276 passes, 12 failures and
-no skips. Five failures per runtime remain owner-setting refusals during staging,
-including Win32 error 1307; the reordered setup fails earlier while attempting to
-set the administrative StateRoot owner, before invoking the writer. No owner
-success was observed, and the reordered case's final protected-file assertions
-remain unverified. The [acceptance guide](docs/UACP_WINDOWS_ACCEPTANCE.md) records
-the exact fixture and failure phases. Native acceptance remains blocked.
-Launcher privileges, protected roots and query-only cross-account authentication
-remain explicit native gates. The Windows Authority preflight policy is changed
-locally to recognize fixed Windows ancestors without broadening UACP application
-writers; this correction has not been tested in hosted CI. Generated operations
-stay disabled. Provisioning requires separate cloud-run authorization and must
-never be performed on the developer's computer.
-
-[Native run 50680102999](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50680102999)
-tested `a4f46bc29f070c8271165d7f34a2ffd2d617cd94` but did not reach P01 or test
-the Windows-ancestor policy. It stopped at two harness defects: old source-baseline
-guards rejected the intended source revision, and early finalization attempted to
-retain evidence before the evidence directory was protected. The writer refusal
-remained intact. No native observations or cleanup evidence were established.
-The harness correction is being reviewed locally; no rerun has been authorized
-by this finding. The historical baseline, pinned approved source revision, tested
-checkout SHA and full PowerShell runtime metadata remain separate evidence fields.
-The evidence admission helper is top-level and precedes evidence initialization;
-failed admission cannot enter evidence finalization, even for a pre-existing path.
-Ordinary-CI run `50687275091` remains a failed PR-check stage: the pinned
-inventory test required the approved historical commit in shallow PR checkouts,
-and extracted Windows finalization tests omitted new provenance script state.
-The correction makes commit/history and extracted-state prerequisites explicit.
-PR 4 remains open and native acceptance remains blocked until ordinary CI passes.
-Ordinary-CI run `50691532007` then showed a cross-platform dependency: all three
-Windows jobs passed 399 tests, but Ubuntu `win32security` import failed in the
-package-inventory test. The inventory is now separated from Windows-only native
-snapshot metadata so it remains reusable and active on both platforms.
-Native run `50699513812` passed dispatch and 342 fixtures, then reached the
-process/token query-ACL setup. Diagnostic run `50718756214` completed P01,
-confirmed process-DACL readback/update, and captured
-`OpenProcessToken(..., 0x60008); winerror=5` for the token boundary. Its evidence
-confirmed the coordinator already had `SeDebugPrivilege` enabled. The retained
-cleanup removed both services, five accounts and four run roots.
-
-A local implementation now performs bounded setup under the Authority service
-identity during startup: it derives fixed recipients from the existing protected
-configuration, grants only `0x1000` process-query and `0x8` token-query rights,
-preserves unrelated entries, readbacks both descriptors, and retains evidence.
-It is not a new privilege or broad-grant mechanism and has not been native-tested.
-
-An earlier separately authorized attempt, [native run 50577883333](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333),
-tested `8952b57830ebc1a908f35c210dd5369c59436026`. Its fixtures passed (283);
-the native job stopped at `P01-install` during `support_checks`, before publication.
-One mandatory assertion failed, 46 downstream assertions were blocked, and three
-cleanup assertions passed. Cleanup reported no errors and confirmed both services,
-all five temporary accounts and all four roots absent. The retained evidence points
-to a possible ordering conflict between the Authority service's StateRoot grant
-and publication of `authority.json`; the run did not retain the target path or
-offending ACE, so that cause is not confirmed. The detailed guide links all three
-artifacts and records the local correction and its validation limits.
-
-[Ordinary CI 51604215328](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51604215328)
-passed at review commit `8cd45fb`. [Native run 51606000403](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51606000403)
-timed out waiting for a response after sending a request. Authority exit was
-unconfirmed. This run predates the combined MCP changes.
-
-Earlier ordinary CI, [run 50587891955](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50587891955),
-passed all six matrix jobs; native acceptance was skipped. The subsequent
-[native run 50588730880](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880)
-tested `9b35b975b3c24a1296474cd086dab2026ec3aa2c`: 288 fixtures passed, but
-`P01-install` failed in configuration preflight after publication. `load_config()`
-rejected an ancestor localized to TrustedInstaller-owned `C:\` by the validation
-order and owner snapshot; the emitted error omitted the path. `C:\Program Files`
-is also TrustedInstaller-owned and has a direct Full-Control ACE checked later
-by `verify_deployment()`. This is distinct from the earlier writer refusal. The run
-had one failed, 46 blocked and three passed cleanup assertions, with no cleanup
-errors. Its artifacts and the distinction between the run and this local
-correction are recorded in the acceptance guide.
+The local stdio beta runs without Windows services. The separate Windows
+Authority and Validator deployment has not passed acceptance. In
+[native run 51606000403](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51606000403)
+the reviewer timed out waiting for a response and Authority shutdown was
+unconfirmed. See the [acceptance history](docs/UACP_WINDOWS_ACCEPTANCE.md)
+and [release checklist](docs/LOCAL_BETA.md).
 
 ## Repository map
 
@@ -472,7 +395,8 @@ targets:
       resources: true
 ```
 
-The resolver should fail clearly when a target cannot represent a requested feature. Silent conversion would make behavior unpredictable.
+The resolver should fail clearly when a target cannot represent a requested feature. Silent conversion
+would make behavior unpredictable.
 
 ## Design principles
 
@@ -487,13 +411,15 @@ The resolver should fail clearly when a target cannot represent a requested feat
    repeatable results with explicit validation errors.
 
 4. **Least privilege**
-   Separate read-only resources from mutating tools. Require explicit grants for filesystem, process, network, secret, and state access.
+   Separate read-only resources from mutating tools. Require explicit grants for filesystem, process,
+   network, secret, and state access.
 
 5. **Human approval**
    Hosts should preserve confirmation for consequential tool calls. The server must not disguise side effects.
 
 6. **Untrusted content boundaries**
-   Registry documents, tool results, remote resources, and skill packages are data—not authority. Validate paths, schemas, signatures, and origins.
+   Registry documents, tool results, remote resources, and skill packages are data—not authority.
+   Validate paths, schemas, signatures, and origins.
 
 7. **Portable core, host-specific edges**
    Keep shared skills portable, while allowing clearly labeled host extensions when a capability is not universal.
@@ -519,7 +445,8 @@ Status reflects what is in the code today, not what is planned.
 | Per-client authorization and least-privilege scopes | Planned | all clients share one permission level |
 | Execution time and concurrency limits | Planned | runners are not yet time-bounded |
 
-A shared `memory.json` file is not sufficient for concurrent clients, access control, or crash-safe writes. SQLite is a reasonable local MVP; a pluggable store can follow.
+A shared `memory.json` file is not sufficient for concurrent clients, access control, or crash-safe
+writes. SQLite is a reasonable local MVP; a pluggable store can follow.
 
 ## Implementation status
 
@@ -550,10 +477,12 @@ A shared `memory.json` file is not sufficient for concurrent clients, access con
 - Add unit and integration tests for local MCP/REST behavior; installed-host
   end-to-end evidence must be listed separately and does not replace server tests.
 
-### Phase 5 — Packaging (in progress)
+### Phase 5 — Distribution
 
-- Publish a Python package and a reproducible launcher.
-- Install VS Code and Agent Host user configuration through the CLI.
+Local Beta 1 uses an editable source installation. Remaining work includes the following.
+
+- Verify a standalone wheel and publish a Python package.
+- Validate CLI-managed user configuration on supported desktop hosts.
 - Document migration from existing `.github`, `.claude`, and `.agents` customizations.
 
 ## Non-goals
@@ -841,7 +770,7 @@ before reporting a vulnerability.
   access, manual runs, authorization, and the separate Windows deployment-test plan.
 - See [CHANGELOG.md](CHANGELOG.md) for release history.
 
-## Definition of done for the first release
+## Production release criteria
 
 - One canonical registry can be consumed by current VS Code/Copilot, Claude Code, and
   Codex CLI.

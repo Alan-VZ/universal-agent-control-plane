@@ -1,7 +1,7 @@
 # Local Beta quick start for Windows
 
-Try UACP in a separate folder with its own SQLite database. This is an alpha
-source build for local beta evaluation. It does not replace your current MCP
+Try UACP in a separate folder with its own SQLite database. Local Beta 1 is a
+source build for evaluation. It does not replace your current MCP
 installation. No administrator rights, model keys, Windows services or HTTP
 listener are needed for the checks below.
 
@@ -14,7 +14,7 @@ if `UACP-Local-Beta` already exists.
 ```powershell
 Set-Location $HOME
 if (Test-Path -LiteralPath .\UACP-Local-Beta) { throw "Choose a new folder first." }
-git clone --single-branch --branch integration/uacp-release https://github.com/Alan-VZ/universal-agent-control-plane.git UACP-Local-Beta
+git clone --single-branch --branch v0.2.0-beta.1 https://github.com/Alan-VZ/universal-agent-control-plane.git UACP-Local-Beta
 if ($LASTEXITCODE) { throw "Clone failed" }
 Set-Location .\UACP-Local-Beta
 git rev-parse HEAD
@@ -25,7 +25,7 @@ if ($LASTEXITCODE) { throw "Installation failed" }
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-Save the revision printed by Git. The integration branch can advance.
+Save the revision printed by Git. The tag selects a fixed snapshot. A detached HEAD message is expected.
 Expect `No broken requirements found.` Using the virtual environment's
 executable directly avoids changing PowerShell execution policy.
 
@@ -43,6 +43,15 @@ $env:PYTHONPATH = Join-Path $PWD.Path 'src'
 
 Expect `{'valid': True, 'errors': []}`. If validation fails, check the working
 folder and confirm `registry\manifest.yaml` exists before continuing.
+
+For a local smoke test without a chat provider, run this from the clone:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/check_local_beta.py
+```
+
+The script starts the server twice with temporary data. Expect two tool counts
+and four passed checks, including a read after restart.
 
 ## 3. Connect VS Code
 

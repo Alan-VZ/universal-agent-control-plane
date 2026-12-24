@@ -3,7 +3,7 @@
 Start with the [Windows installation guide](LOCAL_BETA_QUICKSTART.md).
 See [project status and resumption steps](PROJECT_HANDOFF.md) for remaining blockers.
 
-UACP remains in alpha. This proposed first release supports one trusted user,
+Local Beta 1 is a source prerelease for one trusted user,
 one workstation, a local SQLite store and a client launching UACP over stdio.
 The initial target is VS Code on Windows 11. HTTP serving, shared accounts,
 remote administration and generated operations are outside this release.
@@ -18,24 +18,43 @@ Outbound model calls follow the client’s provider and data policies.
 | Python 3.11, other Python versions, macOS and other clients | Development evaluation only within package requirements | No release claim until the same installation and recovery checks pass. |
 | Windows service deployment | Dedicated disposable Windows acceptance workflow | Separate deployment gate. Never provision services as part of a stdio smoke test. |
 
-## Local Beta acceptance criteria
+## Public-facing quality review
+
+- [ ] Check README links and rendered images on GitHub.
+- [ ] Verify the architecture map at phone, tablet and desktop sizes.
+- [ ] Lint Markdown and remove stale release claims.
+- [ ] Install from source on a fresh runner and verify restart persistence.
+- [ ] Test the Glama sandbox with disposable data and record its revision if available.
+- [ ] Review the description, topics and navigation.
+- [ ] Verify the prerelease tag, commit and public release page.
+
+## Full release acceptance criteria
 
 Use a clean profile with disposable data. Record the exact revision, artifact
 digest, dependency versions, platform and evidence for each result. A missing,
 blocked or unexplained result leaves the corresponding gate open.
 
 - [ ] All six ordinary CI jobs pass on the integrated candidate. Review skips and verify source pins.
-- [ ] Install the wheel without a source checkout. Start from VS Code over stdio, initialize, enumerate tools and confirm no HTTP listener is needed.
-- [ ] Discover a profile and skill, run a trusted fixture, write and list namespaced state, restart and verify the value. Confirm another namespace remains unchanged.
-- [ ] Reject invalid paths, unknown skills and oversized data without unintended writes. Confirm generated operations stay disabled. Inspect audit output for expected events and accidental disclosure.
-- [ ] Preview configuration, back it up and apply only reviewed changes. Restore prior configuration and SQLite data after an upgrade and uninstall without losing user files.
-- [ ] Verify normal shutdown and interrupted startup. Account for temporary artifacts, preserve necessary failure evidence and leave no unexpected processes.
+- [ ] Install the wheel without a source checkout. Start from VS Code over stdio, initialize, enumerate
+  tools and confirm no HTTP listener is needed.
+- [ ] Discover a profile and skill, run a trusted fixture, write and list namespaced state, restart and
+  verify the value. Confirm another namespace remains unchanged.
+- [ ] Reject invalid paths, unknown skills and oversized data without unintended writes. Confirm
+  generated operations stay disabled. Inspect audit output for expected events and accidental disclosure.
+- [ ] Preview configuration, back it up and apply only reviewed changes. Restore prior configuration and
+  SQLite data after an upgrade and uninstall without losing user files.
+- [ ] Verify normal shutdown and interrupted startup. Account for temporary artifacts, preserve necessary
+  failure evidence and leave no unexpected processes.
 
 ## Production release decision
 
-- [ ] Repeat the beta checks against the final packaged build. Resolve release-blocking defects and review outstanding security risks and support limits.
-- [ ] Before promoting the Windows review branch to main, require full native acceptance on its exact integrated revision. Require 50 passes, zero failures or blocked assertions, validated evidence and verified cleanup. A diagnostic-only success cannot substitute for normal operation.
-- [ ] Publish the version, checksums, supported configuration, known limitations, recovery procedure and issue-reporting instructions. Record the release decision and retain the previous working build.
+- [ ] Repeat the beta checks against the final packaged build. Resolve release-blocking defects and
+  review outstanding security risks and support limits.
+- [ ] Before promoting the Windows review branch to main, require full native acceptance on its exact
+  integrated revision. Require 50 passes, zero failures or blocked assertions, validated evidence and
+  verified cleanup. A diagnostic-only success cannot substitute for normal operation.
+- [ ] Publish the version, checksums, supported configuration, known limitations, recovery procedure and
+  issue-reporting instructions. Record the release decision and retain the previous working build.
 
 ## HTTP route audit
 

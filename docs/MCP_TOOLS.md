@@ -14,7 +14,7 @@ Registration alone does not establish that a service is installed or an operatio
 The first four tools accept `{}`. None invoke skills or test the Windows service.
 
 | Tool | Example arguments | Result and limits |
-|---|---|---|
+| --- | --- | --- |
 | `system_version` | `{}` | Package and Python versions plus the startup SHA-256 of the server file when readable. Compare that file across installations. This cannot identify every package change or tell you whether GitHub has a newer version. |
 | `system_health` | `{}` | Check registry validation and read access to the state and candidate tables. A healthy result does not establish write access or native acceptance. Authority connectivity is reported as `not_checked`. |
 | `system_capabilities` | `{}` | List registered names, disabled tools and tools requiring a separate Authority. This is inventory only, not an authorization decision. |
@@ -57,7 +57,7 @@ Each example shows the JSON arguments for one call. Replace example identifiers
 with values from your registry or session. Do not send credentials in payloads.
 
 | Tool | Example arguments | Result and effects |
-|---|---|---|
+| --- | --- | --- |
 | `registry_validate` | `{}` | Check references and runner definitions. Inspect both `valid` and `errors` before proceeding. |
 | `registry_resolve` | `{"profile":"default"}` | Return the selected profile, effective instructions and skill summaries. Omit the profile to use `default`. Discover profile names in `registry://manifest`. |
 | `perplexity_answer` | `{"question":"What is MCP?","effort":"low"}` | Paid external request requiring the perplexity extra and PERPLEXITY_API_KEY. The provider may retain the question. Use previous_response_id for follow-ups. Avoid automatic retries. |
@@ -86,7 +86,7 @@ Use this family for local quarantine records. Keep the returned candidate ID
 with its originating store. The separate Authority service has its own records.
 
 | Tool | Example arguments | Result and effects |
-|---|---|---|
+| --- | --- | --- |
 | `lifecycle_submit_candidate` | `{"name":"demo","source_path":"./candidate","source_revision":"local"}` | Read a source path accessible to the server and create a quarantined runner candidate. Returns the candidate record. |
 | `lifecycle_record_validation` | `{"candidate_id":"example-id","status":"Incomplete","evidence":{}}` | Store an unverified claim. Even a claimed pass leaves the report incomplete and ineligible. |
 | `lifecycle_status` | `{"candidate_id":"example-id"}` | Inspect local candidate, report, approval and activation status before taking action. |
@@ -114,7 +114,7 @@ claim for missing service evidence. On connection failure, check deployment
 and identity before retrying. After a timeout, check existing status if an ID is known.
 
 | Tool | Example arguments | Result and effects |
-|---|---|---|
+| --- | --- | --- |
 | `authority_submit_candidate` | `{"candidate":{"name":"demo","source_revision":"example","files":[{"path":"demo.py","content_base64":"cGFzcwo="}]}}` | Submit a bounded file inventory for service-owned review. Retain the service's candidate ID. |
 | `authority_request_validation` | `{"candidate_id":"example-id"}` | Request a static validation job for a submitted candidate. Acknowledgement does not establish a passing result. |
 | `authority_status` | `{"candidate_id":"example-id"}` | Read service-owned status and evidence. This cannot approve or activate a candidate. |

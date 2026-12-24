@@ -2,7 +2,7 @@
 
 **Checkpoint after PR #18 · Local evaluation only.** Resume on
 `integration/uacp-release`. The combined source is on GitHub. Windows deployment
-is blocked. No beta tag, installed MCP upgrade or Playpen rollout is recorded.
+is blocked. Local Beta 1 targets stdio only. Installed MCP and Playpen remain unchanged.
 
 **First action on return:** [check for a new Authority reliability PR](https://github.com/Alan-VZ/universal-agent-control-plane/pulls).
 Compare its head and CI results with the checkpoint below. The last investigation

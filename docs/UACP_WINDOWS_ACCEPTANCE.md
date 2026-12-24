@@ -2,6 +2,14 @@
 
 ## Status
 
+Windows deployment remains unaccepted. [Run
+51606000403](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51606000403)
+recorded 7 passes, 3 failures and 40 blocked assertions. P05-reviewer exceeded
+the response deadline and Authority shutdown was unconfirmed. PR #18's reader
+path was never reached. See the [handoff](PROJECT_HANDOFF.md).
+
+## Earlier checkpoints
+
 [Run 51472473599](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51472473599)
 passed 41 checks, including P06. N03 challenge replay failed when the controlled
 observer reopened its trace. Eight checks were blocked. The precise reason for
@@ -57,7 +65,7 @@ Acceptance infrastructure was published at
 `48726bbd10df81208e2a2aee7e4c4f45a82881ca`, passed
 [ordinary CI 50513517850](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50513517850),
 and has since received multiple separately authorized disposable native runs.
-**The latest run failed; no native deployment is accepted.** The journal/finalization correction described
+**The following runs are historical.** The journal/finalization correction described
 below was published at `5300ccdfa27e210df5814b9f96360969a2095688`, but
 [ordinary CI 50527639543](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50527639543)
 failed all three Windows jobs. The child-module correction and ACL diagnostics
@@ -100,9 +108,15 @@ branch was confirmed at that SHA before dispatch.
 
 Uploaded evidence:
 
-- [Fixture results, artifact 17351150610](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880/artifacts/17351150610), SHA-256 `0616b8f4aa7007c53765407370ac2a46ad414598de44374d0839b169813ce91f`
-- [Core evidence, artifact 17350629081](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880/artifacts/17350629081), SHA-256 `8105c6be805595bd2e2dee5d850246b65d09dd847d59788682352931d5c404cb`
-- [Final index, artifact 17350987204](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880/artifacts/17350987204), SHA-256 `bb4b9c6e7be431df1b548dfc06a98ef0d36503fa7fc38129261550204d1b722b`
+- [Fixture results, artifact
+  17351150610](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880/artifacts/17351150610),
+  SHA-256 `0616b8f4aa7007c53765407370ac2a46ad414598de44374d0839b169813ce91f`
+- [Core evidence, artifact
+  17350629081](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880/artifacts/17350629081),
+  SHA-256 `8105c6be805595bd2e2dee5d850246b65d09dd847d59788682352931d5c404cb`
+- [Final index, artifact
+  17350987204](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50588730880/artifacts/17350987204),
+  SHA-256 `bb4b9c6e7be431df1b548dfc06a98ef0d36503fa7fc38129261550204d1b722b`
 
 The configuration owner and protected DACL, plus the direct and `OICIIO`
 StateRoot Authority grants, are present in the deployment snapshot. This supports
@@ -193,9 +207,15 @@ PowerShell 7 (the exact PowerShell patch version was not captured).
 
 Uploaded evidence:
 
-- [Fixture results, artifact 17346661051](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333/artifacts/17346661051), SHA-256 `44ded4aa27cdf770b37686950f359f3ad6dfa63b94c0168c8c03e17be9793407`
-- [Core evidence, artifact 17346571711](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333/artifacts/17346571711), SHA-256 `5cbee1de709bc666be5510f2dbb7e802be98cbf31d366e8da7af18b04587d87c`
-- [Final index, artifact 17345699715](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333/artifacts/17345699715), SHA-256 `b6922f757747d8234a257a3f0beef1e741cf344655dc26194231ee2af69f94d5`
+- [Fixture results, artifact
+  17346661051](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333/artifacts/17346661051),
+  SHA-256 `44ded4aa27cdf770b37686950f359f3ad6dfa63b94c0168c8c03e17be9793407`
+- [Core evidence, artifact
+  17346571711](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333/artifacts/17346571711),
+  SHA-256 `5cbee1de709bc666be5510f2dbb7e802be98cbf31d366e8da7af18b04587d87c`
+- [Final index, artifact
+  17345699715](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50577883333/artifacts/17345699715),
+  SHA-256 `b6922f757747d8234a257a3f0beef1e741cf344655dc26194231ee2af69f94d5`
 
 The source provides a plausible setup-order explanation: StateRoot receives the
 Authority service's existing mutation ACE before `authority.json` is written,
@@ -224,9 +244,11 @@ those remain native acceptance work.
 | Cleanup | Entered, but the repeated journal error prevented retained cleanup/observation reports; removal is unverified |
 | Finalization | Missing observations/report refused validation; fixture/core/index uploads succeeded; final index was ineligible and the final gate failed |
 
-Retained [fixture results](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50514202658/artifacts/17320890044),
+Retained [fixture
+results](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50514202658/artifacts/17320890044),
 [failure evidence](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50514202658/artifacts/17319559088)
-and [ineligible index](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50514202658/artifacts/17320206879)
+and [ineligible
+index](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50514202658/artifacts/17320206879)
 have seven-day retention. This failure identifies a harness defect, not a broken
 production authorization boundary. The native prerequisites below remain
 unestablished; do not rerun the unchanged commit or infer successful cleanup.
@@ -942,8 +964,7 @@ Never run the coordinator on the laptop, including as a substitute for cloud tes
   These are test-harness defects, not native deployment observations. Ordinary
   matrix checkouts now obtain full history and explicitly verify the fixed commit;
   extracted PowerShell helpers initialize only required provenance variables
-  from coordinator AST assignments. PR 4 remains open and the review branch
-  remains unchanged until ordinary CI passes.
+  from coordinator AST assignments. This describes the PR 4 checkpoint.
 
 - **Admission correction:** `Test-UacpExecutionAdmission` is a top-level coordinator
   function and runs before evidence creation or ACL changes. Successful admission
@@ -960,8 +981,7 @@ Never run the coordinator on the laptop, including as a substitute for cloud tes
   native snapshot metadata and the pinned-source regression. It keeps normalized
   `/` keys, `.py` scope, newline normalization and SHA-256 hashes. Ubuntu and
   Windows retain changed/removed/new negative checks, and a fresh subprocess
-  refuses Windows-only imports. PR 4 remains open; native acceptance remains
-  blocked.
+  refuses Windows-only imports. Native acceptance was blocked at that checkpoint.
 
 - **Native process/token setup findings:** Run `50699513812` passed dispatch and
   342 fixtures and completed P01 installation/source/preflight evidence. Run
