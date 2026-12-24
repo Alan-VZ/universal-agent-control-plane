@@ -1,0 +1,54 @@
+# Local Beta release checklist
+
+UACP remains in alpha. This proposed first release supports one trusted user,
+one workstation, a local SQLite store and a client launching UACP over stdio.
+The initial target is VS Code on Windows 11. HTTP serving, shared accounts,
+remote administration and generated operations are outside this release.
+Outbound model calls follow the client’s provider and data policies.
+
+## Platform and installation matrix
+
+| Target | Installation | Evidence and support boundary |
+| --- | --- | --- |
+| Windows 11, Python 3.12, VS Code | Install the candidate wheel in a fresh virtual environment. Configure the absolute path to its universal-agent-control-plane executable. | Proposed first supported configuration. Desktop installation and recovery still need verification. |
+| Windows and Ubuntu, Python 3.10, 3.12, 3.13 | Source checkout in an isolated environment with python -m pip install -e ".[dev]" | Development and ordinary CI targets. Hosted Windows testing does not certify Windows 11 Home. |
+| Python 3.11, other Python versions, macOS and other clients | Development evaluation only within package requirements | No release claim until the same installation and recovery checks pass. |
+| Windows service deployment | Dedicated disposable Windows acceptance workflow | Separate deployment gate. Never provision services as part of a stdio smoke test. |
+
+## Local Beta acceptance criteria
+
+Use a clean profile with disposable data. Record the exact revision, artifact
+digest, dependency versions, platform and evidence for each result. A missing,
+blocked or unexplained result leaves the corresponding gate open.
+
+- [ ] All six ordinary CI jobs pass on the integrated candidate. Review skips and verify source pins.
+- [ ] Install the wheel without a source checkout. Start from VS Code over stdio, initialize, enumerate tools and confirm no HTTP listener is needed.
+- [ ] Discover a profile and skill, run a trusted fixture, write and list namespaced state, restart and verify the value. Confirm another namespace remains unchanged.
+- [ ] Reject invalid paths, unknown skills and oversized data without unintended writes. Confirm generated operations stay disabled. Inspect audit output for expected events and accidental disclosure.
+- [ ] Preview configuration, back it up and apply only reviewed changes. Restore prior configuration and SQLite data after an upgrade and uninstall without losing user files.
+- [ ] Verify normal shutdown and interrupted startup. Account for temporary artifacts, preserve necessary failure evidence and leave no unexpected processes.
+
+## Production release decision
+
+- [ ] Repeat the beta checks against the final packaged build. Resolve release-blocking defects and review outstanding security risks and support limits.
+- [ ] Before promoting the Windows review branch to main, require full native acceptance on its exact integrated revision. Require 50 passes, zero failures or blocked assertions, validated evidence and verified cleanup. A diagnostic-only success cannot substitute for normal operation.
+- [ ] Publish the version, checksums, supported configuration, known limitations, recovery procedure and issue-reporting instructions. Record the release decision and retain the previous working build.
+
+## HTTP route audit
+
+Run `python -m pytest -q -s tests/test_http_boundary.py` in the development
+environment. The launcher test intercepts server startup. The route test uses
+in-process requests and replaces REST and documentation handlers with inert
+responses to avoid executing tools. It measures checks before handler dispatch.
+
+| Surface | Observed locally with MCP 2.3.0 and FastAPI 0.141.1 |
+| --- | --- |
+| Supplied launcher | Accepted the default and three loopback names or addresses. Rejected both wildcard addresses, a nonlocal IPv4 address and an external hostname. |
+| /mcp | Local POST ping succeeded. Unexpected Host and Origin were each rejected for POST, GET and DELETE. |
+| 19 REST operations and four documentation routes including HEAD | All 27 method/path pairs reached the stand-in with normal headers, an unexpected Host, and an unexpected Origin tested separately. |
+
+The audit does not exercise a live socket, firewall, browser or external proxy.
+Loopback limits network reachability. It does not authenticate local callers.
+Keep HTTP outside the production scope. Before considering broader use, enforce
+Host and Origin checks across the app, authenticate callers, authorize operations,
+protect transport and test refusal paths.

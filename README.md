@@ -14,9 +14,11 @@ The project has one core goal:
 host's supported mechanism without pretending every host has identical semantics.**
 
 > [!IMPORTANT]
-> This project is an alpha-stage local developer tool. Review generated user-level
-> configuration before using it on a production workstation, and do not expose the HTTP
-> gateway beyond localhost without adding authentication and transport security.
+> UACP is in alpha. Use stdio on a trusted, single-user workstation. Review generated
+> configuration before applying it and run only trusted skills. Keep the optional
+> development HTTP gateway on loopback. Do not publish it through a proxy or tunnel.
+> A client can still use remote models over outbound HTTPS. Review what the client
+> sends to its provider, including tool results. See the [Local Beta release checklist](docs/LOCAL_BETA.md).
 
 ## Architecture map
 
@@ -464,7 +466,7 @@ Status reflects what is in the code today, not what is planned.
 
 | Control | Status | Evidence |
 | --- | --- | --- |
-| localhost-only binding for Streamable HTTP | Implemented | `api.py` binds `127.0.0.1` and rejects non-loopback hosts |
+| Loopback binding for the entire HTTP gateway | Implemented in the supplied launcher | Defaults to `127.0.0.1`. Only that address, `localhost` and `::1` are accepted. Direct ASGI hosting bypasses the launcher. |
 | Path traversal prevention and a configured registry root | Implemented | `Registry._safe_path` rejects paths escaping the root |
 | Allow-listed skill runners | Implemented | runners resolve only through `manifest.yaml` |
 | No dynamic import or shell execution from untrusted skill names | Implemented | client-supplied names are never imported directly |
@@ -473,8 +475,9 @@ Status reflects what is in the code today, not what is planned.
 | Append-only audit records for mutations and skill execution | Implemented | `state.put`, `hook.event`, and `skill.run` rows |
 | Runner source hashing recorded with each execution | Implemented | supplies an audit digest for the loaded source; it does not perform pre-import approval |
 | Resource size limits | Implemented | Legacy skill/state surfaces cap payloads, summaries, and state values at 64 KiB; ToolGateway uses different limits documented in its guide |
-| `Origin` validation and authentication for HTTP connections | Planned | no auth layer exists; localhost binding is the only control |
-| Environment or secret-store credentials | Planned | no credentials are consumed yet |
+| HTTP Host and Origin checks | Partial | The MCP transport rejected unexpected values. REST and documentation routes lack equivalent gateway checks. See the [route audit](docs/LOCAL_BETA.md#http-route-audit). |
+| HTTP authentication and transport encryption | Unsupported by the development launcher | No gateway login or built-in TLS. Keep HTTP local. |
+| Gateway credential storage | Planned | No gateway credential management is provided. |
 | Per-client authorization and least-privilege scopes | Planned | all clients share one permission level |
 | Execution time and concurrency limits | Planned | runners are not yet time-bounded |
 
