@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 from types import FrameType
-from typing import Any, Callable
+from typing import Any, Callable, TextIO
 
 from universal_agent_control_plane import authority_windows as production
 
@@ -47,14 +47,29 @@ class Observer:
         self.lock = threading.Lock()
         self.fired: set[str] = set()
         self.native = production.WindowsSecurity()
+        self.stream: TextIO | None = None
+        self.errors: dict[str, Any] = {}
+
+    def _failure(self, stage: str, exc: Exception) -> None:
+        self.errors.setdefault(stage, {"type": type(exc).__name__, "errno": getattr(exc, "errno", None),
+                                       "winerror": getattr(exc, "winerror", None)})
 
     def record(self, event: str, **fields: Any) -> None:
         case_id = fields.pop("case_id", "")
         line = json.dumps({"event": event, "case_id": case_id, "time": time.monotonic(), "pid": os.getpid(),
                            "thread": threading.get_ident(), **fields}) + "\n"
         with self.lock:
-            with self.output.open("a", encoding="utf-8") as stream:
-                stream.write(line)
+            if self.stream is None or self.errors:
+                return
+            stage = "write"
+            try:
+                if self.stream.write(line) != len(line):
+                    raise OSError("Short controlled trace write")
+                stage = "flush"
+                self.stream.flush()
+            except Exception as exc:
+                # Never replace a listener exception with a trace callback failure.
+                self._failure(stage, exc)
 
     def plan(self) -> dict[str, Any]:
         return json.loads(self.control.read_text(encoding="utf-8-sig"))
@@ -118,14 +133,43 @@ class Observer:
                     self.record("connection_closed", case_id=self.plan().get("case_id", ""),
                                 code_references_unchanged=unchanged)
 
-    def install(self) -> None:
-        # threading hooks cover newly created production listener threads; sys hooks cover this SCM thread.
-        threading.settrace(self.trace)
-        threading.setprofile(self.profile)
-        sys.settrace(self.trace)
-        sys.setprofile(self.profile)
-        self.record("observer_installed", unchanged_code=production.write_frame.__code__ is self.write_code,
-                    remaining_line=self.line)
+    def run(self) -> None:
+        previous = (threading.gettrace(), threading.getprofile(), sys.gettrace(), sys.getprofile())
+        try:
+            # Acquire the file under the service identity, never in a listener callback.
+            try:
+                self.stream = self.output.open("x", encoding="utf-8")
+            except Exception as exc:
+                self._failure("open", exc)
+                raise
+            self.record("observer_installed", unchanged_code=production.write_frame.__code__ is self.write_code,
+                        remaining_line=self.line)
+            if self.errors:
+                raise OSError("Initial controlled trace write failed")
+            threading.settrace(self.trace)
+            threading.setprofile(self.profile)
+            sys.settrace(self.trace)
+            sys.setprofile(self.profile)
+            production._service_host("authority")
+        finally:
+            sys.setprofile(previous[3])
+            sys.settrace(previous[2])
+            threading.setprofile(previous[1])
+            threading.settrace(previous[0])
+            with self.lock:
+                stream, self.stream = self.stream, None
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception as exc:
+                        self._failure("close", exc)
+            # Missing receipts also fail coordinator finalization.
+            try:
+                self.output.with_suffix(".status.json").write_text(json.dumps({
+                    "pid": os.getpid(), "errors": self.errors, "complete": not self.errors,
+                }), encoding="utf-8")
+            except OSError:
+                print("Controlled trace receipt unavailable", file=sys.stderr)
 
 
 def main() -> None:
@@ -137,8 +181,7 @@ def main() -> None:
     if os.name != "nt" or production.INSTALL_ROOT not in Path(__file__).resolve().parents:
         parser.error("Test hosts require the protected disposable Windows deployment")
     if args.role == "authority":
-        Observer(args.control, args.output).install()
-        production._service_host("authority")
+        Observer(args.control, args.output).run()
         return
     if args.role == "authority_sidecar":
         sys.path.insert(0, str(Path(__file__).parent))

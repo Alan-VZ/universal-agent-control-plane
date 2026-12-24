@@ -78,6 +78,143 @@ def test_client_refuses_wrong_identity_and_does_not_retry_readiness_or_open_fail
     native.file.CreateFile.assert_not_called()
 
 
+@pytest.mark.parametrize("failure", ["none", "open", "initial", "write", "flush", "close", "receipt"])
+def test_controlled_trace_single_open_and_shutdown(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    monkeypatch.setattr(native_service_host.production.WindowsSecurity, "__init__", lambda self: None)
+    output = Mock()
+    stream = Mock()
+    stream.write.side_effect = len
+    denial = PermissionError(13, "denied")
+    output.open.side_effect = [denial if failure == "open" else stream, denial]
+    if failure == "initial":
+        stream.write.side_effect = denial
+    if failure == "receipt":
+        output.with_suffix.return_value.write_text.side_effect = denial
+    observer = native_service_host.Observer(Path("unused"), output)
+    hooks = (threading.gettrace(), threading.getprofile(), sys.gettrace(), sys.getprofile())
+
+    def host(role: str) -> None:
+        assert role == "authority"
+        if failure in {"write", "flush", "close"}:
+            getattr(stream, failure).side_effect = denial
+        observer.record("listener_event")
+        if failure != "none":
+            raise RuntimeError("original listener failure")
+
+    dispatch = Mock(side_effect=host)
+    monkeypatch.setattr(native_service_host.production, "_service_host", dispatch)
+    if failure in {"open", "initial"}:
+        with pytest.raises(OSError):
+            observer.run()
+        dispatch.assert_not_called()
+    elif failure == "none":
+        observer.run()
+        assert [json.loads(c.args[0])["event"] for c in stream.write.call_args_list] == [
+            "observer_installed", "listener_event"]
+        assert stream.flush.call_count == 2
+    else:
+        with pytest.raises(RuntimeError, match="original listener failure"):
+            observer.run()
+    assert hooks == (threading.gettrace(), threading.getprofile(), sys.gettrace(), sys.getprofile())
+    output.open.assert_called_once_with("x", encoding="utf-8")
+    assert stream.close.call_count == int(failure != "open")
+    status = json.loads(output.with_suffix.return_value.write_text.call_args.args[0])
+    assert status["pid"] == os.getpid()
+    if failure not in {"none", "receipt"}:
+        assert status["complete"] is False
+        assert status["errors"]["write" if failure == "initial" else failure]["errno"] == 13
+    elif failure == "none":
+        assert status["complete"] is True and status["errors"] == {}
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+def test_controlled_trace_receipt(runtime: str) -> None:
+    if not shutil.which(runtime):
+        pytest.skip("PowerShell unavailable")
+    script = Path(__file__).resolve().parents[2] / "scripts/windows_acceptance/Invoke-UacpWindowsAcceptance.ps1"
+    command = r"""
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:TRACE_SCRIPT, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw $errors[0] }
+$fn = $ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Assert-UacpTraceReceipt'
+}
+. ([scriptblock]::Create($fn.Extent.Text))
+Assert-UacpTraceReceipt ('{"pid":42,"complete":true,"errors":{}}' | ConvertFrom-Json) 42
+foreach ($json in @('{}', '{"pid":43,"complete":true,"errors":{}}',
+    '{"pid":42,"complete":false,"errors":{}}', '{"pid":42,"complete":true,"errors":{"close":{}}}',
+    '{"pid":42,"complete":"true","errors":{}}')) {
+    try { Assert-UacpTraceReceipt ($json | ConvertFrom-Json) 42 }
+    catch { continue }
+    throw "Accepted invalid receipt $json"
+}
+exit 0
+"""
+    subprocess.run([runtime, "-NoProfile", "-NonInteractive", "-Command", command],
+                   env={**os.environ, "TRACE_SCRIPT": str(script)}, check=True, timeout=30)
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+@pytest.mark.parametrize("mode", ["complete", "trace", "acl", "receipt"])
+def test_controlled_trace_artifacts_are_collected_independently(runtime: str, mode: str) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    script = Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance" / "Invoke-UacpWindowsAcceptance.ps1"
+    command = r"""
+$ErrorActionPreference = 'Stop'
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:TRACE_SCRIPT,[ref]$tokens,[ref]$errors)
+foreach ($name in @('Assert-UacpTraceReceipt','Copy-UacpControlledTraceEvidence')) {
+    $fn=@($ast.EndBlock.Statements | Where-Object {
+        $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq $name
+    })
+    if ($fn.Count -ne 1) { throw "Function missing: $name" }
+    . ([scriptblock]::Create($fn[0].Extent.Text))
+}
+$global:aclCalls=0
+function Copy-Item {
+    param($LiteralPath,$Destination,$ErrorAction)
+    if (($env:TRACE_MODE -eq 'trace' -and $Destination -like '*controlled-trace.jsonl') -or
+        ($env:TRACE_MODE -eq 'receipt' -and $Destination -like '*controlled-trace-status.json')) {
+        throw "copy denied for $Destination"
+    }
+}
+function Get-Acl {
+    param($LiteralPath,$ErrorAction)
+    $global:aclCalls++
+    if ($env:TRACE_MODE -eq 'acl') { throw 'descriptor denied' }
+    return [pscustomobject]@{Sddl='O:BAG:SYD:(A;;GA;;;SY)'}
+}
+function Write-UacpJson { param($Path,$Value) }
+function Get-Content {
+    param($LiteralPath,[switch]$Raw,$ErrorAction)
+    return '{"pid":42,"complete":true,"errors":{}}'
+}
+$result=Copy-UacpControlledTraceEvidence -TracePath 'authority\trace.jsonl' `
+    -EvidenceRoot 'evidence' -ExpectedPid 42
+@{result=$result;aclCalls=$global:aclCalls} | ConvertTo-Json -Depth 8 -Compress
+"""
+    encoded = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "TRACE_SCRIPT": str(script), "TRACE_MODE": mode},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads(result.stdout)
+    evidence = receipt["result"]
+    assert receipt["aclCalls"] == 1
+    assert evidence["complete"] is (mode == "complete")
+    assert evidence["trace_retained"] is (mode != "trace")
+    assert evidence["acl_retained"] is (mode != "acl")
+    assert evidence["status_retained"] is (mode != "receipt")
+    if mode != "complete":
+        assert evidence["errors"]
+
+
 def test_readiness_trace_retains_each_exact_wait_and_original_error() -> None:
     native = SimpleNamespace(
         types=SimpleNamespace(error=NativeError),
@@ -551,7 +688,9 @@ Complete-UacpFourCaseExitWitness -Witness $witness -ExpectedPid 42 | ConvertTo-J
 
 
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
-@pytest.mark.parametrize("state", ["confirmed", "unconfirmed", "child_alive", "missing_snapshot"])
+@pytest.mark.parametrize(
+    "state", ["confirmed", "unconfirmed", "child_alive", "missing_snapshot", "trace_incomplete"],
+)
 @pytest.mark.parametrize("diagnostic", [False, True])
 def test_cleanup_retains_owned_resources_without_exit_confirmation(runtime: str, state: str, diagnostic: bool) -> None:
     executable = shutil.which(runtime)
@@ -582,6 +721,9 @@ $Script:Identities=@{authority='service-sid'}
 $Script:Credentials=@{}
 $InitialSubmissionDiagnostic=($env:CASE_STATE -eq 'missing_snapshot')
 $Script:AdmissionPassed=$true; $Script:EvidenceInitialized=$true; $Script:StateRoot='owned-root'
+$Script:ScratchRoot='owned-root'
+$Script:TracePath=if ($env:CASE_STATE -eq 'trace_incomplete') { 'owned-root\authority\trace.jsonl' } else { $null }
+$traceEvidence=@{complete=($env:CASE_STATE -ne 'trace_incomplete');status_path='owned-root\authority\trace.status.json'}
 $initialDiagnostic=@{after_stop=@{retained=$null}}
 $FourCaseReproduction=($env:DIAGNOSTIC -eq 'true'); $witnessPid=42
 $cleanup=@{resources=@();errors=@();service_errors=@();resource_errors=@();processes=@();diagnostic_service_exit=@{pid=42;status='exited';handle_close='closed'}}
@@ -619,10 +761,15 @@ Invoke-CleanupFixture -Confirm:$false
     if state == "confirmed":
         assert sorted(evidence["deleted"]) == ["root", "service:UACPAuthority", "user"]
         assert not evidence["errors"]
-    elif state == "missing_snapshot":
+    elif state in {"missing_snapshot", "trace_incomplete"}:
         assert sorted(evidence["deleted"]) == ["service:UACPAuthority", "user"]
         retained = [item for item in evidence["resources"] if item.get("path") == "owned-root"]
-        assert retained[0]["reason"] == "diagnostic_snapshot_not_retained"
+        expected_reason = (
+            "diagnostic_snapshot_not_retained"
+            if state == "missing_snapshot"
+            else "controlled_trace_evidence_incomplete"
+        )
+        assert retained[0]["reason"] == expected_reason
         assert evidence["errors"]
     else:
         assert evidence["deleted"] == []
