@@ -1,8 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import re
+from pathlib import Path
+
+from jsonschema import validate
 
 from universal_agent_control_plane.server import mcp
+
+
+def test_documented_tool_examples_match_registered_schemas() -> None:
+    reference = Path(__file__).resolve().parents[1] / "docs" / "MCP_TOOLS.md"
+    rows = re.findall(r"^\| `([^\x60]+)` \| `([^\x60]+)` \|", reference.read_text(encoding="utf-8"), re.M)
+    tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
+    assert sorted(name for name, _ in rows) == sorted(tools)
+    for name, arguments in rows:
+        validate(json.loads(arguments), tools[name].input_schema)
 
 
 def _tool_schemas() -> dict[str, dict]:

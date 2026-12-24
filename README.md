@@ -357,6 +357,10 @@ Prompts provide user-selectable templates. They should not be treated as silentl
 
 ### Tools
 
+[MCP tool reference](docs/MCP_TOOLS.md) covers the 19 tools registered on this
+branch, their inputs, effects and examples. The following ten core tools work
+independently of the separate Windows Authority service.
+
 ```text
 registry_search
 registry_validate
@@ -370,10 +374,10 @@ hook_emit
 journal_recent
 ```
 
-Tool schemas must be explicit and validated. Every parameter carries an MCP
-`description`, and every tool declares `readOnlyHint`/`destructiveHint`/
-`idempotentHint`/`openWorldHint` annotations so a client can tell reads from
-writes without parsing prose. `skill_run` dispatches only to allow-listed
+The remaining tools cover local candidate lifecycle and Windows Authority
+requests. Generated activation and execution are disabled. Some newer tools
+lack parameter descriptions or behavior hints. Check the reference before
+calling them. `skill_run` dispatches only to allow-listed
 implementations declared in the registry; it never imports an arbitrary
 module name supplied by a client. `orchestration_route` (formerly
 `orchestrate`) runs the skill independently once per recipient (three times
@@ -587,9 +591,7 @@ The server uses `stdio` by default and exposes:
 - resources: `registry://manifest`, `instructions://effective/{profile}`,
   `skills://catalog`, and `skills://{name}/manifest`
 - prompt: `review_code`
-- tools: `registry_validate`, `registry_resolve`, `registry_search`, `skill_run`,
-  `orchestration_route`, `state_get`, `state_put`, `hook_list`, `hook_emit`, and
-  `journal_recent`
+- tools: [10 core, 6 local lifecycle and 3 Authority tools](docs/MCP_TOOLS.md)
 
 ### HTTP MCP and REST compatibility gateway
 
