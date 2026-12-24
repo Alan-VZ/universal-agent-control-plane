@@ -1175,10 +1175,20 @@ function Copy-UacpInitialSubmissionDiagnostic {
         })
         $result.events = $records.Count
         $events = @($records | ForEach-Object { Get-UacpObjectProperty -Object $_ -Name 'event' })
+        $channels = @($records | ForEach-Object {
+            Get-UacpObjectProperty -Object $_ -Name 'channel' -Default $null
+        } | Where-Object { $null -ne $_ } | Select-Object -Unique)
         $closed = @($records | Where-Object { (Get-UacpObjectProperty -Object $_ -Name 'event') -eq 'diagnostic_closed' })
         if ($events -notcontains 'diagnostic_started') { $result.errors += 'Diagnostic start is missing' }
         if ($events -notcontains 'capture_stopped') { $result.errors += 'Capture stop is unconfirmed' }
         if ($events -notcontains 'shutdown_requested') { $result.errors += 'Shutdown snapshot is missing' }
+        if ($Phase -eq 'after-stop') {
+            foreach ($channel in @('submission', 'reviewer', 'validator')) {
+                if ($channels -notcontains $channel) {
+                    $result.errors += "Diagnostic channel $channel is unconfirmed"
+                }
+            }
+        }
         if ($events -contains 'marker_error') { $result.errors += 'Capture marker could not be inspected' }
         if ($closed.Count -ne 1 -or $events[-1] -ne 'diagnostic_closed') {
             $result.errors += 'Diagnostic termination is unconfirmed'
@@ -2600,23 +2610,7 @@ try {
     }
     $Script:ActiveAssertion = 'P05-consumer'
     Invoke-UacpClientAccessDiagnostic | Out-Null
-    $diagnosticStopError = $null
-    try {
-        $submitted = Invoke-UacpProbe -Role consumer -Plan @{ action = 'submission' }
-    } finally {
-        if ($InitialSubmissionDiagnostic) {
-            try {
-                [System.IO.File]::WriteAllText(
-                    (Join-Path $Script:StateRoot 'authority-initial-submission-diagnostic-stop'), '')
-            } catch {
-                $message = 'Initial submission diagnostic stop marker failed: ' + $_.Exception.Message
-                $diagnosticStopError = $message
-                $Script:Journal.errors += $message
-                Write-Warning $message
-            }
-        }
-    }
-    if ($diagnosticStopError) { throw $diagnosticStopError }
+    $submitted = Invoke-UacpProbe -Role consumer -Plan @{ action = 'submission' }
     if ($InitialSubmissionDiagnostic) {
         [UacpAcceptanceNative]::Configure('UACPAuthority', ('"' + $Script:Python +
             '" -I -B -m universal_agent_control_plane.authority_windows service-host authority'))
@@ -2629,7 +2623,23 @@ try {
     Add-UacpObservation -Id P07-validator -Passed $validatorBound -Proof @{ token = $productionValidatorToken; ipc = $submitted.data; audit = (Get-UacpAdministrativeProbe -Action audit) }
     Add-UacpObservation -Id P05-validator -Passed $validatorBound -Proof @{ token = $productionValidatorToken; ipc = $submitted.data }
     $Script:ActiveAssertion = 'P05-reviewer'
-    $review = Invoke-UacpProbe -Role reviewer -Plan @{ action = 'review'; candidate_id = $candidateId }
+    $diagnosticStopError = $null
+    try {
+        $review = Invoke-UacpProbe -Role reviewer -Plan @{ action = 'review'; candidate_id = $candidateId }
+    } finally {
+        if ($InitialSubmissionDiagnostic) {
+            try {
+                [System.IO.File]::WriteAllText(
+                    (Join-Path $Script:StateRoot 'authority-initial-submission-diagnostic-stop'), '')
+            } catch {
+                $message = 'Authority request diagnostic stop marker failed: ' + $_.Exception.Message
+                $diagnosticStopError = $message
+                $Script:Journal.errors += $message
+                Write-Warning $message
+            }
+        }
+    }
+    if ($diagnosticStopError) { throw $diagnosticStopError }
     Add-UacpObservation -Id P05-reviewer -Passed $true -Proof @{ token = $review.token; ipc = $review.data }
     Add-UacpObservation -Id P08-approve -Passed $true -Proof @{ token = $review.token; ipc = $review.data.approve }
     $Script:ActiveAssertion = 'P08-publish'
@@ -2829,6 +2839,16 @@ finally {
     $cleanup = @{ services = @(); processes = @(); resources = @(); errors = @(); service_errors = @(); process_errors = @(); resource_errors = @() }
     $initialDiagnostic = @{ enabled = [bool]$InitialSubmissionDiagnostic; before_stop = $null; after_stop = $null }
     if ($InitialSubmissionDiagnostic -and $Script:AdmissionPassed -and $Script:EvidenceInitialized) {
+        try {
+            $diagnosticMarker = Join-Path $Script:StateRoot 'authority-initial-submission-diagnostic-stop'
+            if (-not (Test-Path -LiteralPath $diagnosticMarker)) {
+                [System.IO.File]::WriteAllText($diagnosticMarker, '')
+            }
+        } catch {
+            $message = 'Authority request diagnostic fallback stop marker failed: ' + $_.Exception.Message
+            $cleanup.errors += $message; $Script:Journal.errors += $message
+            Write-Warning $message
+        }
         try {
             $initialDiagnostic.before_stop = Copy-UacpInitialSubmissionDiagnostic `
                 -StateRoot $Script:StateRoot -EvidenceRoot $EvidenceRoot -Phase 'before-stop'

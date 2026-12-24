@@ -1734,7 +1734,7 @@ Save-UacpFinalEvidence -Cleanup $cleanup -EvidenceRoot 'evidence' -ReviewedSha (
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
 @pytest.mark.parametrize("mode", [
     "complete", "missing", "empty", "malformed", "partial", "dropped",
-    "marker_error", "truncated", "copy_failure",
+    "marker_error", "channel_missing", "truncated", "copy_failure",
 ])
 def test_initial_submission_snapshot_reports_incomplete_evidence(
     runtime: str, mode: str, tmp_path: Path,
@@ -1748,7 +1748,9 @@ def test_initial_submission_snapshot_reports_incomplete_evidence(
     evidence.mkdir()
     records = [
         {"event": "diagnostic_started"},
-        {"event": "frame_read_started", "connection": 1},
+        {"event": "frame_read_started", "channel": "submission", "connection": 1},
+        {"event": "application_started", "channel": "reviewer", "connection": 1},
+        {"event": "response_write_completed", "channel": "validator", "connection": 1},
         {"event": "capture_stopped"},
         {"event": "shutdown_requested", "threads_truncated": mode == "truncated", "threads": []},
         {"event": "diagnostic_closed", "dropped": 1 if mode == "dropped" else 0},
@@ -1757,6 +1759,8 @@ def test_initial_submission_snapshot_reports_incomplete_evidence(
         records.pop()
     if mode == "marker_error":
         records.insert(-1, {"event": "marker_error", "error": "OSError"})
+    if mode == "channel_missing":
+        records = [item for item in records if item.get("channel") != "reviewer"]
     if mode != "missing":
         (state / "authority-initial-submission-diagnostic.jsonl").write_text(
             "" if mode == "empty" else
@@ -1788,6 +1792,27 @@ Copy-UacpInitialSubmissionDiagnostic -StateRoot $env:STATE_ROOT -EvidenceRoot $e
     assert record["status"] == ("complete" if mode == "complete" else "incomplete")
     assert bool(record["errors"]) is (mode != "complete")
     assert (evidence / "initial-submission-after-stop.jsonl").exists() is (mode not in {"missing", "copy_failure"})
+
+
+def test_authority_request_diagnostic_stops_after_reviewer_not_after_consumer() -> None:
+    coordinator = (
+        Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance"
+        / "Invoke-UacpWindowsAcceptance.ps1"
+    )
+    text = coordinator.read_text(encoding="utf-8")
+    consumer = text.index("$submitted = Invoke-UacpProbe -Role consumer")
+    reviewer = text.index("$review = Invoke-UacpProbe -Role reviewer")
+    marker = text.index(
+        "authority-initial-submission-diagnostic-stop",
+        consumer,
+    )
+    assert consumer < reviewer < marker
+
+    fallback = text.index(
+        "authority-initial-submission-diagnostic-stop",
+        text.index("$initialDiagnostic ="),
+    )
+    assert fallback > marker
 
 
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])

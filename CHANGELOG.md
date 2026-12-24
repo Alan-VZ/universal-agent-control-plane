@@ -94,6 +94,17 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Bound Windows Authority overlapped-I/O cancellation without closing a pipe
+  handle, event, `OVERLAPPED` structure or native buffer while I/O is still
+  pending. Preserve the original timeout/cancellation cause and continue
+  processing the next connection after connection-local deadlines.
+- Contain Authority SQLite request failures as sanitized protocol refusals, so
+  normal transaction rollback occurs without unnecessarily stopping all
+  listener threads. Keep authentication, identity-cleanup and unrelated native
+  integrity failures fatal.
+- Extend the opt-in, payload-free Authority P05 diagnostic across submission,
+  reviewer and Validator stage events, and stop the bounded capture after the
+  reviewer sequence or during failure cleanup.
 - `orchestrate` now executes the target skill independently for each recipient (three
   separate runs for `broadcast`) instead of running it once and relabeling a single
   result for every recipient. The response reports `executions` keyed by recipient plus

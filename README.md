@@ -109,8 +109,9 @@ The optional `windows-service` extra declares pywin32. Use a dedicated project
 environment if needed; no dependency, account or service provisioning occurs at
 startup. Windows CI explicitly installs `[dev,windows-service]`; native
 impersonation fixtures fail rather than skip if pywin32 is missing on Windows.
-The Authority service also supports an opt-in, payload-free initial-submission
-diagnostic; see the [deployment guide](docs/UACP_AUTHORITY_DEPLOYMENT.md).
+The Authority service also supports an opt-in, payload-free P05 stage
+diagnostic for the submission, reviewer and Validator channels; see the
+[deployment guide](docs/UACP_AUTHORITY_DEPLOYMENT.md).
 Read-only preflight is available through
 `python -m universal_agent_control_plane.authority_windows preflight` and refuses
 unprovisioned installations.
@@ -121,9 +122,13 @@ records, and authenticates Authority over IPC. Combined environment/capability
 metadata is limited to 16 KiB of ASCII-escaped UTF-8 JSON. Complete responses
 must fit the 1 MiB frame; oversized responses return a bounded error without
 stopping the listener. Expected peer disconnects and connection deadlines close
-only that connection, including during fallback delivery. Operations and partial
-responses are not retried; completed records are not rolled back. Identity cleanup
-and unexpected service-integrity failures remain fatal.
+only that connection, including during fallback delivery. Overlapped operations
+are cancelled without a blocking completion wait; any resources whose operation
+is still pending remain owned until completion can be observed safely. A
+per-request SQLite failure returns a sanitized refusal without stopping the
+Authority listener or partially committing the transaction. Operations and
+partial responses are not retried; completed records are not rolled back.
+Identity cleanup and unexpected service-integrity failures remain fatal.
 
 Service-backed MCP `authority_*` tools and `/authority/...` REST routes submit
 bytes/request validation/read status through the fixed native endpoint. Ordinary
