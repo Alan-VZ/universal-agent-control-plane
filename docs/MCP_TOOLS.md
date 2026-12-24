@@ -51,7 +51,13 @@ with its originating store. The separate Authority service has its own records.
 | `lifecycle_execute` | `{"candidate_id":"example-id","payload":{}}` | **Disabled.** Generated execution is refused. Do not retry. |
 | `lifecycle_revoke` | `{"candidate_id":"example-id"}` | Revoke an active candidate. Fails if there is no active activation. Check status before retrying. |
 
-Submission accepts a name of 1–128 characters and a nonempty source path.
+**Check before retrying.** Each local submission creates a new candidate ID
+and copies a source directory into quarantine. Each validation submission
+inserts another record. Both tools currently advertise `idempotentHint: true`.
+An automatic retry after a timeout can therefore duplicate work. Retain the
+original receipt and inspect status if you have the candidate ID.
+
+Submission accepts a name of 1–128 characters and a nonempty source directory path.
 Optional fields include `source_revision` (default `local`), `runner_module`,
 `runner_function`, `environment_identity` and `requested_capabilities`.
 Capability requests confer no permissions. For local validation claims use
@@ -84,3 +90,12 @@ parameterized URIs. Read `registry://manifest` for registry definitions,
 for skill summaries and `skills://{name}/manifest` for a skill's documentation.
 Use `prompts/list` to discover `review_code`. Supply `code` and optionally
 `language` (default `text`) to obtain a review prompt. It does not run the code.
+
+## Checking the reference
+
+[Schema tests](../tests/test_server_schema.py) compare the examples with the
+registered input schemas without executing the tools. They also check top-level
+parameter descriptions and the four serialized behavior hints. The test names
+the outstanding lifecycle and Authority fields explicitly. Remove each exception
+when the server publishes that field. This check verifies metadata presence
+and types. Review behavior against the implementation before relying on a hint.
