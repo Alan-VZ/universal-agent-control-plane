@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -151,6 +152,34 @@ class StateStore:
             }
             for row in rows
         ]
+
+    def list_keys(
+        self, namespace: str, prefix: str = "", after: str | None = None, limit: int = 25
+    ) -> dict[str, Any]:
+        """Page through one namespace in binary key order without fetching values."""
+        self._validate_identifier("namespace", namespace)
+        if after is not None:
+            self._validate_identifier("after", after)
+        if len(prefix) > 128 or not 1 <= limit <= 100:
+            raise ValueError("Prefix must be at most 128 characters and limit must be 1–100")
+        with closing(sqlite3.connect(self.database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute(
+                """
+                SELECT key, updated_at, length(CAST(value_json AS BLOB))
+                FROM state
+                WHERE namespace = ? AND key > ? AND instr(key, ?) = 1
+                ORDER BY key LIMIT ?
+                """,
+                (namespace, after or "", prefix, limit + 1),
+            ).fetchall()
+        return {
+            "namespace": namespace,
+            "entries": [
+                {"key": key, "updated_at": stamp, "size_bytes": size}
+                for key, stamp, size in rows[:limit]
+            ],
+            "next_after": rows[limit - 1][0] if len(rows) > limit else None,
+        }
 
     def get(self, namespace: str, key: str) -> Any | None:
         self._validate_identifier("namespace", namespace)

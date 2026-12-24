@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 
+from .config_paths import configured_path
 from .global_install import GlobalInstaller
 
 
@@ -146,7 +146,7 @@ def _run_hook(event: str) -> dict[str, object]:
 def _lifecycle_store(project_root: Path):
     from .component_lifecycle import ComponentLifecycleStore
 
-    data_dir = Path(os.environ.get("UACP_DATA_DIR", project_root / ".data"))
+    data_dir = configured_path("UACP_DATA_DIR", project_root / ".data")
     return ComponentLifecycleStore(data_dir)
 
 

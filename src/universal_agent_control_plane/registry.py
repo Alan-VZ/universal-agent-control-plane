@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from jsonschema import Draft202012Validator, SchemaError
 
 
 class RegistryError(ValueError):
@@ -84,6 +85,56 @@ class Registry:
         if not path.is_file():
             raise RegistryError(f"Unknown skill: {name}")
         return path.read_text(encoding="utf-8")
+
+    @staticmethod
+    def _skill_contract(name: str, contract: Any) -> dict[str, Any]:
+        fields = {"input_schema", "output_schema", "example_payload", "effects"}
+        if not isinstance(contract, dict) or not set(contract) <= fields:
+            raise RegistryError(f"Invalid skill contract fields: {name}")
+        for field in ("input_schema", "output_schema"):
+            if field in contract:
+                schema = contract[field]
+                if not isinstance(schema, dict):
+                    raise RegistryError(f"Expected a schema object for {name}.{field}")
+                try:
+                    Draft202012Validator.check_schema(schema)
+                except SchemaError as exc:
+                    raise RegistryError(f"Invalid schema for {name}.{field}") from exc
+        if "example_payload" in contract and not isinstance(contract["example_payload"], dict):
+            raise RegistryError(f"Expected an example payload object for {name}")
+        if "effects" in contract and not isinstance(contract["effects"], str):
+            raise RegistryError(f"Expected effects text for {name}")
+        return {field: contract.get(field) for field in fields}
+
+    def describe_skill(self, name: str) -> dict[str, Any]:
+        path = self._safe_path(f"skills/{name}/SKILL.md")
+        metadata = self._frontmatter(self.skill_document(name), path)
+        description = metadata.get("description")
+        if metadata.get("name") != name or not isinstance(description, str) or not description.strip():
+            raise RegistryError(f"Invalid skill metadata: {name}")
+        manifest = self.manifest()
+        profiles = manifest.get("profiles", {})
+        runners = manifest.get("runners", {})
+        contracts = manifest.get("skillContracts", {})
+        if not all(isinstance(item, dict) for item in (profiles, runners, contracts)):
+            raise RegistryError("Profiles, runners and skillContracts must be mappings")
+        members = []
+        for profile, config in profiles.items():
+            if not isinstance(profile, str) or not isinstance(config, dict):
+                raise RegistryError("Invalid profile declaration")
+            names = config.get("skills", [])
+            if not isinstance(names, list):
+                raise RegistryError(f"Profile skills must be a list: {profile}")
+            if name in names:
+                members.append(profile)
+        runner = runners.get(name)
+        return {
+            "name": name,
+            "description": description,
+            "runner_registered": isinstance(runner, str) and bool(runner.strip()),
+            "profiles": sorted(members),
+            **self._skill_contract(name, contracts.get(name, {})),
+        }
 
     def prompt_template(self, name: str) -> str:
         if "/" in name or "\\" in name or name in {"", ".", ".."}:
@@ -176,6 +227,13 @@ class Registry:
                 for profile_name in profiles:
                     self.instructions(str(profile_name))
             skill_names = {skill.name for skill in self.skills()}
+            contracts = manifest.get("skillContracts", {})
+            if not isinstance(contracts, dict):
+                raise RegistryError("Manifest skillContracts must be a mapping")
+            for name, contract in contracts.items():
+                if name not in skill_names:
+                    raise RegistryError(f"Contract references unknown skill: {name}")
+                self._skill_contract(name, contract)
             runners = manifest.get("runners", {})
             if not isinstance(runners, dict):
                 errors.append("Manifest runners must be a mapping")

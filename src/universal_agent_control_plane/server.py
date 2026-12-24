@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import logging
-import os
+import sqlite3
+import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -9,22 +12,21 @@ from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import __version__
+from .config_paths import configured_path
 from .execution import SkillExecutor
 from .hooks import HookDispatcher
 from .logging_config import configure_logging
 from .orchestration import AgentTarget, Orchestrator
 from .registry import Registry, RegistryError
 from .storage import StateStore
-from .component_lifecycle import (
-    ComponentLifecycleStore,
-    LifecycleError,
-)
+from .component_lifecycle import ComponentLifecycleStore
 from .authority_models import CandidateBundle
 from .authority_windows import submission_request
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-REGISTRY_ROOT = Path(os.environ.get("UACP_REGISTRY_ROOT", PROJECT_ROOT / "registry"))
-DATA_DIR = Path(os.environ.get("UACP_DATA_DIR", PROJECT_ROOT / ".data"))
+REGISTRY_ROOT = configured_path("UACP_REGISTRY_ROOT", PROJECT_ROOT / "registry")
+DATA_DIR = configured_path("UACP_DATA_DIR", PROJECT_ROOT / ".data")
 
 registry = Registry(REGISTRY_ROOT)
 state = StateStore(DATA_DIR)
@@ -126,6 +128,189 @@ class StatePutResult(BaseModel):
     key: str
 
 
+class StateKey(BaseModel):
+    key: str
+    updated_at: str
+    size_bytes: int
+
+
+class StatePage(BaseModel):
+    namespace: str
+    entries: list[StateKey]
+    next_after: str | None
+
+
+class SkillDescription(BaseModel):
+    name: str
+    description: str
+    runner_registered: bool
+    profiles: list[str]
+    input_schema: dict[str, Any] | None
+    output_schema: dict[str, Any] | None
+    example_payload: dict[str, Any] | None
+    effects: str | None
+
+
+class VersionResult(BaseModel):
+    package_version: str
+    python_version: str
+    server_file_sha256_at_start: str | None
+
+
+class HealthResult(BaseModel):
+    status: str
+    registry_valid: bool
+    state_readable: bool
+    lifecycle_readable: bool
+    authority: str
+
+
+class CapabilityResult(BaseModel):
+    registered_tools: list[str]
+    disabled_tools: list[str]
+    requires_authority: list[str]
+    authority: str
+
+
+class ProfilePage(BaseModel):
+    profiles: list[str]
+    total: int
+    next_offset: int | None
+
+
+READ_ONLY = ToolAnnotations(
+    read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def state_list(
+    namespace: Annotated[str, Field(min_length=1, max_length=128, description="Exact namespace to inspect.")],
+    prefix: Annotated[
+        str, Field(max_length=128, description="Literal case-sensitive key prefix, no wildcards.")
+    ] = "",
+    after: Annotated[
+        str | None,
+        Field(
+            min_length=1,
+            max_length=128,
+            description="Previous page's next_after key, excluded from this page.",
+        ),
+    ] = None,
+    limit: Annotated[
+        int, Field(ge=1, le=100, description="Maximum metadata rows per page, default 25.")
+    ] = 25,
+) -> StatePage:
+    """List key names, UTC update times and serialized JSON byte counts in one namespace.
+
+    Reuse the same namespace and prefix with next_after until it is null. Pages
+    reflect live state. Use state_get for values. Namespaces organize data and
+    do not enforce authorization. No writes or cross-namespace inventory.
+    """
+    return StatePage.model_validate(state.list_keys(namespace, prefix, after, limit))
+
+
+@mcp.tool(annotations=READ_ONLY)
+def skill_describe(
+    skill_name: Annotated[str, Field(min_length=1, description="Exact skill name from skills://catalog.")],
+) -> SkillDescription:
+    """Inspect a skill's declared payload, result, example, effects and profile membership.
+
+    Use before skill_run or orchestration_route. Missing contract fields are null.
+    Registration does not prove readiness or safety. No runner is imported or run.
+    Unknown names fail. Read skills://{name}/manifest for full instructions.
+    """
+    return SkillDescription.model_validate(registry.describe_skill(skill_name))
+
+
+try:
+    _SERVER_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+except OSError:
+    _SERVER_DIGEST = None
+
+
+@mcp.tool(annotations=READ_ONLY)
+def system_version() -> VersionResult:
+    """Identify this running MCP server before comparing installations.
+
+    Returns package and Python versions plus the server.py SHA-256 observed at
+    startup, or null if unreadable. This is not a Git revision or an update check.
+    """
+    return VersionResult(
+        package_version=__version__,
+        python_version=sys.version.split()[0],
+        server_file_sha256_at_start=_SERVER_DIGEST,
+    )
+
+
+def _readable(database: Path, query: str) -> bool:
+    try:
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
+            db.execute(query).fetchone()
+        return True
+    except (OSError, sqlite3.Error):
+        return False
+
+
+@mcp.tool(annotations=READ_ONLY)
+def system_health() -> HealthResult:
+    """Check registry validation and local database readability without returning stored data.
+
+    A degraded result identifies failed checks. Use registry_validate for details.
+    Does not test writes, launch skills, repair files or contact the Authority.
+    """
+    try:
+        valid = bool(registry.validate()["valid"])
+    except (ValueError, TypeError, OSError, UnicodeError):
+        valid = False
+    shared = _readable(state.database, "SELECT namespace, key FROM state LIMIT 1")
+    local = _readable(lifecycle.database, "SELECT id FROM candidates LIMIT 1")
+    return HealthResult(
+        status="healthy" if valid and shared and local else "degraded",
+        registry_valid=valid,
+        state_readable=shared,
+        lifecycle_readable=local,
+        authority="not_checked",
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def system_capabilities() -> CapabilityResult:
+    """List registered tool names, disabled operations and Authority dependencies.
+
+    Use before planning a task. Registration does not imply permission or
+    service availability. No tool is invoked and no external service is probed.
+    """
+    names = sorted(tool.name for tool in await mcp.list_tools())
+    return CapabilityResult(
+        registered_tools=names,
+        disabled_tools=[name for name in names if name in {"lifecycle_activate", "lifecycle_execute"}],
+        requires_authority=[name for name in names if name.startswith("authority_")],
+        authority="not_checked",
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def registry_list_profiles(
+    query: Annotated[str, Field(max_length=128, description="Case-insensitive name substring. Empty matches all.")] = "",
+    offset: Annotated[int, Field(ge=0, description="Zero-based index in the sorted matching names.")] = 0,
+    limit: Annotated[int, Field(ge=1, le=100, description="Maximum names to return per page, from 1 to 100.")] = 25,
+) -> ProfilePage:
+    """Discover configured profile names before calling registry_resolve.
+
+    Returns matching names, total matches and next_offset (null on the last page).
+    This reads the manifest only. It does not track sessions or validate contents.
+    """
+    profiles = registry.manifest().get("profiles")
+    if not isinstance(profiles, dict) or not all(isinstance(k, str) and k.strip() for k in profiles):
+        raise RegistryError("Expected a mapping of named profiles")
+    needle = query.casefold()
+    names = sorted(k for k in profiles if needle in k.casefold())
+    end = offset + limit
+    return ProfilePage(profiles=names[offset:end], total=len(names),
+                       next_offset=end if end < len(names) else None)
+
+
 @mcp.resource("registry://manifest")
 def registry_manifest() -> dict[str, Any]:
     """Return the canonical registry manifest."""
@@ -198,8 +383,8 @@ def registry_resolve(
         Field(
             description=(
                 "Name of a profile declared under the `profiles:` key in the "
-                "registry manifest, e.g. \"default\". Run `registry_validate` "
-                "or `registry_search` first if you are unsure which profiles "
+                "registry manifest, e.g. \"default\". Run `registry_list_profiles` "
+                "first if you are unsure which profiles "
                 "exist."
             )
         ),
@@ -303,8 +488,8 @@ def skill_run(
             description=(
                 "JSON object of arguments passed through to the skill's "
                 "runner function. The accepted fields are defined by each "
-                "skill's own SKILL.md document, not by this tool; consult "
-                "that document (via the `skills://{name}/manifest` "
+                "skill. Call skill_describe for its declared schema or consult "
+                "SKILL.md (via the `skills://{name}/manifest` "
                 "resource) for the expected shape. Must be a JSON object, "
                 "not a list or scalar."
             )
@@ -568,7 +753,7 @@ def state_get(
     annotations=ToolAnnotations(
         read_only_hint=False,
         destructive_hint=True,
-        idempotent_hint=True,
+        idempotent_hint=False,
         open_world_hint=False,
     )
 )
@@ -629,20 +814,51 @@ def state_put(
     annotations=ToolAnnotations(
         read_only_hint=False,
         destructive_hint=False,
-        idempotent_hint=True,
+        idempotent_hint=False,
         open_world_hint=False,
     )
 )
 def lifecycle_submit_candidate(
-    name: Annotated[str, Field(min_length=1, max_length=128)],
-    source_path: Annotated[str, Field(min_length=1)],
-    source_revision: Annotated[str, Field(min_length=1)] = "local",
-    runner_module: Annotated[str | None, Field()] = None,
-    runner_function: Annotated[str | None, Field()] = None,
-    environment_identity: Annotated[dict[str, Any], Field()] = {},
-    requested_capabilities: Annotated[dict[str, Any], Field()] = {},
+    name: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=128,
+            description="Display name of the local runner candidate (1-128 characters).",
+        ),
+    ],
+    source_path: Annotated[
+        str,
+        Field(
+            min_length=1,
+            description="Existing directory on the server to copy into quarantine. Use a dedicated source folder.",
+        ),
+    ],
+    source_revision: Annotated[
+        str,
+        Field(
+            min_length=1,
+            description="Source revision label for tracking. Defaults to local and does not prove provenance.",
+        ),
+    ] = "local",
+    runner_module: Annotated[
+        str | None, Field(description="Optional proposed Python module name. Submission does not import it.")
+    ] = None,
+    runner_function: Annotated[
+        str | None, Field(description="Optional proposed entry point within the runner module.")
+    ] = None,
+    environment_identity: Annotated[
+        dict[str, Any], Field(description="JSON metadata describing the proposed runtime environment.")
+    ] = {},
+    requested_capabilities: Annotated[
+        dict[str, Any],
+        Field(description="JSON description of requested capabilities. Does not grant permissions."),
+    ] = {},
 ) -> dict[str, Any]:
-    """Submit a runner candidate to UACP quarantine."""
+    """Copy a local runner directory into quarantine and return its candidate record.
+
+    Each call creates a new ID. Avoid blind retries. Use lifecycle_status for
+    existing records or authority_submit_candidate for service-owned review."""
     candidate = lifecycle.create_candidate(
         name=name,
         component_type="runner",
@@ -660,19 +876,29 @@ def lifecycle_submit_candidate(
     annotations=ToolAnnotations(
         read_only_hint=False,
         destructive_hint=False,
-        idempotent_hint=True,
+        idempotent_hint=False,
         open_world_hint=False,
     )
 )
 def lifecycle_record_validation(
-    candidate_id: Annotated[str, Field(min_length=1)],
+    candidate_id: Annotated[
+        str, Field(min_length=1, description="Local candidate ID returned by lifecycle_submit_candidate.")
+    ],
     status: Annotated[
         str,
         Field(description="Unverified claim: Passed, Failed, Incomplete, Not run, or Not applicable"),
     ],
-    evidence: Annotated[dict[str, Any], Field()] = {},
+    evidence: Annotated[
+        dict[str, Any],
+        Field(
+            description="JSON supporting the caller claim. This is unverified and cannot authorize activation."
+        ),
+    ] = {},
 ) -> dict[str, Any]:
-    """Submit unverified evidence; the report remains Incomplete and ineligible."""
+    """Record an unverified claim for a local candidate and return its report.
+
+    Each submission adds a record. Even a claimed pass remains Incomplete and
+    ineligible. Use authority_request_validation for service-generated evidence."""
     return lifecycle.store_validation(candidate_id, status, evidence)
 
 
@@ -685,9 +911,13 @@ def lifecycle_record_validation(
     )
 )
 def lifecycle_status(
-    candidate_id: Annotated[str, Field(min_length=1)],
+    candidate_id: Annotated[
+        str, Field(min_length=1, description="Local candidate ID returned by lifecycle_submit_candidate.")
+    ],
 ) -> dict[str, Any]:
-    """Read candidate, report, approval and activation status."""
+    """Read the local candidate, report, approval and activation status without changes.
+
+    Unknown IDs fail. For service-owned candidates use authority_status."""
     return lifecycle.status(candidate_id)
 
 
@@ -700,7 +930,9 @@ def lifecycle_status(
     )
 )
 def lifecycle_activate(
-    candidate_id: Annotated[str, Field(min_length=1)],
+    candidate_id: Annotated[
+        str, Field(min_length=1, description="Local candidate ID returned by lifecycle_submit_candidate.")
+    ],
 ) -> dict[str, Any]:
     """Disabled: generated publication and activation are unconditionally refused."""
     return lifecycle.publish(candidate_id, lifecycle.restriction_verifier).to_dict()
@@ -715,8 +947,15 @@ def lifecycle_activate(
     )
 )
 def lifecycle_execute(
-    candidate_id: Annotated[str, Field(min_length=1)],
-    payload: Annotated[dict[str, Any], Field()],
+    candidate_id: Annotated[
+        str, Field(min_length=1, description="Local candidate ID returned by lifecycle_submit_candidate.")
+    ],
+    payload: Annotated[
+        dict[str, Any],
+        Field(
+            description="Proposed JSON input. Generated execution is disabled and this input will not run."
+        ),
+    ],
 ) -> dict[str, Any]:
     """Disabled: generated execution is unconditionally refused."""
     return lifecycle.execute(candidate_id, payload)
@@ -726,32 +965,86 @@ def lifecycle_execute(
     annotations=ToolAnnotations(
         read_only_hint=False,
         destructive_hint=True,
-        idempotent_hint=True,
+        idempotent_hint=False,
         open_world_hint=False,
     )
 )
 def lifecycle_revoke(
-    candidate_id: Annotated[str, Field(min_length=1)],
+    candidate_id: Annotated[
+        str, Field(min_length=1, description="Local candidate ID returned by lifecycle_submit_candidate.")
+    ],
 ) -> dict[str, Any]:
-    """Revoke an active lifecycle candidate."""
+    """Revoke an existing local activation and return its revocation record.
+
+    This changes local state. Check lifecycle_status first. A missing or
+    already revoked activation fails, so verify status before retrying."""
     return lifecycle.revoke(candidate_id)
 
 
-@mcp.tool()
-def authority_submit_candidate(candidate: CandidateBundle) -> dict[str, Any]:
-    """Submit bounded file bytes to the separately installed authority service."""
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
+    )
+)
+def authority_submit_candidate(
+    candidate: Annotated[
+        CandidateBundle,
+        Field(
+            description="Bounded inventory with name, source_revision and relative files containing Base64 bytes."
+        ),
+    ],
+) -> dict[str, Any]:
+    """Submit a bundle to the separately installed Windows Authority for review.
+
+    Requires submission access. Retain the service candidate ID from the reply.
+    Check status before retrying. For local directories use lifecycle_submit_candidate.
+    """
     return submission_request({"operation": "submit", "candidate": candidate.model_dump(mode="json")})
 
 
-@mcp.tool()
-def authority_request_validation(candidate_id: str) -> dict[str, Any]:
-    """Request service-generated static evidence; does not accept caller passing claims."""
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
+    )
+)
+def authority_request_validation(
+    candidate_id: Annotated[
+        str,
+        Field(description="Service candidate ID from authority_submit_candidate, not a local lifecycle ID."),
+    ],
+) -> dict[str, Any]:
+    """Request a static validation job from the installed Windows Authority.
+
+    Requires submission access. The reply acknowledges the request. Check
+    authority_status for results before retrying. Caller verdicts are not accepted.
+    """
     return submission_request({"operation": "validate", "candidate_id": candidate_id})
 
 
-@mcp.tool()
-def authority_status(candidate_id: str) -> dict[str, Any]:
-    """Inspect service-owned evidence; never creates approval or activation authority."""
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
+    )
+)
+def authority_status(
+    candidate_id: Annotated[
+        str, Field(description="Service candidate ID returned by authority_submit_candidate.")
+    ],
+) -> dict[str, Any]:
+    """Read service-owned evidence from the installed Windows Authority.
+
+    Requires submission access. Returns the service reply without authorizing
+    activation. For a local quarantine record use lifecycle_status.
+    """
     return submission_request({"operation": "status", "candidate_id": candidate_id})
 
 

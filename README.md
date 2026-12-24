@@ -24,17 +24,27 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT" /></a>
 </p>
 
-An open-source control plane for sharing instructions, Agent Skills, prompts, tools, and optional state across AI agents in VS Code and other MCP-compatible hosts.
+## Executive summary
 
-The project has one core goal:
+Universal Agent Control Plane (UACP) gives developers one place to maintain
+instructions, skills and prompts for multiple AI assistants. For example, a team
+can update its code review checklist once and make it available to agents in
+VS Code and other compatible tools. Each host controls how it uses that guidance.
 
-**Author reusable agent guidance once, validate it once, and deliver it through each
-host's supported mechanism without pretending every host has identical semantics.**
+UACP validates the shared registry and exposes tools through the Model Context
+Protocol (MCP). Agents can discover skills and save selected state in a local
+SQLite database for later sessions. You choose which skills to trust and run.
+
+[Try it in Glama](docs/GLAMA_INSPECTOR.md) · [Run locally](#local-launch) ·
+[Browse tools](docs/MCP_TOOLS.md) · [See the architecture](#architecture-map) ·
+[Review security](#security-baseline)
 
 > [!IMPORTANT]
-> This project is an alpha-stage local developer tool. Review generated user-level
-> configuration before using it on a production workstation, and do not expose the HTTP
-> gateway beyond localhost without adding authentication and transport security.
+> UACP is in alpha. Use stdio on a trusted, single-user workstation. Review generated
+> configuration before applying it and run only trusted skills. Keep the optional
+> development HTTP gateway on loopback. Do not publish it through a proxy or tunnel.
+> A client can still use remote models over outbound HTTPS. Review what the client
+> sends to its provider, including tool results. See the [Local Beta release checklist](docs/LOCAL_BETA.md).
 
 ## Architecture map
 
@@ -375,6 +385,10 @@ Prompts provide user-selectable templates. They should not be treated as silentl
 
 ### Tools
 
+[MCP tool reference](docs/MCP_TOOLS.md) covers the 25 tools registered on this
+branch, their inputs, effects and examples. The following ten core tools work
+independently of the separate Windows Authority service.
+
 ```text
 registry_search
 registry_validate
@@ -388,10 +402,15 @@ hook_emit
 journal_recent
 ```
 
-Tool schemas must be explicit and validated. Every parameter carries an MCP
-`description`, and every tool declares `readOnlyHint`/`destructiveHint`/
-`idempotentHint`/`openWorldHint` annotations so a client can tell reads from
-writes without parsing prose. `skill_run` dispatches only to allow-listed
+For a first connection, call `system_version`, `system_health` and
+`system_capabilities` with empty arguments. Use `registry_list_profiles`
+to discover names for `registry_resolve`. Call `skill_describe` before executing a
+skill and `state_list` to page through key metadata in one known namespace.
+These checks do not contact the
+Windows Authority. The remaining tools cover local candidate lifecycle and
+Authority requests. Generated activation and execution are disabled.
+
+`skill_run` dispatches only to allow-listed
 implementations declared in the registry; it never imports an arbitrary
 module name supplied by a client. `orchestration_route` (formerly
 `orchestrate`) runs the skill independently once per recipient (three times
@@ -473,7 +492,7 @@ Status reflects what is in the code today, not what is planned.
 
 | Control | Status | Evidence |
 | --- | --- | --- |
-| localhost-only binding for Streamable HTTP | Implemented | `api.py` binds `127.0.0.1` and rejects non-loopback hosts |
+| Loopback binding for the entire HTTP gateway | Implemented in the supplied launcher | Defaults to `127.0.0.1`. Only that address, `localhost` and `::1` are accepted. Direct ASGI hosting bypasses the launcher. |
 | Path traversal prevention and a configured registry root | Implemented | `Registry._safe_path` rejects paths escaping the root |
 | Allow-listed skill runners | Implemented | runners resolve only through `manifest.yaml` |
 | No dynamic import or shell execution from untrusted skill names | Implemented | client-supplied names are never imported directly |
@@ -482,8 +501,9 @@ Status reflects what is in the code today, not what is planned.
 | Append-only audit records for mutations and skill execution | Implemented | `state.put`, `hook.event`, and `skill.run` rows |
 | Runner source hashing recorded with each execution | Implemented | supplies an audit digest for the loaded source; it does not perform pre-import approval |
 | Resource size limits | Implemented | Legacy skill/state surfaces cap payloads, summaries, and state values at 64 KiB; ToolGateway uses different limits documented in its guide |
-| `Origin` validation and authentication for HTTP connections | Planned | no auth layer exists; localhost binding is the only control |
-| Environment or secret-store credentials | Planned | no credentials are consumed yet |
+| HTTP Host and Origin checks | Partial | The MCP transport rejected unexpected values. REST and documentation routes lack equivalent gateway checks. See the [route audit](docs/LOCAL_BETA.md#http-route-audit). |
+| HTTP authentication and transport encryption | Unsupported by the development launcher | No gateway login or built-in TLS. Keep HTTP local. |
+| Gateway credential storage | Planned | No gateway credential management is provided. |
 | Per-client authorization and least-privilege scopes | Planned | all clients share one permission level |
 | Execution time and concurrency limits | Planned | runners are not yet time-bounded |
 
@@ -562,6 +582,24 @@ Install this project first so the local UACP entry can start:
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
+### Optional environment variables
+
+For a source checkout or editable installation, both paths default to folders
+under the project root. Omit both for the first run. Empty or whitespace-only
+values also select the defaults in this revision. Earlier builds can interpret
+empty values as the working directory. Use absolute paths for overrides.
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `UACP_DATA_DIR` | No | `<project>/.data` | Writable local storage for SQLite state, audit records and logs |
+| `UACP_REGISTRY_ROOT` | No | `<project>/registry` | Registry folder containing manifest.yaml, instructions, prompts and skills |
+
+Restart UACP after changes. Changing the data location does not migrate existing
+state. A packaged or hosted installation needs an available registry and a
+writable data directory. See the [Glama Inspector quick start](docs/GLAMA_INSPECTOR.md).
+
+### Local launch
+
 The root launcher keeps local use simple:
 
 ```powershell
@@ -605,9 +643,7 @@ The server uses `stdio` by default and exposes:
 - resources: `registry://manifest`, `instructions://effective/{profile}`,
   `skills://catalog`, and `skills://{name}/manifest`
 - prompt: `review_code`
-- tools: `registry_validate`, `registry_resolve`, `registry_search`, `skill_run`,
-  `orchestration_route`, `state_get`, `state_put`, `hook_list`, `hook_emit`, and
-  `journal_recent`
+- tools: [10 core, 6 discovery, 6 local lifecycle and 3 Authority tools](docs/MCP_TOOLS.md)
 
 ### HTTP MCP and REST compatibility gateway
 

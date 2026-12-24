@@ -12,6 +12,27 @@ profiles:
 runners:
   example-skill: universal_agent_control_plane.runners.greeting:run
 
+skillContracts:
+  example-skill:
+    input_schema:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Optional nonblank name to greet.
+          minLength: 1
+          maxLength: 100
+          pattern: '\S'
+          default: agent
+    output_schema:
+      type: object
+      required: [skill, result]
+      properties:
+        skill: {const: example-skill}
+        result: {type: string}
+    example_payload: {name: Alan}
+    effects: Returns a greeting. UACP audits skill execution.
+
 hooks:
   # Session-level events ignore sub-agents so a summarized session can never
   # trigger agents that summarize themselves.
