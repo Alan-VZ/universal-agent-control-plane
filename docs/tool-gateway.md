@@ -28,6 +28,12 @@ ToolSpec registration is trusted host code, not a model-supplied module path. Ea
 
 64 KiB argument and 1 MiB output limits; maximum 16 active in-process handlers per process, one call per ToolSpec instance unless configured otherwise. Deadlines are configurable up to 300 seconds. Timed-out Python handlers may still run; the record reports that uncertainty and their capacity remains occupied until return. No automatic write retries, hidden fallback, process sandbox or guaranteed rollback is provided. The MCP transport's annotations communicate declared behavior, not authorization enforcement by themselves. Permissions belong to the host/tool implementation.
 
+These limits apply to ToolGateway handlers. They are distinct from legacy
+SkillExecutor/state limits and the separate planned worker protocol described in
+[UACP Component Lifecycle](UACP_COMPONENT_LIFECYCLE.md). Independent applications
+should consume the same policy through [UACP Umbilical](UACP_UMBILICAL.md); Agent
+Playpen is one integration, not the shared contract.
+
 Records persist to an optional dedicated SQLite table using parameterized queries and WAL. Memory/history windows are bounded; disk retention is manual. Replay requires explicit replay_safe, unchanged contract version and non-redacted recorded arguments. It creates a new linked execution. Do not mark live network reads, mutable files or writes replay-safe merely because they usually succeed.
 
 MCP structuredContent contains the common execution envelope, with a compatible JSON text content block and isError on failure. Its outputSchema describes the envelope; tool-specific output validation happens inside the gateway before reporting success. Local and MCP clients share the same execution implementation.
