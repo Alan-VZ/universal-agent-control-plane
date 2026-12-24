@@ -9,6 +9,9 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Retain one controlled Windows Authority trace stream across listener callbacks.
+  Verify its shutdown receipt and preserve trace evidence after the stop attempt.
+
 - Configure the P06 fake endpoint's exact consumer process/token query grants
   under its owned `other` identity, after descriptor readback and before
   readiness, without coordinator access to the fixture token DACL.

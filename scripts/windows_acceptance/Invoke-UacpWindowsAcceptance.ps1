@@ -36,6 +36,7 @@ $Script:ProductionPassed = $false
 $Script:ForcedTermination = $false
 $Script:SourceBefore = $null
 $Script:TracePath = $null
+$Script:TraceOwnerPid = 0
 $Script:EvidenceInitialized = $false
 $Script:AdmissionPassed = $false
 $Script:EvidenceInitializationError = $null
@@ -1795,6 +1796,16 @@ function Get-UacpObjectProperty {
     return $property.Value
 }
 
+function Assert-UacpTraceReceipt {
+    <#.SYNOPSIS Requires the controlled Authority's successful trace shutdown. #>
+    param([object]$Receipt, [long]$ExpectedPid)
+    if ($ExpectedPid -le 0 -or ($Receipt.pid -isnot [long] -and $Receipt.pid -isnot [int]) -or
+        $Receipt.pid -ne $ExpectedPid -or $Receipt.complete -isnot [bool] -or -not $Receipt.complete -or
+        $Receipt.errors -isnot [PSCustomObject] -or @($Receipt.errors.PSObject.Properties).Count -ne 0) {
+        throw 'Incomplete or mismatched controlled trace receipt'
+    }
+}
+
 function Wait-UacpFakeEndpointReady {
     <#.SYNOPSIS Waits for owned fake-endpoint setup and retains a failure receipt. #>
     [CmdletBinding()]
@@ -2721,9 +2732,9 @@ try {
     [UacpAcceptanceNative]::Configure('UACPAuthority', ('"' + $Script:Python + '" -I -B "' + (Join-Path $Script:HelperRoot 'native_service_host.py') + '" authority --control "' + $Script:AuthorityControl + '" --output "' + $Script:TracePath + '"'))
     [UacpAcceptanceNative]::Configure('UACPValidator', ('"' + $Script:Python + '" -I -B "' + (Join-Path $Script:HelperRoot 'native_service_host.py') + '" validator --control "' + $validatorControl + '" --output "' + $validatorOutput + '"'))
     Write-UacpJson -Path $validatorControl -Value @{ case_id = 'idle' }
-    Start-UacpService -Name UACPAuthority | Out-Null
-    Start-UacpService -Name UACPValidator | Out-Null
     $Script:ActiveAssertion = 'N03-challenge-replay'
+    $Script:TraceOwnerPid = (Start-UacpService -Name UACPAuthority).pid
+    Start-UacpService -Name UACPValidator | Out-Null
     $binding = Invoke-UacpProbe -Role reviewer -Plan @{ action = 'review'; candidate_id = $candidateId }
     Add-UacpObservation -Id N03-challenge-replay -Passed $true -Proof @{ token = $binding.token; ipc = $binding.data; audit = (Get-UacpAdministrativeProbe -Action audit) }
     $Script:ActiveAssertion = 'N03-evidence-binding'
@@ -2801,13 +2812,6 @@ finally {
             Write-Warning $message
         }
     }
-    if ($Script:TracePath -and (Test-Path -LiteralPath $Script:TracePath)) {
-        try { Copy-Item -LiteralPath $Script:TracePath -Destination (Join-Path $EvidenceRoot 'controlled-trace.jsonl') -ErrorAction Stop }
-        catch {
-            $message = 'Final trace retention failed: ' + $_.Exception.Message
-            $Script:Journal.errors += $message; $cleanup.errors += $message; Write-Warning $message
-        }
-    }
     foreach ($gate in $Script:Events) {
         try { $gate.Signal() }
         catch { $cleanup.process_errors += $_.Exception.Message; $cleanup.errors += $_.Exception.Message; Write-Warning $_.Exception.Message }
@@ -2835,6 +2839,28 @@ finally {
                 $message = 'Sidecar fixture evidence retention failed: ' + $_.Exception.Message
                 $cleanup.errors += $message; $Script:Journal.errors += $message; Write-Warning $message
             }
+        }
+    }
+    if ($Script:TracePath) {
+        # Read the final stream and its independent close receipt after service shutdown.
+        try {
+            Copy-Item -LiteralPath $Script:TracePath -Destination (Join-Path $EvidenceRoot 'controlled-trace.jsonl') -ErrorAction Stop
+            $traceAcl = Get-Acl -LiteralPath $Script:TracePath -ErrorAction Stop
+            Write-UacpJson -Path (Join-Path $EvidenceRoot 'controlled-trace-acl.json') -Value @{
+                phase = 'after-stop-attempt'; sddl = $traceAcl.Sddl
+            }
+        } catch {
+            $message = 'Final trace retention failed: ' + $_.Exception.Message
+            $Script:Journal.errors += $message; $cleanup.errors += $message; Write-Warning $message
+        }
+        try {
+            $receiptPath = Join-Path $EvidenceRoot 'controlled-trace-status.json'
+            Copy-Item -LiteralPath ([IO.Path]::ChangeExtension($Script:TracePath, 'status.json')) -Destination $receiptPath -ErrorAction Stop
+            $receipt = Get-Content -LiteralPath $receiptPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            Assert-UacpTraceReceipt -Receipt $receipt -ExpectedPid $Script:TraceOwnerPid
+        } catch {
+            $message = 'Controlled trace finalization failed: ' + $_.Exception.Message
+            $Script:Journal.errors += $message; $cleanup.errors += $message; Write-Warning $message
         }
     }
     if ($InitialSubmissionDiagnostic -and $Script:AdmissionPassed -and $Script:EvidenceInitialized) {

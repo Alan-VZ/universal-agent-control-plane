@@ -2,7 +2,20 @@
 
 ## Status
 
-The most recent full native attempt,
+[Run 51472473599](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51472473599)
+passed 41 checks, including P06. N03 challenge replay failed when the controlled
+observer reopened its trace. Eight checks were blocked. The precise reason for
+the denial remains unknown.
+
+The test Authority now creates one exclusive new trace file before installing
+hooks, serializes writes and flushes each line for live gate readers. After
+the stop attempt the coordinator retains `controlled-trace.jsonl`, the observed
+file descriptor in `controlled-trace-acl.json` and a PID-bound
+`controlled-trace-status.json` receipt. A missing or failed receipt prevents
+acceptance. The descriptor describes the file at collection time only.
+This change still needs native validation.
+
+An earlier attempt,
 [run 51226502985](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51226502985),
 failed while waiting for the initial consumer response; cleanup did not complete.
 It did confirm configured-client pipe access and the intended pipe permission

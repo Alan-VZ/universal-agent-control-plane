@@ -78,6 +78,84 @@ def test_client_refuses_wrong_identity_and_does_not_retry_readiness_or_open_fail
     native.file.CreateFile.assert_not_called()
 
 
+@pytest.mark.parametrize("failure", ["none", "open", "initial", "write", "flush", "close", "receipt"])
+def test_controlled_trace_single_open_and_shutdown(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    monkeypatch.setattr(native_service_host.production.WindowsSecurity, "__init__", lambda self: None)
+    output = Mock()
+    stream = Mock()
+    stream.write.side_effect = len
+    denial = PermissionError(13, "denied")
+    output.open.side_effect = [denial if failure == "open" else stream, denial]
+    if failure == "initial":
+        stream.write.side_effect = denial
+    if failure == "receipt":
+        output.with_suffix.return_value.write_text.side_effect = denial
+    observer = native_service_host.Observer(Path("unused"), output)
+    hooks = (threading.gettrace(), threading.getprofile(), sys.gettrace(), sys.getprofile())
+
+    def host(role: str) -> None:
+        assert role == "authority"
+        if failure in {"write", "flush", "close"}:
+            getattr(stream, failure).side_effect = denial
+        observer.record("listener_event")
+        if failure != "none":
+            raise RuntimeError("original listener failure")
+
+    dispatch = Mock(side_effect=host)
+    monkeypatch.setattr(native_service_host.production, "_service_host", dispatch)
+    if failure in {"open", "initial"}:
+        with pytest.raises(OSError):
+            observer.run()
+        dispatch.assert_not_called()
+    elif failure == "none":
+        observer.run()
+        assert [json.loads(c.args[0])["event"] for c in stream.write.call_args_list] == [
+            "observer_installed", "listener_event"]
+        assert stream.flush.call_count == 2
+    else:
+        with pytest.raises(RuntimeError, match="original listener failure"):
+            observer.run()
+    assert hooks == (threading.gettrace(), threading.getprofile(), sys.gettrace(), sys.getprofile())
+    output.open.assert_called_once_with("x", encoding="utf-8")
+    assert stream.close.call_count == int(failure != "open")
+    status = json.loads(output.with_suffix.return_value.write_text.call_args.args[0])
+    assert status["pid"] == os.getpid()
+    if failure not in {"none", "receipt"}:
+        assert status["complete"] is False
+        assert status["errors"]["write" if failure == "initial" else failure]["errno"] == 13
+    elif failure == "none":
+        assert status["complete"] is True and status["errors"] == {}
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+def test_controlled_trace_receipt(runtime: str) -> None:
+    if not shutil.which(runtime):
+        pytest.skip("PowerShell unavailable")
+    script = Path(__file__).resolve().parents[2] / "scripts/windows_acceptance/Invoke-UacpWindowsAcceptance.ps1"
+    command = r"""
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:TRACE_SCRIPT, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw $errors[0] }
+$fn = $ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Assert-UacpTraceReceipt'
+}
+. ([scriptblock]::Create($fn.Extent.Text))
+Assert-UacpTraceReceipt ('{"pid":42,"complete":true,"errors":{}}' | ConvertFrom-Json) 42
+foreach ($json in @('{}', '{"pid":43,"complete":true,"errors":{}}',
+    '{"pid":42,"complete":false,"errors":{}}', '{"pid":42,"complete":true,"errors":{"close":{}}}',
+    '{"pid":42,"complete":"true","errors":{}}')) {
+    try { Assert-UacpTraceReceipt ($json | ConvertFrom-Json) 42 }
+    catch { continue }
+    throw "Accepted invalid receipt $json"
+}
+exit 0
+"""
+    subprocess.run([runtime, "-NoProfile", "-NonInteractive", "-Command", command],
+                   env={**os.environ, "TRACE_SCRIPT": str(script)}, check=True, timeout=30)
+
+
 def test_readiness_trace_retains_each_exact_wait_and_original_error() -> None:
     native = SimpleNamespace(
         types=SimpleNamespace(error=NativeError),
