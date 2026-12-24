@@ -50,12 +50,12 @@ SQLite database for later sessions. You choose which skills to trust and run.
 ## Architecture map
 
 <p align="center">
-  <a href="docs/universal-agent-control-plane.svg">
-    <img src="docs/universal-agent-control-plane.svg" alt="Universal Agent Control Plane current architecture" width="1200" />
+  <a href="docs/universal-agent-control-plane.png">
+    <img src="docs/universal-agent-control-plane.png" alt="Universal Agent Control Plane current architecture" width="1200" />
   </a>
 </p>
 
-- [Open the full-size SVG](docs/universal-agent-control-plane.svg)
+- [Open the full-size diagram](docs/universal-agent-control-plane.png) · [Download SVG source](docs/universal-agent-control-plane.svg?raw=true)
 - [View the HTML source](docs/universal-agent-control-plane.html)
 
 The architecture page distinguishes implemented surfaces, authority development
@@ -294,6 +294,7 @@ universal-agent-control-plane/
 │   ├── UACP_AUTHORITY_DEPLOYMENT.md
 │   ├── UACP_WINDOWS_ACCEPTANCE.md
 │   ├── universal-agent-control-plane.html
+│   ├── universal-agent-control-plane.png
 │   └── universal-agent-control-plane.svg
 ├── registry/
 │   ├── manifest.yaml

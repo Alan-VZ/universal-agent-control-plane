@@ -7,6 +7,18 @@ from xml.etree import ElementTree
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_readme_uses_high_resolution_architecture_preview():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    preview = "docs/universal-agent-control-plane.png"
+    assert f'src="{preview}"' in readme
+    assert f'href="{preview}"' in readme
+    image = (ROOT / preview).read_bytes()
+    assert image.startswith(bytes.fromhex("89504e470d0a1a0a0000000d49484452"))
+    svg = ElementTree.parse(ROOT / "docs/universal-agent-control-plane.svg").getroot()
+    for offset, dimension in [(16, "width"), (20, "height")]:
+        assert int.from_bytes(image[offset:offset + 4], "big") == 2 * int(svg.attrib[dimension])
+
+
 def test_architecture_maps_include_universal_tool_flow():
     standalone = (ROOT / "docs/universal-agent-control-plane.svg").read_text(
         encoding="utf-8"
