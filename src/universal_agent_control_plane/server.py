@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 import sqlite3
 import sys
 from contextlib import closing
@@ -14,6 +13,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__
+from .config_paths import configured_path
 from .execution import SkillExecutor
 from .hooks import HookDispatcher
 from .logging_config import configure_logging
@@ -25,8 +25,8 @@ from .authority_models import CandidateBundle
 from .authority_windows import submission_request
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-REGISTRY_ROOT = Path(os.environ.get("UACP_REGISTRY_ROOT", PROJECT_ROOT / "registry"))
-DATA_DIR = Path(os.environ.get("UACP_DATA_DIR", PROJECT_ROOT / ".data"))
+REGISTRY_ROOT = configured_path("UACP_REGISTRY_ROOT", PROJECT_ROOT / "registry")
+DATA_DIR = configured_path("UACP_DATA_DIR", PROJECT_ROOT / ".data")
 
 registry = Registry(REGISTRY_ROOT)
 state = StateStore(DATA_DIR)

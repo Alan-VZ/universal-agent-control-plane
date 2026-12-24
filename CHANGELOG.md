@@ -9,6 +9,10 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### MCP discovery
 
+- Document Glama Inspector setup. Empty or whitespace-only registry and data
+  overrides now use the same defaults as omitted variables. Set an explicit
+  dot if you intentionally want the current working directory.
+
 - Add namespace-scoped key metadata with `state_list` and optional declarative
   skill contracts with `skill_describe`.
 

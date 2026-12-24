@@ -556,6 +556,24 @@ Install this project first so the local UACP entry can start:
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
+### Optional environment variables
+
+For a source checkout or editable installation, both paths default to folders
+under the project root. Omit both for the first run. Empty or whitespace-only
+values also select the defaults in this revision. Earlier builds can interpret
+empty values as the working directory. Use absolute paths for overrides.
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `UACP_DATA_DIR` | No | `<project>/.data` | Writable local storage for SQLite state, audit records and logs |
+| `UACP_REGISTRY_ROOT` | No | `<project>/registry` | Registry folder containing manifest.yaml, instructions, prompts and skills |
+
+Restart UACP after changes. Changing the data location does not migrate existing
+state. A packaged or hosted installation needs an available registry and a
+writable data directory. See the [Glama Inspector quick start](docs/GLAMA_INSPECTOR.md).
+
+### Local launch
+
 The root launcher keeps local use simple:
 
 ```powershell
