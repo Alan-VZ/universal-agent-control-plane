@@ -7,6 +7,11 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### MCP discovery
+
+- Add read-only version, health, capability and profile discovery tools.
+- Describe lifecycle and Authority inputs and correct retry hints for mutations.
+
 ### Changed
 
 - Configure the P06 fake endpoint's exact consumer process/token query grants

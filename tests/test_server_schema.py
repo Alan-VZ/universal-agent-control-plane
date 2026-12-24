@@ -5,28 +5,72 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 from jsonschema import validate
 
+from universal_agent_control_plane import server
 from universal_agent_control_plane.server import mcp
 
 
+def test_discovery_inventory_and_mutation_hints() -> None:
+    tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
+    inventory = asyncio.run(server.system_capabilities())
+    assert inventory.registered_tools == sorted(tools)
+    assert inventory.disabled_tools == ["lifecycle_activate", "lifecycle_execute"]
+    assert inventory.requires_authority == [
+        "authority_request_validation",
+        "authority_status",
+        "authority_submit_candidate",
+    ]
+    assert inventory.authority == "not_checked"
+    for name in ("system_version", "system_health", "system_capabilities", "registry_list_profiles"):
+        assert tools[name].annotations.read_only_hint is True
+        validate({}, tools[name].input_schema)
+    for name in (
+        "state_put",
+        "lifecycle_submit_candidate",
+        "lifecycle_record_validation",
+        "lifecycle_revoke",
+        "authority_submit_candidate",
+        "authority_request_validation",
+    ):
+        assert tools[name].annotations.idempotent_hint is False
+
+
+def test_version_has_no_local_paths() -> None:
+    version = server.system_version()
+    assert version.package_version == server.__version__
+    assert re.fullmatch("[0-9a-f]{64}", version.server_file_sha256_at_start or "")
+
+
+def test_health_checks_are_read_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server.registry, "validate", lambda: {"valid": True})
+    assert server.system_health().status == "healthy"
+    missing = server.state.database / "missing.db"
+    monkeypatch.setattr(server.state, "database", missing)
+    monkeypatch.setattr(server.registry, "validate", lambda: {"valid": False})
+    health = server.system_health()
+    assert health.status == "degraded" and not health.registry_valid
+    assert not health.state_readable and health.lifecycle_readable
+    assert not missing.exists()
+    assert str(missing.parent) not in health.model_dump_json()
+
+
+def test_profile_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    data = {"profiles": {"beta": {}, "alpha": {}, "alpha2": {}}}
+    monkeypatch.setattr(server.registry, "manifest", lambda: data)
+    assert server.registry_list_profiles().profiles == ["alpha", "alpha2", "beta"]
+    first = server.registry_list_profiles("ALPHA", limit=1)
+    assert first.total == 2 and first.profiles == ["alpha"] and first.next_offset == 1
+    last = server.registry_list_profiles("alpha", offset=1, limit=1)
+    assert last.profiles == ["alpha2"] and last.next_offset is None
+    assert server.registry_list_profiles("unknown").total == 0
+    data.clear()
+    with pytest.raises(server.RegistryError):
+        server.registry_list_profiles()
+
+
 def test_advertised_tool_metadata_has_no_new_gaps() -> None:
-    # Remove entries as the pinned server gains descriptions and hints.
-    pending = {
-        "lifecycle_submit_candidate": {
-            "name", "source_path", "source_revision", "runner_module", "runner_function",
-            "environment_identity", "requested_capabilities",
-        },
-        "lifecycle_record_validation": {"candidate_id", "evidence"},
-        "lifecycle_status": {"candidate_id"},
-        "lifecycle_activate": {"candidate_id"},
-        "lifecycle_execute": {"candidate_id", "payload"},
-        "lifecycle_revoke": {"candidate_id"},
-        "authority_submit_candidate": {"candidate"},
-        "authority_request_validation": {"candidate_id"},
-        "authority_status": {"candidate_id"},
-    }
-    pending_hints = {"authority_submit_candidate", "authority_request_validation", "authority_status"}
     hints = {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
     gaps = []
     for tool in asyncio.run(mcp.list_tools()):
@@ -34,12 +78,10 @@ def test_advertised_tool_metadata_has_no_new_gaps() -> None:
         if not wire.get("description", "").strip():
             gaps.append(f"{tool.name}: missing tool description")
         for name, schema in wire["inputSchema"].get("properties", {}).items():
-            if not schema.get("description", "").strip() and name not in pending.get(tool.name, set()):
+            if not schema.get("description", "").strip():
                 gaps.append(f"{tool.name}.{name}: missing parameter description")
         annotations = wire.get("annotations", {})
         for hint in sorted(hints):
-            if hint not in annotations and tool.name in pending_hints:
-                continue
             if not isinstance(annotations.get(hint), bool):
                 gaps.append(f"{tool.name}.{hint}: expected a boolean")
     assert not gaps, "\n".join(gaps)

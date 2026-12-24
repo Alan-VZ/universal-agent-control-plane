@@ -9,6 +9,17 @@ The [host-registered tool gateway](tool-gateway.md) has a separate entry point.
 Inspect the connected server's `tools/list` before relying on this branch's inventory.
 Registration alone does not establish that a service is installed or an operation is permitted.
 
+## First connection
+
+All four tools accept `{}`. They neither invoke skills nor test the Windows service.
+
+| Tool | Example arguments | Result and limits |
+|---|---|---|
+| `system_version` | `{}` | Package and Python versions plus the startup SHA-256 of the server file when readable. Compare that file across installations. This cannot identify every package change or tell you whether GitHub has a newer version. |
+| `system_health` | `{}` | Check registry validation and read access to the state and candidate tables. A healthy result does not establish write access or native acceptance. Authority connectivity is reported as `not_checked`. |
+| `system_capabilities` | `{}` | List registered names, disabled tools and tools requiring a separate Authority. This is inventory only, not an authorization decision. |
+| `registry_list_profiles` | `{"query":"def","offset":0,"limit":25}` | Find configured profile names by case-insensitive substring. Pass `next_offset` as the next offset until null. Pages contain at most 100 names. This does not count active agents. |
+
 ## Core tools
 
 Each example shows the JSON arguments for one call. Replace example identifiers
@@ -53,8 +64,7 @@ with its originating store. The separate Authority service has its own records.
 
 **Check before retrying.** Each local submission creates a new candidate ID
 and copies a source directory into quarantine. Each validation submission
-inserts another record. Both tools currently advertise `idempotentHint: true`.
-An automatic retry after a timeout can therefore duplicate work. Retain the
+inserts another record. An automatic retry after a timeout can duplicate work. Retain the
 original receipt and inspect status if you have the candidate ID.
 
 Submission accepts a name of 1–128 characters and a nonempty source directory path.
@@ -95,7 +105,6 @@ Use `prompts/list` to discover `review_code`. Supply `code` and optionally
 
 [Schema tests](../tests/test_server_schema.py) compare the examples with the
 registered input schemas without executing the tools. They also check top-level
-parameter descriptions and the four serialized behavior hints. The test names
-the outstanding lifecycle and Authority fields explicitly. Remove each exception
-when the server publishes that field. This check verifies metadata presence
+parameter descriptions and the four serialized behavior hints for every tool.
+This check verifies metadata presence
 and types. Review behavior against the implementation before relying on a hint.
