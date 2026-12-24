@@ -38,18 +38,21 @@ Code and a dedicated, non-editable deployment environment must reside under
 Environment variables cannot relocate these operational paths or assign roles.
 
 For explicitly authorized diagnosis, the Authority-only `service-host authority
---diagnose-initial-submission` option records bounded, payload-free submission
-progress and shutdown thread locations in
+--diagnose-initial-submission` option records bounded, payload-free submission,
+reviewer and Validator stage progress and shutdown thread locations in
 `authority-initial-submission-diagnostic.jsonl` under the protected state root.
 It is off by default, creates the file exclusively, and does not change pipe
 grants, timeout settings or authorization. A bounded asynchronous queue limits
 request-path I/O, but instrumentation can still affect scheduling. Exception
 classes and numeric Windows error codes are recorded without raw messages.
 The protected `authority-initial-submission-diagnostic-stop` marker ends
-submission capture; shutdown evidence is still attempted. Missing terminal
-records, dropped events, marker errors, and truncated thread snapshots mean
-evidence is incomplete, not that an unrecorded stage did not occur. This
-diagnostic is not a response-timeout fix or native acceptance evidence.
+the P05 capture window; the acceptance coordinator writes it after the reviewer
+probe, or during failure cleanup before the attempted service stop. Shutdown
+evidence is still attempted. Missing channel or terminal records, dropped
+events, marker errors, and truncated thread snapshots mean evidence is
+incomplete, not that an unrecorded stage did not occur. The legacy
+initial-submission file and option names are retained for artifact compatibility.
+This diagnostic is not native acceptance evidence.
 
 The service authenticates the Windows token of the named-pipe client after
 reading its request. It never accepts identity fields from JSON. Failed or
@@ -73,6 +76,20 @@ not grant permission to create another pipe instance. Remote clients are
 rejected; first-instance creation detects squatting. Clients verify the server process token against
 the configured authority SID before sending content. The endpoint name or
 reviewer executable path alone is not proof of identity.
+
+Pipe read and write deadlines are bounded through overlapped-I/O cancellation.
+The service does not synchronously block waiting for cancellation completion:
+if an operation remains pending, its buffer, `OVERLAPPED`, event and pipe handle
+remain owned until a bounded background retirement check observes completion.
+They are not closed while the native operation can still be pending. A
+per-request SQLite failure is converted to a generic protocol refusal; the
+connection is closed, the SQLite transaction retains its normal rollback
+semantics, the run-owned inventory for a rolled-back submission is removed, and
+the listener accepts the next request. If a pipe handle cannot retire within
+the cleanup bound, that first-instance endpoint is not recreated and the
+listener fails closed rather than freeing pending native memory. Identity
+cleanup, unexpected native integrity failures and listener setup failures remain
+fatal.
 
 ## Records, evidence and review
 

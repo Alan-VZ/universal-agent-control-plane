@@ -26,24 +26,28 @@ It did confirm configured-client pipe access and the intended pipe permission
 readback. The cause of the missing response remains unestablished. The earlier
 run histories below are historical, not the latest acceptance result.
 
-An optional initial-submission diagnostic is now available for a separately
+An optional P05 Authority stage diagnostic is now available for a separately
 authorized future `windows-acceptance` dispatch. It defaults off. When
 explicitly selected using `initial_submission_diagnostic: true`, the harness
 starts the production Authority host with `--diagnose-initial-submission` and
-stops submission capture after the initial P05 probe. The option cannot be
-combined with the four-case reproduction. Existing repository, review-branch,
-exact reviewed SHA, fixture, and runner-provisioning authorization gates still
-apply; this option does not authorize or start a run.
+captures payload-free stage events for the submission, reviewer and Validator
+channels. The legacy option and artifact names remain unchanged. Capture ends
+after the P05 reviewer probe, or earlier during failure finalization if that
+probe is not reached. The option cannot be combined with the four-case
+reproduction. Existing repository, review-branch, exact reviewed SHA, fixture,
+and runner-provisioning authorization gates still apply; this option does not
+authorize or start a run.
 
 The core evidence contains `initial-submission-before-stop.jsonl`,
 `initial-submission-after-stop.jsonl`, and
 `initial-submission-diagnostic-status.json` when retention succeeds. The
-snapshots contain bounded progress events, sanitized exception types and
-numeric Windows error codes, and shutdown thread locations, not request
-payloads or credentials. Missing files, missing terminal or capture-stop
-records, dropped events, marker errors, and truncated shutdown snapshots are
-reported as incomplete. An incomplete after-stop record or missing pre-stop
-snapshot fails the acceptance evidence checks. A pre-stop snapshot may
+snapshots contain bounded progress events for all three channels, sanitized
+exception types and numeric Windows error codes, and shutdown thread locations,
+not request payloads or credentials. Missing files, unconfirmed channels,
+missing terminal or capture-stop records, dropped events, marker errors, and
+truncated shutdown snapshots are reported as incomplete. An incomplete
+after-stop record or missing pre-stop snapshot fails the acceptance evidence
+checks. A pre-stop snapshot may
 legitimately lack shutdown and terminal records. If the after-stop snapshot
 cannot be retained, the run-owned state root is retained as incomplete cleanup
 to preserve the source evidence, while unrelated resources may be removed.
@@ -52,6 +56,17 @@ missing events do not prove a stage was not reached, and diagnostic scheduling
 overhead can affect timing even though the timeouts are unchanged. This
 instrumentation has not established a response fix or a native acceptance
 result.
+
+The correction under review does not merely extend the trace. Production
+overlapped-I/O cancellation no longer performs a blocking
+`GetOverlappedResult(..., True)` after a deadline. Pending native buffers,
+events, `OVERLAPPED` structures and pipe handles remain owned until cancellation
+completion is observed. Per-request SQLite failures are sanitized protocol
+refusals rather than listener-wide failures, and rolled-back submissions remove
+their owned inventory. First-instance pipe recreation waits for confirmed handle
+retirement within a bounded interval. These corrections require ordinary CI
+and a separately authorized native acceptance run; diagnostic evidence alone
+does not prove them.
 
 Acceptance infrastructure was published at
 `48726bbd10df81208e2a2aee7e4c4f45a82881ca`, passed

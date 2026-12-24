@@ -243,6 +243,38 @@ def test_observer_refreshes_a_complete_stale_snapshot_without_retry(
     assert calls == 2
 
 
+@pytest.mark.parametrize("function", ["release_io_handle", "_close_pending_io"])
+def test_observer_records_confirmed_immediate_and_deferred_handle_closure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, function: str,
+) -> None:
+    monkeypatch.setattr(native_service_host.production.WindowsSecurity, "__init__", lambda self: None)
+    observer = native_service_host.Observer(tmp_path / "control.json", Mock())
+    observer.plan = Mock(return_value={"case_id": "N02-write"})
+    observer.record = Mock()
+    handle = Mock()
+    frame = SimpleNamespace(
+        f_code=SimpleNamespace(
+            co_filename=native_service_host.production.__file__,
+            co_name=function,
+        ),
+        f_locals=(
+            {"handle": handle}
+            if function == "release_io_handle"
+            else {"pending": SimpleNamespace(handle=handle)}
+        ),
+    )
+    native_close = Mock()
+    native_close.__name__ = "Close"
+    native_close.__self__ = handle
+
+    observer.profile(frame, "c_return", native_close)
+
+    assert observer.record.call_args_list[-1].args == ("connection_closed",)
+    assert observer.record.call_args_list[-1].kwargs == {
+        "case_id": "N02-write", "code_references_unchanged": True,
+    }
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows file sharing and atomic replacement required")
 def test_default_python_reader_blocks_atomic_replacement(
     tmp_path: Path,
@@ -1734,7 +1766,7 @@ Save-UacpFinalEvidence -Cleanup $cleanup -EvidenceRoot 'evidence' -ReviewedSha (
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
 @pytest.mark.parametrize("mode", [
     "complete", "missing", "empty", "malformed", "partial", "dropped",
-    "marker_error", "truncated", "copy_failure",
+    "marker_error", "channel_missing", "truncated", "copy_failure",
 ])
 def test_initial_submission_snapshot_reports_incomplete_evidence(
     runtime: str, mode: str, tmp_path: Path,
@@ -1748,7 +1780,9 @@ def test_initial_submission_snapshot_reports_incomplete_evidence(
     evidence.mkdir()
     records = [
         {"event": "diagnostic_started"},
-        {"event": "frame_read_started", "connection": 1},
+        {"event": "frame_read_started", "channel": "submission", "connection": 1},
+        {"event": "application_started", "channel": "reviewer", "connection": 1},
+        {"event": "response_write_completed", "channel": "validator", "connection": 1},
         {"event": "capture_stopped"},
         {"event": "shutdown_requested", "threads_truncated": mode == "truncated", "threads": []},
         {"event": "diagnostic_closed", "dropped": 1 if mode == "dropped" else 0},
@@ -1757,6 +1791,8 @@ def test_initial_submission_snapshot_reports_incomplete_evidence(
         records.pop()
     if mode == "marker_error":
         records.insert(-1, {"event": "marker_error", "error": "OSError"})
+    if mode == "channel_missing":
+        records = [item for item in records if item.get("channel") != "reviewer"]
     if mode != "missing":
         (state / "authority-initial-submission-diagnostic.jsonl").write_text(
             "" if mode == "empty" else
@@ -1790,9 +1826,33 @@ Copy-UacpInitialSubmissionDiagnostic -StateRoot $env:STATE_ROOT -EvidenceRoot $e
     assert (evidence / "initial-submission-after-stop.jsonl").exists() is (mode not in {"missing", "copy_failure"})
 
 
+def test_authority_request_diagnostic_stops_after_reviewer_not_after_consumer() -> None:
+    coordinator = (
+        Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance"
+        / "Invoke-UacpWindowsAcceptance.ps1"
+    )
+    text = coordinator.read_text(encoding="utf-8")
+    consumer = text.index("$submitted = Invoke-UacpProbe -Role consumer")
+    reviewer = text.index("$review = Invoke-UacpProbe -Role reviewer")
+    marker = text.index(
+        "authority-initial-submission-diagnostic-stop",
+        consumer,
+    )
+    assert consumer < reviewer < marker
+
+    fallback = text.index(
+        "authority-initial-submission-diagnostic-stop",
+        text.index("$initialDiagnostic ="),
+    )
+    assert fallback > marker
+
+
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
 @pytest.mark.parametrize("service_count", [0, 2])
-def test_initial_diagnostic_snapshots_surround_service_stops(runtime: str, service_count: int) -> None:
+@pytest.mark.parametrize("state_owned", [False, True])
+def test_initial_diagnostic_snapshots_surround_service_stops(
+    runtime: str, service_count: int, state_owned: bool, tmp_path: Path,
+) -> None:
     executable = shutil.which(runtime)
     if not executable:
         pytest.skip("PowerShell unavailable")
@@ -1809,8 +1869,12 @@ $stops=@($main.Finally.Statements | Where-Object { $_.Extent.Text -like '*$stopR
 $after=@($main.Finally.Statements | Where-Object { $_.Extent.Text -like '*-Phase ''after-stop''*' })[0]
 if ($null -eq $before -or $null -eq $stops -or $null -eq $after) { throw 'Diagnostic cleanup blocks missing' }
 $InitialSubmissionDiagnostic=$true; $FourCaseReproduction=$false
-$Script:AdmissionPassed=$true; $Script:EvidenceInitialized=$true; $Script:StateRoot='state'; $EvidenceRoot='evidence'
+$Script:AdmissionPassed=$true; $Script:EvidenceInitialized=$true; $Script:StateRoot=$env:STATE_ROOT; $EvidenceRoot='evidence'
 $Script:Journal=@{services=@();errors=@('original response timeout')}
+$Script:Journal.roots=@()
+if ($env:STATE_OWNED -eq 'True') {
+    $Script:Journal.roots=@(@{path=$Script:StateRoot;created=$true})
+}
 if ($env:SERVICE_COUNT -eq '2') {
     $Script:Journal.services=@(@{name='UACPAuthority';created=$true},@{name='UACPValidator';created=$true})
 }
@@ -1831,13 +1895,19 @@ function Write-UacpJson { param($Path,$Value) $global:calls += 'status' }
 . ([scriptblock]::Create($before.Extent.Text))
 . ([scriptblock]::Create($stops.Extent.Text))
 . ([scriptblock]::Create($after.Extent.Text))
-@{calls=$global:calls;errors=$Script:Journal.errors} | ConvertTo-Json -Compress
+@{calls=$global:calls;errors=$Script:Journal.errors;marker=Test-Path -LiteralPath (
+    Join-Path $env:STATE_ROOT 'authority-initial-submission-diagnostic-stop'
+)} | ConvertTo-Json -Compress
 """
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     result = subprocess.run(
         [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
         capture_output=True, text=True, timeout=30, check=False,
-        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "SERVICE_COUNT": str(service_count)},
+        env={
+            **os.environ, "REPRO_SCRIPT": str(coordinator),
+            "SERVICE_COUNT": str(service_count), "STATE_OWNED": str(state_owned),
+            "STATE_ROOT": str(tmp_path),
+        },
     )
     assert result.returncode == 0, result.stdout + result.stderr
     record = json.loads(result.stdout)
@@ -1845,6 +1915,7 @@ function Write-UacpJson { param($Path,$Value) $global:calls += 'status' }
                                (["stop-UACPAuthority", "stop-UACPValidator"] if service_count else []) +
                                ["after-stop", "status"])
     assert record["errors"] == ["original response timeout"]
+    assert record["marker"] is state_owned
 
 
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
@@ -1863,9 +1934,9 @@ $main=@($ast.EndBlock.Statements | Where-Object {
 $probe=@($main.Body.FindAll({
     param($node)
     $node -is [System.Management.Automation.Language.TryStatementAst] -and
-    $node.Body.Extent.Text -like '*Invoke-UacpProbe -Role consumer*'
+    $node.Body.Extent.Text -like '*Invoke-UacpProbe -Role reviewer*'
 }, $true))[0]
-if ($null -eq $probe) { throw 'Initial probe block missing' }
+if ($null -eq $probe) { throw 'Reviewer probe block missing' }
 $InitialSubmissionDiagnostic=$true; $Script:StateRoot=$env:MISSING_ROOT
 $Script:Journal=@{errors=@()}; $diagnosticStopError=$null
 function Invoke-UacpProbe { throw 'original response timeout' }

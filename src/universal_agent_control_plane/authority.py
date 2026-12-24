@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import shutil
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -15,6 +17,7 @@ from .component_lifecycle import GENERATED_LIFECYCLE_DISABLED
 from .component_validation import bundle_digest, canonical_digest
 
 Channel = Literal["submission", "reviewer", "validator"]
+logger = logging.getLogger(__name__)
 
 
 class AuthorityError(RuntimeError):
@@ -91,23 +94,36 @@ class AuthorityStore:
     def submit(self, bundle: CandidateBundle, sid: str) -> str:
         candidate_id = uuid.uuid4().hex
         directory = self.inventory_root / candidate_id
-        directory.mkdir()
-        for entry in bundle.files:
-            target = directory.joinpath(*entry.path.split("/"))
-            if len(str(target)) >= 240:
-                raise AuthorityError("Inventory path exceeds the supported Windows path length")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with target.open("xb") as stream:
-                stream.write(entry.content())
-        metadata = bundle.model_dump(mode="json")
-        metadata["files"] = [{"path": entry.path} for entry in bundle.files]
-        with self._connect() as connection:
-            connection.execute(
-                "INSERT INTO candidates VALUES (?,?,?,?,?,?)",
-                (candidate_id, sid, _json(metadata), bundle_digest(bundle),
-                 canonical_digest(bundle.declared_environment), _now()),
-            )
-            self._audit(connection, "candidate.submit", sid, candidate_id)
+        created = False
+        try:
+            directory.mkdir()
+            created = True
+            for entry in bundle.files:
+                target = directory.joinpath(*entry.path.split("/"))
+                if len(str(target)) >= 240:
+                    raise AuthorityError("Inventory path exceeds the supported Windows path length")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("xb") as stream:
+                    stream.write(entry.content())
+            metadata = bundle.model_dump(mode="json")
+            metadata["files"] = [{"path": entry.path} for entry in bundle.files]
+            with self._connect() as connection:
+                connection.execute(
+                    "INSERT INTO candidates VALUES (?,?,?,?,?,?)",
+                    (candidate_id, sid, _json(metadata), bundle_digest(bundle),
+                     canonical_digest(bundle.declared_environment), _now()),
+                )
+                self._audit(connection, "candidate.submit", sid, candidate_id)
+        except Exception:
+            if created:
+                try:
+                    shutil.rmtree(directory)
+                except Exception:
+                    logger.exception(
+                        "Rolled-back Authority inventory cleanup failed for %s",
+                        candidate_id,
+                    )
+            raise
         return candidate_id
 
     def _candidate(self, candidate_id: str) -> tuple:

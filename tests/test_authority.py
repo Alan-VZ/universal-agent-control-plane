@@ -2,6 +2,7 @@
 
 import base64
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -193,6 +194,43 @@ def test_authenticated_review_is_separate_from_approval_and_is_single_use(
         application.handle("reviewer", REVIEWER, _review_request(prepared, candidate_id, "Approve"))
     decisions = application.store.report(candidate_id)["review_decisions"]
     assert [item["decision"] for item in decisions] == ["Reject"]
+
+
+def test_sqlite_request_failure_preserves_transaction_rollback(
+    application: AuthorityApplication, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate_id = _submit(application, _bundle())
+    original = application.store._audit
+
+    def fail_after_insert(*args: object, **kwargs: object) -> None:
+        original(*args, **kwargs)
+        raise sqlite3.OperationalError("injected audit failure")
+
+    monkeypatch.setattr(application.store, "_audit", fail_after_insert)
+    with pytest.raises(sqlite3.OperationalError, match="injected audit failure"):
+        application.store.review_report(candidate_id, REVIEWER)
+
+    with application.store._connect() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM challenges").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM audit WHERE action='review.prepare'").fetchone()[0] == 0
+
+
+def test_sqlite_submit_failure_removes_uncommitted_inventory(
+    application: AuthorityApplication, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        application.store, "_audit",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            sqlite3.OperationalError("injected submit failure"),
+        ),
+    )
+
+    with pytest.raises(sqlite3.OperationalError, match="injected submit failure"):
+        application.store.submit(_bundle(), SUBMITTER)
+
+    assert list(application.store.inventory_root.iterdir()) == []
+    with application.store._connect() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
 
 
 def test_new_validation_request_invalidates_prepared_review(application: AuthorityApplication) -> None:
