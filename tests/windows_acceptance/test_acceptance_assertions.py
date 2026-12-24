@@ -1606,7 +1606,9 @@ def run_powershell_helpers(
         "Write-UacpJson,Set-UacpProtection,Initialize-UacpEvidenceRoot,"
         "Test-UacpExecutionAdmission,Capture-UacpStartupQueryEvidence,"
         "Capture-UacpPipeSecurityEvidence,Invoke-UacpClientAccessDiagnostic,"
-        "Get-UacpObjectProperty,Wait-UacpStartupQueryEvidence"
+        "Get-UacpObjectProperty,Wait-UacpStartupQueryEvidence,"
+        "Wait-UacpFakeEndpointReady,Test-UacpExactQueryAce,"
+        "Test-UacpP06IdentityProof,Resolve-UacpFailureAttribution"
     )
     if finalization:
         functions += ",Save-UacpJournal,Save-UacpFinalEvidence"
@@ -2854,6 +2856,14 @@ def test_fake_endpoint_connection_race_collects_only_issued_io(
 
     handle = SimpleNamespace(Close=lambda: None)
     collected: list[int] = []
+    setup = {
+        "phase": "fake_endpoint_owned_query_setup",
+        "status": "passed",
+        "intended_sid": "S-1-5-21-1",
+        "observed_sid": "S-1-5-21-1",
+        "consumer_sid": "S-1-5-21-2",
+        "cleanup_errors": [],
+    }
 
     def connect(*arguments: Any) -> None:
         raise NativeError(connect_error)
@@ -2876,13 +2886,436 @@ def test_fake_endpoint_connection_race_collects_only_issued_io(
         finish_io=finish, read=read,
     )
     monkeypatch.setattr(probe, "WindowsSecurity", lambda: native)
+    monkeypatch.setattr(probe, "_prepare_owned_fake_query_security", lambda *args: setup)
+    plan = {
+        "server_sid": "S-1-5-21-1",
+        "client_sid": "S-1-5-21-2",
+        "ready": "ready",
+        "stop": "stop",
+    }
     if read_error:
         with pytest.raises(probe.AuthorityError, match=read_error):
-            probe.fake_server({"client_sid": "S-1-5-21-2", "ready": "ready", "stop": "stop"})
+            probe.fake_server(plan)
         return
-    result = probe.fake_server({"client_sid": "S-1-5-21-2", "ready": "ready", "stop": "stop"})
-    assert result == {"candidate_bytes_received": 0, "passed": True}
+    result = probe.fake_server(plan)
+    assert result == {
+        "candidate_bytes_received": 0,
+        "passed": True,
+        "security": setup,
+    }
     assert collected == ([997] if connect_error == 997 else [])
+
+
+def _owned_fake_security_native(
+    consumer_sid: str = "S-1-5-21-2",
+) -> tuple[SimpleNamespace, Mock, Mock]:
+    process = Mock(name="process")
+    token = Mock(name="token")
+    process_dacl = Mock(name="process_dacl")
+    token_dacl = Mock(name="token_dacl")
+    process_before = {"owner_sid": "server", "group_sid": "server", "aces": []}
+    process_after = {
+        "owner_sid": "server",
+        "group_sid": "server",
+        "aces": [{"type": 0, "flags": 0, "mask": 0x1000, "sid": consumer_sid}],
+    }
+    token_before = {"owner_sid": "server", "group_sid": "server", "aces": []}
+    token_after = {
+        "owner_sid": "server",
+        "group_sid": "server",
+        "aces": [{"type": 0, "flags": 0, "mask": 0x8, "sid": consumer_sid}],
+    }
+    native = SimpleNamespace(
+        current_sid=Mock(return_value="S-1-5-21-1"),
+        api=SimpleNamespace(OpenProcess=Mock(return_value=process)),
+        security=SimpleNamespace(
+            OpenProcessToken=Mock(return_value=token),
+            SetSecurityInfo=Mock(),
+        ),
+        _kernel_descriptor_snapshot=Mock(side_effect=[
+            (process_before, process_dacl),
+            (process_after, process_dacl),
+            (token_before, token_dacl),
+            (token_after, token_dacl),
+        ]),
+        _ensure_query_dacl=Mock(side_effect=[[consumer_sid], [consumer_sid]]),
+        _validate_descriptor_preservation=Mock(),
+        _validate_query_dacl=Mock(),
+    )
+    return native, process, token
+
+
+def test_fake_endpoint_owns_exact_process_and_token_query_setup() -> None:
+    native, process, token = _owned_fake_security_native()
+
+    evidence = probe._prepare_owned_fake_query_security(
+        native, "S-1-5-21-1", "S-1-5-21-2",
+    )
+
+    assert evidence["status"] == "passed"
+    assert evidence["process"]["requested_access"] == "0x61000"
+    assert evidence["process"]["granted_access"] == "0x1000"
+    assert evidence["token"]["requested_access"] == "0x60008"
+    assert evidence["token"]["granted_access"] == "0x8"
+    assert evidence["cleanup_errors"] == []
+    native.api.OpenProcess.assert_called_once_with(0x61000, False, os.getpid())
+    native.security.OpenProcessToken.assert_called_once_with(process, 0x60008)
+    assert native.security.SetSecurityInfo.call_count == 2
+    assert native._ensure_query_dacl.call_args_list[0].args[2:] == (
+        0x1000, "Fake endpoint process",
+    )
+    assert native._ensure_query_dacl.call_args_list[1].args[2:] == (
+        0x8, "Fake endpoint token",
+    )
+    process.Close.assert_called_once_with()
+    token.Close.assert_called_once_with()
+    assert evidence["process"]["handle_close_succeeded"] is True
+    assert evidence["token"]["handle_close_succeeded"] is True
+
+
+def test_fake_endpoint_rejects_incorrect_identity_before_query_setup() -> None:
+    native, _, _ = _owned_fake_security_native()
+    native.current_sid.return_value = "S-1-5-21-9"
+
+    with pytest.raises(probe.FakeEndpointSetupError, match="identity mismatch") as caught:
+        probe._prepare_owned_fake_query_security(
+            native, "S-1-5-21-1", "S-1-5-21-2",
+        )
+
+    native.api.OpenProcess.assert_not_called()
+    assert caught.value.evidence["status"] == "failed"
+    assert caught.value.evidence["observed_sid"] == "S-1-5-21-9"
+
+
+@pytest.mark.parametrize("failure", ("descriptor", "excessive"))
+def test_fake_endpoint_setup_failure_preserves_exact_error_and_cleanup(failure: str) -> None:
+    native, process, token = _owned_fake_security_native()
+    if failure == "descriptor":
+        native._kernel_descriptor_snapshot.side_effect = OSError("descriptor observation failed")
+    else:
+        native._validate_query_dacl.side_effect = [
+            None,
+            probe.AuthorityError(
+                "Fake endpoint token DACL grants broader or different rights "
+                "to protected client S-1-5-21-2"
+            ),
+        ]
+
+    with pytest.raises(probe.FakeEndpointSetupError) as caught:
+        probe._prepare_owned_fake_query_security(
+            native, "S-1-5-21-1", "S-1-5-21-2",
+        )
+
+    assert caught.value.__cause__ is not None
+    assert caught.value.evidence["status"] == "failed"
+    assert caught.value.evidence["error"] in str(caught.value)
+    assert caught.value.evidence["cleanup_errors"] == []
+    process.Close.assert_called_once_with()
+    if failure == "descriptor":
+        token.Close.assert_not_called()
+    else:
+        token.Close.assert_called_once_with()
+
+
+def test_fake_endpoint_preserves_original_setup_error_and_close_failure() -> None:
+    class NativeError(Exception):
+        winerror = 5
+
+    native, process, _ = _owned_fake_security_native()
+    setup_error = NativeError("OpenProcessToken owned token")
+    close_error = OSError("process close failed")
+    native.security.OpenProcessToken.side_effect = setup_error
+    process.Close.side_effect = close_error
+
+    with pytest.raises(probe.FakeEndpointSetupError, match="OpenProcessToken owned token") as caught:
+        probe._prepare_owned_fake_query_security(
+            native, "S-1-5-21-1", "S-1-5-21-2",
+        )
+
+    assert caught.value.__cause__ is setup_error
+    assert caught.value.evidence["winerror"] == 5
+    assert caught.value.evidence["error"] == "OpenProcessToken owned token"
+    assert caught.value.evidence["cleanup_errors"] == [
+        "process handle close failed: process close failed"
+    ]
+    assert caught.value.evidence["process"]["handle_close_succeeded"] is False
+
+
+def test_fake_endpoint_signals_readiness_only_after_owned_security_setup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class NativeError(Exception):
+        def __init__(self, code: int) -> None:
+            self.winerror = code
+
+    events: list[str] = []
+    pipe = SimpleNamespace(Close=lambda: events.append("pipe-close"))
+    ready = SimpleNamespace(Close=lambda: events.append("ready-close"))
+    stop = SimpleNamespace(Close=lambda: events.append("stop-close"))
+    connection_event = SimpleNamespace(Close=lambda: events.append("event-close"))
+    connection = SimpleNamespace(hEvent=connection_event)
+    setup = {
+        "phase": "fake_endpoint_owned_query_setup",
+        "status": "passed",
+        "intended_sid": "S-1-5-21-1",
+        "observed_sid": "S-1-5-21-1",
+        "consumer_sid": "S-1-5-21-2",
+        "cleanup_errors": [],
+    }
+
+    def prepare(*args: Any) -> dict[str, Any]:
+        events.append("owned-security-readback")
+        return setup
+
+    native = SimpleNamespace(
+        pipe_descriptor=lambda *args: events.append("pipe-descriptor") or object(),
+        pipe=SimpleNamespace(
+            CreateNamedPipe=lambda *args: events.append("pipe-created") or pipe,
+            ConnectNamedPipe=lambda *args: events.append("connect-pending"),
+        ),
+        types=SimpleNamespace(error=NativeError, OVERLAPPED=lambda: connection),
+        event=SimpleNamespace(
+            OpenEvent=lambda access, inherit, name: ready if name == "ready" else stop,
+            CreateEvent=lambda *args: connection_event,
+            SetEvent=lambda handle: events.append("ready-signaled"),
+            WaitForSingleObject=lambda *args: 0,
+        ),
+        finish_io=lambda *args: events.append("connect-completed"),
+        read=lambda *args: (_ for _ in ()).throw(NativeError(109)),
+    )
+    monkeypatch.setattr(probe, "WindowsSecurity", lambda: native)
+    monkeypatch.setattr(probe, "_prepare_owned_fake_query_security", prepare)
+
+    result = probe.fake_server({
+        "server_sid": "S-1-5-21-1",
+        "client_sid": "S-1-5-21-2",
+        "ready": "ready",
+        "stop": "stop",
+    })
+
+    assert result["passed"] is True
+    assert events[:4] == [
+        "owned-security-readback",
+        "pipe-descriptor",
+        "pipe-created",
+        "ready-signaled",
+    ]
+    assert setup["cleanup_errors"] == []
+
+
+def test_fake_endpoint_setup_failure_never_signals_readiness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = SimpleNamespace(
+        pipe=SimpleNamespace(CreateNamedPipe=Mock()),
+        event=SimpleNamespace(OpenEvent=Mock(), SetEvent=Mock()),
+    )
+    setup_evidence = {"status": "failed", "error": "DACL readback failed"}
+    error = probe.FakeEndpointSetupError("DACL readback failed", setup_evidence)
+    monkeypatch.setattr(probe, "WindowsSecurity", lambda: native)
+    monkeypatch.setattr(
+        probe, "_prepare_owned_fake_query_security", Mock(side_effect=error),
+    )
+
+    with pytest.raises(probe.FakeEndpointSetupError) as caught:
+        probe.fake_server({
+            "server_sid": "S-1-5-21-1",
+            "client_sid": "S-1-5-21-2",
+            "ready": "ready",
+            "stop": "stop",
+        })
+
+    assert caught.value is error
+    native.pipe.CreateNamedPipe.assert_not_called()
+    native.event.OpenEvent.assert_not_called()
+    native.event.SetEvent.assert_not_called()
+
+
+def test_fake_endpoint_setup_failure_receipt_preserves_original_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    plan = tmp_path / "plan.json"
+    output = tmp_path / "output.json"
+    plan.write_text(json.dumps({"action": "fake"}), encoding="utf-8")
+    evidence = {
+        "status": "failed",
+        "error": "DACL readback failed",
+        "cleanup_errors": ["token close failed"],
+    }
+    setup_error = probe.FakeEndpointSetupError(
+        "Fake endpoint owned query setup failed: DACL readback failed", evidence,
+    )
+    monkeypatch.setattr(
+        probe, "INSTALL_ROOT", Path(__file__).resolve().parents[2],
+    )
+    monkeypatch.setattr(probe, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(
+        probe, "_token",
+        lambda: {"sid": "S-1-5-21-1", "pid": os.getpid()},
+    )
+    monkeypatch.setattr(probe, "perform", Mock(side_effect=setup_error))
+    monkeypatch.setattr(
+        sys, "argv",
+        ["native_probe.py", "--plan", str(plan), "--output", str(output)],
+    )
+
+    with pytest.raises(SystemExit) as caught:
+        probe.main()
+
+    assert caught.value.code == 1
+    receipt = json.loads(output.read_text(encoding="utf-8"))
+    assert receipt["error"] == "FakeEndpointSetupError"
+    assert receipt["detail"] == str(setup_error)
+    assert receipt["fixture_evidence"] == evidence
+    assert receipt["result"] == {"passed": False}
+
+
+@pytest.mark.parametrize("variant,expected", (
+    ("valid", True),
+    ("generic-denied", False),
+    ("request-sent", False),
+    ("unexpected-bytes", False),
+    ("wrong-identity", False),
+    ("pid-mismatch", False),
+    ("process-excessive", False),
+    ("token-excessive", False),
+    ("missing-process-readback", False),
+    ("cleanup-error", False),
+))
+def test_p06_identity_proof_requires_exact_owned_setup_and_specific_rejection(
+    powershell_runtime: str,
+    tmp_path: Path,
+    variant: str,
+    expected: bool,
+) -> None:
+    command = rf"""
+$consumer='S-1-5-21-1003'; $other='S-1-5-21-1004'
+$processAce=[pscustomobject]@{{ type=0; flags=0; mask=0x1000; sid=$consumer }}
+$tokenAce=[pscustomobject]@{{ type=0; flags=0; mask=0x8; sid=$consumer }}
+$security=[pscustomobject]@{{
+    phase='fake_endpoint_owned_query_setup'; status='passed';
+    intended_sid=$other; observed_sid=$other; consumer_sid=$consumer;
+    cleanup_errors=@();
+    process=[pscustomobject]@{{
+        pid=4242; requested_access='0x61000'; granted_access='0x1000';
+        handle_acquired=$true; update_completed=$true; handle_close_succeeded=$true;
+        dacl_after=[pscustomobject]@{{ aces=@($processAce) }}
+    }};
+    token=[pscustomobject]@{{
+        requested_access='0x60008'; granted_access='0x8';
+        handle_acquired=$true; update_completed=$true; handle_close_succeeded=$true;
+        dacl_after=[pscustomobject]@{{ aces=@($tokenAce) }}
+    }}
+}}
+$fake=@{{
+    token=[pscustomobject]@{{ sid=$other; pid=4242 }};
+    data=[pscustomobject]@{{
+        passed=$true; candidate_bytes_received=0; security=$security
+    }}
+}}
+$reply=[pscustomobject]@{{
+    stage='server_identity'; error='AuthorityError';
+    detail='Named-pipe server has an unexpected Windows identity';
+    request_sent=$false
+}}
+switch ('{variant}') {{
+    'generic-denied' {{ $reply.stage='connect'; $reply.error='OSError'; $reply.detail='Access denied'; $reply | Add-Member -NotePropertyName winerror -NotePropertyValue 5 -Force }}
+    'request-sent' {{ $reply.request_sent=$true }}
+    'unexpected-bytes' {{ $fake.data.candidate_bytes_received=1 }}
+    'wrong-identity' {{ $security.observed_sid='S-1-5-18' }}
+    'pid-mismatch' {{ $fake.token.pid=4243 }}
+    'process-excessive' {{ $processAce.mask=0x1010 }}
+    'token-excessive' {{ $tokenAce.mask=0x28 }}
+    'missing-process-readback' {{ $security.process.dacl_after=$null }}
+    'cleanup-error' {{ $security.cleanup_errors=@('pipe close failed') }}
+}}
+$actual=Test-UacpP06IdentityProof -ClientReply $reply -FakeResult $fake `
+    -IntendedServerSid $other -ConsumerSid $consumer
+Write-Output ('P06_IDENTITY_PROOF=' + ($actual | ConvertTo-Json -Compress))
+if ($actual -ne ${str(expected).lower()}) {{ exit 1 }}
+"""
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, command, initialize_native=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"P06_IDENTITY_PROOF={str(expected).lower()}" in result.stdout
+
+
+@pytest.mark.parametrize("ready,has_error", ((True, False), (False, True)))
+def test_p06_readiness_retains_original_setup_failure(
+    powershell_runtime: str,
+    tmp_path: Path,
+    ready: bool,
+    has_error: bool,
+) -> None:
+    receipt = tmp_path / "fake-setup.json"
+    if has_error:
+        receipt.write_text(json.dumps({
+            "error": "FakeEndpointSetupError",
+            "detail": "DACL readback denied",
+            "result": {"passed": False},
+            "fixture_evidence": {"status": "failed", "error": "DACL readback denied"},
+        }), encoding="utf-8")
+    gate_wait = str(ready).lower()
+    command = rf"""
+$gate=[pscustomobject]@{{}}
+$gate | Add-Member -MemberType ScriptMethod -Name Wait -Value {{
+    param([int]$milliseconds) return ${gate_wait}
+}}
+$probe=@{{ output='{receipt}' }}
+$message=$null
+try {{
+    Wait-UacpFakeEndpointReady -Gate $gate -Probe $probe
+}} catch {{
+    $message=$_.Exception.Message
+}}
+Write-Output ('P06_READINESS=' + ([pscustomobject]@{{ message=$message }} | ConvertTo-Json -Compress))
+if (${gate_wait}) {{
+    if ($null -ne $message) {{ exit 2 }}
+}} elseif ($message -notlike '*DACL readback denied*') {{
+    exit 3
+}}
+"""
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, command, initialize_native=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    if has_error:
+        assert "DACL readback denied" in result.stdout
+    else:
+        assert '"message":null' in result.stdout
+
+
+def test_p06_setup_failure_preserves_completed_assertions_and_blocks_dependents(
+    powershell_runtime: str,
+    tmp_path: Path,
+) -> None:
+    command = r"""
+$rows=@{
+    p03=@{ outcome='pass'; evidence=@('retained') };
+    p06=@{ outcome='not executed'; evidence=@() };
+    restart=@{ outcome='not executed'; evidence=@() };
+    controlled=@{ outcome='not executed'; evidence=@() }
+}
+Resolve-UacpFailureAttribution -Rows $rows -ActiveAssertion 'p06' `
+    -Message 'Fake endpoint setup failed before readiness: DACL readback denied' -Authorized $true
+Write-Output ('P06_ATTRIBUTION=' + ([pscustomobject]@{
+    p03=$rows.p03.outcome; p06=$rows.p06.outcome;
+    restart=$rows.restart.outcome; controlled=$rows.controlled.outcome
+} | ConvertTo-Json -Compress))
+if ($rows.p03.outcome -ne 'pass' -or $rows.p06.outcome -ne 'fail' -or
+    $rows.restart.outcome -ne 'blocked' -or $rows.controlled.outcome -ne 'blocked') {
+    exit 1
+}
+"""
+    result = run_powershell_helpers(
+        powershell_runtime, tmp_path, command, initialize_native=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert '"p03":"pass"' in result.stdout
+    assert '"p06":"fail"' in result.stdout
+    assert '"restart":"blocked"' in result.stdout
 
 
 @pytest.mark.parametrize("detail,expected", (

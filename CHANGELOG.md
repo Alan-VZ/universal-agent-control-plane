@@ -9,6 +9,9 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Configure the P06 fake endpoint's exact consumer process/token query grants
+  under its owned `other` identity, after descriptor readback and before
+  readiness, without coordinator access to the fixture token DACL.
 - Capture private-file integrity during the controlled SQLite fixture with
   shared read-only mapped views, and preserve blocked acceptance outcomes
   without making them eligible.

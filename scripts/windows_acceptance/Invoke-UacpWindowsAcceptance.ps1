@@ -585,19 +585,6 @@ public static class UacpAcceptanceNative {
         }
         return result;
     }
-    static string AddQuery(IntPtr handle,int access,string[] sids) {
-        uint required; GetKernelObjectSecurity(handle,4,null,0,out required);
-        if(required==0) Error("GetKernelObjectSecurity size");
-        byte[] bytes=new byte[required];
-        if(!GetKernelObjectSecurity(handle,4,bytes,required,out required)) Error("GetKernelObjectSecurity");
-        RawSecurityDescriptor descriptor=new RawSecurityDescriptor(bytes,0);
-        if(descriptor.DiscretionaryAcl==null) throw new InvalidOperationException("NULL process/token DACL");
-        foreach(string sid in sids) descriptor.DiscretionaryAcl.InsertAce(descriptor.DiscretionaryAcl.Count,
-            new CommonAce(AceFlags.None,AceQualifier.AccessAllowed,access,new SecurityIdentifier(sid),false,null));
-        byte[] updated=new byte[descriptor.BinaryLength]; descriptor.GetBinaryForm(updated,0);
-        if(!SetKernelObjectSecurity(handle,4,updated)) Error("SetKernelObjectSecurity query-only");
-        return descriptor.GetSddlForm(AccessControlSections.Access);
-    }
     static string SecurityDescriptorSnapshot(IntPtr handle) {
         uint required;
         const uint ownerGroupDacl=7;
@@ -654,19 +641,6 @@ public static class UacpAcceptanceNative {
             }
         }
         return result;
-    }
-    public static string[] QueryRights(int pid,string[] sids) {
-        IntPtr process=OpenProcess(0x61000,false,pid);
-        if(process==IntPtr.Zero) Error("OpenProcess query ACL");
-        try { return QueryRightsForHandle(process,sids); } finally { CloseHandle(process); }
-    }
-    public static string[] QueryRightsForHandle(IntPtr process,string[] sids) {
-        IntPtr token=IntPtr.Zero;
-        try {
-            string processAcl=AddQuery(process,0x1000,sids);
-            if(!OpenProcessToken(process,0x60008,out token)) Error("OpenProcessToken query ACL");
-            return new string[]{processAcl,AddQuery(token,8,sids)};
-        } finally { if(token!=IntPtr.Zero) CloseHandle(token); }
     }
     public static Gate Event(string name,string sddl) {
         RawSecurityDescriptor descriptor=new RawSecurityDescriptor(sddl); byte[] bytes=new byte[descriptor.BinaryLength];
@@ -1821,6 +1795,90 @@ function Get-UacpObjectProperty {
     return $property.Value
 }
 
+function Wait-UacpFakeEndpointReady {
+    <#.SYNOPSIS Waits for owned fake-endpoint setup and retains a failure receipt. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][object]$Gate,
+          [Parameter(Mandatory = $true)][hashtable]$Probe)
+    if ($Gate.Wait(5000)) { return }
+    if (Test-Path -LiteralPath $Probe.output) {
+        $receipt = Get-Content -LiteralPath $Probe.output -Raw -ErrorAction Stop
+        throw 'Fake endpoint setup failed before readiness: ' + $receipt
+    }
+    throw 'Fake endpoint did not become ready within 5000 milliseconds'
+}
+
+function Test-UacpExactQueryAce {
+    <#.SYNOPSIS Verifies one direct unflagged exact query ACE for the consumer. #>
+    [CmdletBinding()]
+    param([AllowNull()][object]$Snapshot, [Parameter(Mandatory = $true)][string]$Sid,
+          [Parameter(Mandatory = $true)][int]$Mask)
+    if ($null -eq $Snapshot) { return $false }
+    $acesProperty = $Snapshot.PSObject.Properties['aces']
+    if ($null -eq $acesProperty -or $null -eq $acesProperty.Value) { return $false }
+    $consumerAces = @($acesProperty.Value | Where-Object { $_.sid -ceq $Sid })
+    if ($consumerAces.Count -ne 1) { return $false }
+    $ace = $consumerAces[0]
+    return [int]$ace.type -eq 0 -and [int]$ace.flags -eq 0 -and [int]$ace.mask -eq $Mask
+}
+
+function Test-UacpP06IdentityProof {
+    <#.SYNOPSIS Verifies that P06 reached an exact server-identity rejection with no request bytes. #>
+    [CmdletBinding()]
+    param([AllowNull()][object]$ClientReply, [AllowNull()][object]$FakeResult,
+          [Parameter(Mandatory = $true)][string]$IntendedServerSid,
+          [Parameter(Mandatory = $true)][string]$ConsumerSid)
+    if ($null -eq $ClientReply -or $null -eq $FakeResult) { return $false }
+    $fakeData = if ($FakeResult -is [System.Collections.IDictionary]) { $FakeResult['data'] }
+                else { Get-UacpObjectProperty -Object $FakeResult -Name 'data' }
+    $fakeToken = if ($FakeResult -is [System.Collections.IDictionary]) { $FakeResult['token'] }
+                 else { Get-UacpObjectProperty -Object $FakeResult -Name 'token' }
+    $security = Get-UacpObjectProperty -Object $fakeData -Name 'security'
+    $process = Get-UacpObjectProperty -Object $security -Name 'process'
+    $token = Get-UacpObjectProperty -Object $security -Name 'token'
+    if ((Get-UacpObjectProperty -Object $fakeData -Name 'passed' -Default $false) -ne $true -or
+        (Get-UacpObjectProperty -Object $fakeData -Name 'candidate_bytes_received' -Default -1) -ne 0 -or
+    (Get-UacpObjectProperty -Object $security -Name 'phase') -cne 'fake_endpoint_owned_query_setup' -or
+        (Get-UacpObjectProperty -Object $security -Name 'status') -cne 'passed' -or
+        (Get-UacpObjectProperty -Object $security -Name 'intended_sid') -cne $IntendedServerSid -or
+        (Get-UacpObjectProperty -Object $security -Name 'observed_sid') -cne $IntendedServerSid -or
+        (Get-UacpObjectProperty -Object $security -Name 'consumer_sid') -cne $ConsumerSid -or
+        (Get-UacpObjectProperty -Object $fakeToken -Name 'sid') -cne $IntendedServerSid -or
+        (Get-UacpObjectProperty -Object $process -Name 'requested_access') -cne '0x61000' -or
+        (Get-UacpObjectProperty -Object $process -Name 'granted_access') -cne '0x1000' -or
+        (Get-UacpObjectProperty -Object $token -Name 'requested_access') -cne '0x60008' -or
+        (Get-UacpObjectProperty -Object $token -Name 'granted_access') -cne '0x8' -or
+        (Get-UacpObjectProperty -Object $process -Name 'handle_acquired' -Default $false) -ne $true -or
+        (Get-UacpObjectProperty -Object $token -Name 'handle_acquired' -Default $false) -ne $true -or
+        (Get-UacpObjectProperty -Object $process -Name 'update_completed' -Default $false) -ne $true -or
+        (Get-UacpObjectProperty -Object $token -Name 'update_completed' -Default $false) -ne $true -or
+        (Get-UacpObjectProperty -Object $process -Name 'handle_close_succeeded' -Default $false) -ne $true -or
+        (Get-UacpObjectProperty -Object $token -Name 'handle_close_succeeded' -Default $false) -ne $true -or
+        (Get-UacpObjectProperty -Object $process -Name 'pid') -ne
+            (Get-UacpObjectProperty -Object $fakeToken -Name 'pid')) {
+        return $false
+    }
+    $cleanupErrors = @(Get-UacpObjectProperty -Object $security -Name 'cleanup_errors' -Default @())
+    if ($cleanupErrors.Count -ne 0 -or
+        -not (Test-UacpExactQueryAce -Snapshot (Get-UacpObjectProperty -Object $process -Name 'dacl_after') `
+            -Sid $ConsumerSid -Mask 0x1000) -or
+        -not (Test-UacpExactQueryAce -Snapshot (Get-UacpObjectProperty -Object $token -Name 'dacl_after') `
+            -Sid $ConsumerSid -Mask 0x8)) {
+        return $false
+    }
+    $requestSentProperty = $ClientReply.PSObject.Properties['request_sent']
+    $stage = Get-UacpObjectProperty -Object $ClientReply -Name 'stage'
+    $errorKind = Get-UacpObjectProperty -Object $ClientReply -Name 'error'
+    $detail = Get-UacpObjectProperty -Object $ClientReply -Name 'detail'
+    return $null -ne $requestSentProperty -and
+        $stage -ceq 'server_identity' -and
+        $errorKind -ceq 'AuthorityError' -and
+        $detail -ceq 'Named-pipe server has an unexpected Windows identity' -and
+        $requestSentProperty.Value -eq $false -and
+        $null -eq (Get-UacpObjectProperty -Object $ClientReply -Name 'response') -and
+        $null -eq (Get-UacpObjectProperty -Object $ClientReply -Name 'winerror')
+}
+
 function Wait-UacpStartupQueryEvidence {
     <#.SYNOPSIS Waits briefly for PID-bound Authority startup evidence and preserves failures. #>
     [CmdletBinding()]
@@ -2626,10 +2684,12 @@ try {
     $fakePrefix = 'Global\UACP.Acceptance.' + $Script:Nonce + '.fake'
     $fakeReady = New-UacpGate -Name ($fakePrefix + '.ready') -ExtraAces ('(A;;0x2;;;' + $Script:Identities.other + ')')
     $fakeStop = New-UacpGate -Name ($fakePrefix + '.stop') -ExtraAces ('(A;;0x100000;;;' + $Script:Identities.other + ')')
-    $fake = Start-UacpProbe -Role other -Plan @{ action = 'fake'; client_sid = $Script:Identities.consumer; ready = ($fakePrefix + '.ready'); stop = ($fakePrefix + '.stop') }
-    if (-not $PSCmdlet.ShouldProcess($fake.child.pid, 'Grant consumer query-only access to the owned fake endpoint process/token')) { throw 'Fake endpoint query setup was not authorized' }
-    $fakeDescriptors = [UacpAcceptanceNative]::QueryRightsForHandle($fake.child.process, @($Script:Identities.consumer))
-    if (-not $fakeReady.Wait(5000)) { throw 'Fake endpoint did not become ready' }
+    $fake = Start-UacpProbe -Role other -Plan @{
+        action = 'fake'; server_sid = $Script:Identities.other;
+        client_sid = $Script:Identities.consumer; ready = ($fakePrefix + '.ready');
+        stop = ($fakePrefix + '.stop')
+    }
+    Wait-UacpFakeEndpointReady -Gate $fakeReady -Probe $fake
     $forged = Invoke-UacpProbe -Role consumer -Plan @{ action = 'request'; channel = 'submission'; request = @{ operation = 'status'; candidate_id = $candidateId }; expect = 'refused' }
     $squatFailed = $false
     try { Start-UacpService -Name UACPAuthority | Out-Null }
@@ -2645,7 +2705,9 @@ try {
     }
     $fakeStop.Signal()
     $fakeResult = Receive-UacpProbe -Probe $fake
-    Add-UacpObservation -Id P06-server-identity -Passed ($forged.data.reply.stage -eq 'server_identity' -and $forged.data.reply.detail -ceq 'Named-pipe server has an unexpected Windows identity' -and -not $forged.data.reply.request_sent -and $fakeResult.data.candidate_bytes_received -eq 0) -Proof @{ token = $forged.token; ipc = @($forged.data, $fakeResult.data); scm = @{ state = [UacpAcceptanceNative]::State('UACPAuthority'); fake_query_descriptors = $fakeDescriptors } }
+    $identityRejected = Test-UacpP06IdentityProof -ClientReply $forged.data.reply -FakeResult $fakeResult `
+        -IntendedServerSid $Script:Identities.other -ConsumerSid $Script:Identities.consumer
+    Add-UacpObservation -Id P06-server-identity -Passed $identityRejected -Proof @{ token = $forged.token; ipc = @($forged.data, $fakeResult.data); scm = @{ state = [UacpAcceptanceNative]::State('UACPAuthority'); fake_query_descriptors = $fakeResult.data.security } }
     Add-UacpObservation -Id P06-squat -Passed $squatFailed -Proof @{ token = $fakeResult.token; scm = [UacpAcceptanceNative]::State('UACPAuthority') }
     Start-UacpService -Name UACPAuthority | Out-Null
     Start-UacpService -Name UACPValidator | Out-Null
