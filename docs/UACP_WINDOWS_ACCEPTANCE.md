@@ -1244,6 +1244,22 @@ application request. The fake endpoint independently confirms that it received
 zero request bytes. A generic access denial, unavailable identity, failed launch,
 setup failure, timeout or descriptor error cannot satisfy P06.
 
+For controlled Authority scheduling, the test service host reads
+`authority-control.json` through a replacement-compatible Windows file handle.
+The reader opens with `GENERIC_READ` and `FILE_SHARE_READ | FILE_SHARE_WRITE |
+FILE_SHARE_DELETE`, reads the fixed file length once, requires a complete
+bounded JSON object, and closes the handle in `finally`. A concurrently
+published replacement can therefore rename the path while the reader retains
+the old file object; the reader may observe either complete old or complete new
+content, but never a partial mix. Complete stale snapshots are treated as
+snapshots rather than retried. Malformed data and open/read/parse errors remain
+failures, and the reader preserves the original exception while retaining any
+close failure. The coordinator's protected atomic writer and its exact
+security/ownership verification are unchanged. Ordinary Windows regressions
+reproduce the default reader's share conflict and exercise the explicit reader
+across repeated replacements, N01/N02 case snapshots, deadline expiry,
+malformed data and handle cleanup.
+
 ## Checkpoints and evidence classes
 
 Production-host installation, real identities, private-record/code/configuration/

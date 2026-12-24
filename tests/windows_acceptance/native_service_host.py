@@ -14,6 +14,59 @@ from typing import Any, Callable, TextIO
 
 from universal_agent_control_plane import authority_windows as production
 
+CONTROL_READ_ACCESS = 0x80000000
+CONTROL_READ_SHARE = 0x7
+CONTROL_READ_LIMIT = 65536
+CONTROL_READ_TIMEOUT = 0.25
+
+
+def read_control_json(
+    native: production.WindowsSecurity,
+    path: Path,
+    *,
+    timeout: float = CONTROL_READ_TIMEOUT,
+    limit: int = CONTROL_READ_LIMIT,
+) -> dict[str, Any]:
+    """Read one complete, replacement-compatible JSON control snapshot."""
+    if timeout <= 0 or limit <= 0:
+        raise ValueError("Control read timeout and limit must be positive")
+    deadline = time.monotonic() + timeout
+    handle = native.file.CreateFile(
+        str(path), CONTROL_READ_ACCESS, CONTROL_READ_SHARE, None, 3, 0, None,
+    )
+    original_error: Exception | None = None
+    try:
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Control read deadline expired before reading {path}")
+        size = native.file.GetFileSize(handle)
+        if size > limit:
+            raise ValueError(f"Control snapshot exceeds {limit} bytes: {path}")
+        result = 0
+        payload = b""
+        if size:
+            result, data = native.file.ReadFile(handle, size, None)
+            payload = bytes(data)
+        if result != 0:
+            raise OSError(f"Control read returned native status {result}: {path}")
+        if len(payload) != size:
+            raise OSError(f"Control read was incomplete: {len(payload)}/{size} bytes")
+        value = json.loads(payload.decode("utf-8-sig"))
+        if not isinstance(value, dict):
+            raise ValueError(f"Control snapshot must be a JSON object: {path}")
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Control read deadline expired while reading {path}")
+        return value
+    except Exception as exc:
+        original_error = exc
+        raise
+    finally:
+        try:
+            handle.Close()
+        except Exception as close_error:
+            if original_error is None:
+                raise
+            original_error.__dict__.setdefault("cleanup_errors", []).append(str(close_error))
+
 
 def remaining_line(function: Callable[..., Any]) -> int:
     source, first = inspect.getsourcelines(function)
@@ -72,7 +125,7 @@ class Observer:
                 self._failure(stage, exc)
 
     def plan(self) -> dict[str, Any]:
-        return json.loads(self.control.read_text(encoding="utf-8-sig"))
+        return read_control_json(self.native, self.control)
 
     def trace(self, frame: FrameType, event: str, argument: Any) -> Any:
         if frame.f_code.co_filename != production.__file__:
@@ -196,13 +249,13 @@ def main() -> None:
                 temporary.replace(args.output)
 
             try:
-                plan = json.loads(args.control.read_text(encoding="utf-8-sig"))
+                native = production.WindowsSecurity()
+                plan = read_control_json(native, args.control)
                 report["token"] = _token()
                 if report["token"]["sid"] != plan["service_sid"]:
                     raise ValueError("Sidecar identity does not match Authority SID")
                 report["phase"] = "armed"
                 publish()
-                native = production.WindowsSecurity()
                 start = native.event.OpenEvent(0x100000, False, plan["start"])
                 try:
                     if native.event.WaitForSingleObject(start, 30000) != 0:
@@ -261,7 +314,7 @@ def main() -> None:
 
                 try:
                     native = production.WindowsSecurity()
-                    plan = json.loads(args.control.read_text(encoding="utf-8-sig"))
+                    plan = read_control_json(native, args.control)
                     report["token"] = _token()
                     if report["token"]["sid"] != plan["service_sid"]:
                         raise ValueError("Service identity does not match discovered Authority SID")
@@ -275,7 +328,7 @@ def main() -> None:
                     publish()
                     deadline = time.monotonic() + 90
                     while not self.stop.wait(0.1):
-                        control = json.loads(args.control.read_text(encoding="utf-8-sig"))
+                        control = read_control_json(native, args.control)
                         if control.get("action") == "release":
                             break
                         if time.monotonic() >= deadline:
@@ -317,7 +370,7 @@ def main() -> None:
             production.verify_deployment(production.load_config(), native, "validator", require_identity=True)
             seen: set[str] = set()
             while not self.stop.wait(0.1):
-                plan = json.loads(args.control.read_text(encoding="utf-8-sig"))
+                plan = read_control_json(native, args.control)
                 if plan.get("action") and plan.get("case_id") not in seen:
                     seen.add(plan["case_id"])
                     result = {"case_id": plan["case_id"], "token": _token()}

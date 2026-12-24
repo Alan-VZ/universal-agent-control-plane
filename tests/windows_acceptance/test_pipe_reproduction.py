@@ -78,6 +78,185 @@ def test_client_refuses_wrong_identity_and_does_not_retry_readiness_or_open_fail
     native.file.CreateFile.assert_not_called()
 
 
+def _control_reader_native(payload: bytes) -> tuple[SimpleNamespace, Mock]:
+    handle = Mock(name="control-handle")
+    native = SimpleNamespace(file=SimpleNamespace(
+        CreateFile=Mock(return_value=handle),
+        GetFileSize=Mock(return_value=len(payload)),
+        ReadFile=Mock(return_value=(0, payload)),
+    ))
+    return native, handle
+
+
+def test_control_reader_opens_once_reads_one_complete_object_and_closes() -> None:
+    payload = b'{"case_id":"N02-read","mode":"deadline-read"}'
+    native, handle = _control_reader_native(payload)
+
+    value = native_service_host.read_control_json(native, Path("authority-control.json"))
+
+    assert value == {"case_id": "N02-read", "mode": "deadline-read"}
+    native.file.CreateFile.assert_called_once_with(
+        "authority-control.json", 0x80000000, 0x7, None, 3, 0, None,
+    )
+    native.file.ReadFile.assert_called_once_with(handle, len(payload), None)
+    handle.Close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("failure", ["oversized", "short", "malformed", "not-object", "status", "read"])
+def test_control_reader_preserves_validation_and_native_errors_and_closes(failure: str) -> None:
+    payload = b'{"case_id":"idle"}'
+    native, handle = _control_reader_native(payload)
+    expected: type[BaseException]
+    message = ""
+    if failure == "oversized":
+        native.file.GetFileSize.return_value = 2
+        expected, message = ValueError, "exceeds 1 bytes"
+    elif failure == "short":
+        native.file.ReadFile.return_value = (0, payload[:-1])
+        expected, message = OSError, "Control read was incomplete"
+    elif failure == "malformed":
+        native.file.ReadFile.return_value = (0, b"{")
+        native.file.GetFileSize.return_value = 1
+        expected, message = json.JSONDecodeError, ""
+    elif failure == "not-object":
+        native.file.ReadFile.return_value = (0, b"[]")
+        native.file.GetFileSize.return_value = 2
+        expected, message = ValueError, "JSON object"
+    elif failure == "status":
+        native.file.ReadFile.return_value = (997, payload)
+        expected, message = OSError, "native status 997"
+    else:
+        original = PermissionError(13, "control read denied")
+        native.file.ReadFile.side_effect = original
+        expected, message = PermissionError, "control read denied"
+
+    with pytest.raises(expected, match=message or None) as caught:
+        native_service_host.read_control_json(
+            native, Path("authority-control.json"),
+            limit=1 if failure == "oversized" else 65536,
+        )
+
+    if failure == "read":
+        assert caught.value is original
+    native.file.CreateFile.assert_called_once()
+    assert native.file.ReadFile.call_count <= 1
+    handle.Close.assert_called_once_with()
+
+
+def test_control_reader_preserves_original_error_when_close_fails() -> None:
+    native, handle = _control_reader_native(b'{"case_id":"idle"}')
+    original = PermissionError(13, "control read denied")
+    close_error = OSError(5, "control close denied")
+    native.file.ReadFile.side_effect = original
+    handle.Close.side_effect = close_error
+
+    with pytest.raises(PermissionError, match="control read denied") as caught:
+        native_service_host.read_control_json(native, Path("authority-control.json"))
+
+    assert caught.value is original
+    assert caught.value.cleanup_errors == [str(close_error)]
+    handle.Close.assert_called_once_with()
+
+
+def test_control_reader_preserves_close_error_after_successful_read() -> None:
+    native, handle = _control_reader_native(b"{}")
+    close_error = OSError(5, "control close denied")
+    handle.Close.side_effect = close_error
+
+    with pytest.raises(OSError, match="control close denied") as caught:
+        native_service_host.read_control_json(native, Path("authority-control.json"))
+
+    assert caught.value is close_error
+
+
+def test_control_reader_deadline_closes_without_reading(monkeypatch: pytest.MonkeyPatch) -> None:
+    native, handle = _control_reader_native(b"{}")
+    monkeypatch.setattr(native_service_host.time, "monotonic", Mock(side_effect=[1.0, 1.1]))
+
+    with pytest.raises(TimeoutError, match="deadline expired before reading"):
+        native_service_host.read_control_json(
+            native, Path("authority-control.json"), timeout=0.05,
+        )
+
+    native.file.GetFileSize.assert_not_called()
+    native.file.ReadFile.assert_not_called()
+    handle.Close.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    ("case_id", "mode"),
+    [
+        ("N01-normal", "normal"),
+        ("N01-fallback", "fallback"),
+        ("N02-read", "deadline-read"),
+        ("N02-write", "deadline-write"),
+    ],
+)
+def test_observer_plan_is_the_shared_control_reader_for_remaining_cases(
+    monkeypatch: pytest.MonkeyPatch,
+    case_id: str,
+    mode: str,
+) -> None:
+    monkeypatch.setattr(native_service_host.production.WindowsSecurity, "__init__", lambda self: None)
+    native = object()
+    observer = native_service_host.Observer(Path("authority-control.json"), Mock())
+    observer.native = native
+    plan = {"case_id": case_id, "mode": mode}
+    reader = Mock(return_value=plan)
+    monkeypatch.setattr(native_service_host, "read_control_json", reader)
+
+    assert observer.plan() == plan
+    reader.assert_called_once_with(native, Path("authority-control.json"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file sharing and atomic replacement required")
+def test_default_python_reader_blocks_atomic_replacement(
+    tmp_path: Path,
+) -> None:
+    control = tmp_path / "authority-control.json"
+    replacement = tmp_path / "authority-control.next.json"
+    control.write_text('{"generation":0}', encoding="utf-8")
+    replacement.write_text('{"generation":1}', encoding="utf-8")
+
+    with control.open("r", encoding="utf-8") as held:
+        held.read(1)
+        with pytest.raises(PermissionError):
+            replacement.replace(control)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file sharing and atomic replacement required")
+def test_control_reader_reads_complete_stale_generations_through_atomic_replacements(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    control = tmp_path / "authority-control.json"
+    control.write_text('{"generation":0}', encoding="utf-8")
+    native = native_service_host.production.WindowsSecurity()
+    real_read = native.file.ReadFile
+    replacements = 0
+
+    def replace_then_read(handle: object, size: int, overlapped: object) -> tuple[int, bytes]:
+        nonlocal replacements
+        if replacements < 4:
+            replacements += 1
+            replacement = tmp_path / f"authority-control-{replacements}.json"
+            replacement.write_text(
+                json.dumps({"generation": replacements}), encoding="utf-8",
+            )
+            replacement.replace(control)
+        return real_read(handle, size, overlapped)
+
+    monkeypatch.setattr(native.file, "ReadFile", replace_then_read)
+    generations = [
+        native_service_host.read_control_json(native, control)["generation"]
+        for _ in range(4)
+    ]
+    monkeypatch.undo()
+
+    assert generations == [0, 1, 2, 3]
+    assert native_service_host.read_control_json(native, control)["generation"] == 4
+
+
 @pytest.mark.parametrize("failure", ["none", "open", "initial", "write", "flush", "close", "receipt"])
 def test_controlled_trace_single_open_and_shutdown(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
     monkeypatch.setattr(native_service_host.production.WindowsSecurity, "__init__", lambda self: None)
@@ -468,7 +647,10 @@ def test_service_host_preserves_cases_and_closes_created_handles(
     }
     reads = iter([json.dumps(plan), json.dumps({"action": "release"})])
     reports = []
-    monkeypatch.setattr(Path, "read_text", lambda *_args, **_kwargs: next(reads))
+    monkeypatch.setattr(
+        native_service_host, "read_control_json",
+        lambda *_args, **_kwargs: json.loads(next(reads)),
+    )
     def write_report(_path: Path, content: str, **_kwargs: Any) -> None:
         report = json.loads(content)
         reports.append(report)
@@ -1113,6 +1295,12 @@ def test_authority_sidecar_host_runs_fixture_only_under_expected_identity(
     event = Mock()
     event.WaitForSingleObject.return_value = 0
     monkeypatch.setattr(native_service_host.production, "WindowsSecurity", lambda: SimpleNamespace(event=event))
+    monkeypatch.setattr(
+        native_service_host, "read_control_json",
+        lambda *_args, **_kwargs: {
+            "action": "sidecars", "service_sid": "authority", "start": "gate",
+        },
+    )
     monkeypatch.setattr(native_probe, "_token", lambda: {"sid": "authority" if sid_matches else "other", "pid": 42})
     perform = Mock(return_value={"classification": "auxiliary_native_transaction", "passed": True})
     monkeypatch.setattr(native_probe, "perform", perform)
@@ -1364,7 +1552,12 @@ def test_controlled_validator_publishes_case_bound_probe_receipt(
     control.write_text(json.dumps({"action": "access", "case_id": "case-1"}), encoding="utf-8")
     monkeypatch.setattr(native_service_host, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(native_service_host.production, "INSTALL_ROOT", Path(__file__).resolve().parent)
-    monkeypatch.setattr(native_service_host.production, "WindowsSecurity", Mock())
+    native = SimpleNamespace()
+    monkeypatch.setattr(native_service_host.production, "WindowsSecurity", Mock(return_value=native))
+    monkeypatch.setattr(
+        native_service_host, "read_control_json",
+        lambda reader_native, path: json.loads(control.read_text(encoding="utf-8")),
+    )
     monkeypatch.setattr(native_service_host.production, "load_config", Mock())
     monkeypatch.setattr(native_service_host.production, "verify_deployment", Mock())
     monkeypatch.setattr(native_probe, "_token", lambda: {"sid": "validator", "pid": 42})
