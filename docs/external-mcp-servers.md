@@ -19,7 +19,7 @@ security boundaries, verification, and common failure modes.
 | --- | --- | --- | --- | --- |
 | `perplexity` | Perplexity | Hosted Streamable HTTP | None | API key in an HTTP bearer header |
 | `playwright` | Microsoft | Local stdio | Node.js 18+ and `npx` | None |
-| `firecrawl` | Firecrawl | Local stdio | Node.js and `npx` | API key in a process environment variable |
+| `firecrawl` | Firecrawl | Hosted HTTP (local setup) | Browser for OAuth | Host-managed OAuth; stdio/API-key alternative below |
 | `higgsfield` | Higgsfield | Hosted Streamable HTTP | None | OAuth in the browser |
 | `chrome-devtools` | Google Chrome DevTools | Local stdio | Node.js LTS, `npx`, and Chrome | None |
 
@@ -89,6 +89,9 @@ update the version deliberately.
 
 ## Perplexity MCP
 
+The separate UACP `perplexity_answer` MCP tool uses Perplexity's Agent API, not
+the hosted Perplexity MCP server. See [UACP Perplexity Agent API](#uacp-perplexity-agent-api).
+
 ### Configuration
 
 ```json
@@ -127,6 +130,50 @@ If hosted HTTP is not suitable, Perplexity also publishes
 `npx -y @perplexity-ai/mcp-server` with `PERPLEXITY_API_KEY` supplied through the same
 VS Code input. The hosted endpoint is preferred here because it requires no local package
 startup or updates.
+
+## UACP Perplexity Agent API
+
+The UACP server exposes `perplexity_answer` using the official Python SDK.
+Install the project as described above; `perplexityai` is a project dependency.
+Set `PERPLEXITY_API_KEY` securely in the environment of the UACP server process.
+On Windows, add it as a user environment variable and restart VS Code and the
+UACP server. Do not put its value in a configuration file or chat.
+
+For a native Copilot stdio server, explicitly forward the variable in the UACP
+server's `env` object if the host does not inherit it:
+
+```json
+{
+  "PERPLEXITY_API_KEY": "${PERPLEXITY_API_KEY}"
+}
+```
+
+Add this entry to the existing `env` object; do not replace its other entries.
+Configure the variable on the machine or container running UACP, including
+remote hosts. The server reports an error if the variable is missing.
+
+For example, invoke the UACP MCP tool with:
+
+```json
+{
+  "question": "Find the current official VS Code MCP configuration guide.",
+  "effort": "low"
+}
+```
+
+The `effort` parameter defaults to `low`; `fast`, `medium`, `high`, `xhigh`,
+and `ultra` are also accepted. Pass an earlier `response_id` as
+`previous_response_id` for a follow-up. The result contains `answer`,
+`response_id`, `model`, `sources`, and `citations`. Sources and citations may
+be empty: web search is enabled and requested, but the provider decides whether
+to call it. Failed or incomplete responses are errors. A `429` reports the
+provider's numeric `Retry-After` when supplied; the adapter does not retry.
+
+Questions leave the machine and may incur Perplexity charges. Perplexity can
+persist response and conversation state. Do not send sensitive material. The
+UACP HTTP MCP endpoint has no client authentication; keep it on loopback and
+restrict local access to trusted clients. This tool is separate from the
+hosted Perplexity MCP connection above.
 
 ## Playwright MCP
 
@@ -170,6 +217,11 @@ control browsers, so enabling only the one required for a task reduces tool ambi
 model context use.
 
 ## Firecrawl MCP
+
+The local interactive-host setup now uses hosted OAuth. See
+[Firecrawl connections](FIRECRAWL_SETUP.md) for Codex, VS Code/Copilot and the
+independent UACP client, including verified states and remaining authentication.
+The stdio definition below is an alternative for API-key-based unattended use.
 
 ### Configuration
 
@@ -215,9 +267,10 @@ Firecrawl also provides:
 - `https://mcp.firecrawl.dev/v2/mcp-oauth` for interactive OAuth
 - `https://mcp.firecrawl.dev/v2/mcp-search` for a smaller read-only search surface
 
-The local stdio package is configured because it exposes the standard full server profile
-and uses VS Code's secure input flow. Do not add a second Firecrawl entry unless you
-intentionally want a different endpoint or tool profile.
+The workspace configuration uses the OAuth endpoint, and Copilot's portable user
+configuration uses the same endpoint. The stdio alternative uses a process
+environment key. Do not add a second Firecrawl entry unless you intentionally
+want a different endpoint or tool profile.
 
 For a self-hosted Firecrawl deployment, set `FIRECRAWL_API_URL` in the server environment
 and follow the upstream authentication guidance for that deployment.

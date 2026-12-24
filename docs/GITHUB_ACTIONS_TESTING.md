@@ -1,0 +1,199 @@
+# Testing UACP on GitHub Actions
+
+GitHub Actions gives this public repository disposable Windows and Linux test
+machines without running a VM on the developer's laptop. It is suitable for
+automated tests and short-lived deployment experiments. It is not a permanent
+UACP service host or an interactive remote desktop.
+
+## Verified access and first live run
+
+On 2026-12-19 UTC, the existing GitHub CLI login for `Alan-VZ` successfully:
+
+- Read repository metadata and confirmed that the repository is public and the
+  account has `ADMIN` permission.
+- Read the committed CI workflow and manually dispatched it on `main`.
+- Retrieved job status from GitHub's API.
+
+The local network sandbox initially prevented API access and made `gh auth status`
+report an invalid login. Retrying with permitted external network access succeeded;
+no credential replacement was needed. A network failure alone is not evidence
+that the user's GitHub credential is invalid.
+
+First live test:
+
+- [Run 50441353511](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/50441353511)
+- Commit: `c770b262154c32d7e1d6056f1fe15d1159c9a6de`
+- Workflow: `.github/workflows/ci.yml`; event: `workflow_dispatch`.
+- Matrix: Windows and Ubuntu, each with Python 3.10, 3.12 and 3.13.
+- Result: **all six jobs passed**, with **58 tests passed per job** (348 test
+  executions across six environments, not 348 distinct tests). Python 3.10
+  jobs reported one warning each; no failing tests were reported.
+- Windows used Server 2025, image `windows-2025-vs2026`, version
+  `20261213.340.1`. Ubuntu used image `ubuntu-26.04`, version `20261214.36.1`.
+- Full job logs were retrieved successfully. The artifact API returned zero
+  artifacts: the current workflow does not upload separate test reports.
+
+**This run tests committed code, not the current local working directory.** The
+authority/lifecycle implementation files were still uncommitted locally at
+dispatch. A successful run cannot establish acceptance of those files, service
+provisioning, real-account isolation, or restricted worker execution.
+
+## Authorization
+
+| Operation | Access needed |
+| --- | --- |
+| Browse this public repository and public workflow metadata | Public read access; some log/artifact operations require sign-in |
+| Manually run CI | Signed-in account with repository write access and an enabled workflow with `workflow_dispatch` on the default branch |
+| Dispatch through a fine-grained token | Repository access plus Actions write permission |
+| Change workflow/source files | Repository write access and credential permission to modify the relevant files/workflows; branch protections still apply |
+| Provision test accounts/services inside a runner | A reviewed workflow/script using runner privileges; distinct from GitHub repository permissions |
+| Provision services on the user's computer | Separate explicit authorization; a cloud test does not authorize local provisioning |
+
+The existing CLI credential was sufficient for this test. Its observed scopes
+include `repo` and `workflow`; these are an observation, not a recommendation to
+give every future client broad permissions. No token value belongs in this guide,
+workflow logs or test artifacts. Prefer repository-scoped, least-privilege access
+for a dedicated automation identity.
+
+GitHub documents [manual workflow authorization](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
+and [workflow dispatch API permissions](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event).
+
+## What can be loaded and run
+
+The first live CI run checked out its selected Git commit, set up Python,
+installed the project with `python -m pip install -e ".[dev]"`, and executed
+`python -m pytest`.
+This exercises source checkout, dependency downloads, package installation and
+test execution on actual hosted machines.
+
+The updated local CI workflow now explicitly installs `.[dev,windows-service]`
+on Windows and `.[dev]` on other platforms. Windows impersonation fixtures fail,
+rather than silently skip, when pywin32 is missing. Run 50441353511 did not test
+that workflow correction or the new transport implementation; a new run must
+check out the reviewed correction's exact commit before claiming cloud results.
+
+Additional reviewed workflows can load repository fixtures and scripts, install
+declared dependencies, run PowerShell/Python commands, and upload selected reports
+as artifacts. They can start temporary local processes for CLI, MCP, HTTP and
+named-pipe integration tests. The runner's `localhost` refers to that cloud
+machine: it cannot reach the laptop's LM Studio at `127.0.0.1:1234` or Playpen at
+`127.0.0.1:8765` through those addresses.
+
+No model inference is necessary for UACP's authority/transport tests. Large model
+downloads, GPU inference, provider keys and paid API calls are outside this test.
+No scanner was run by this first workflow. Adding a scanner requires checking
+its dependency, network, privacy and provider requirements separately.
+
+For public repositories GitHub currently documents standard Windows runners with
+4 CPUs, 16 GB RAM and 14 GB SSD. Standard public-repository runner compute is free;
+private repositories, larger runners and storage have separate billing rules.
+Do not assume that every GitHub product is free. See the
+[hosted runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+and [Actions billing guidance](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
+
+Each ordinary hosted Windows/Linux job gets a fresh VM. Keep required evidence in
+logs or deliberately uploaded artifacts; do not depend on the machine surviving
+the job. Cache contents are performance aids, not trusted approval evidence.
+
+## Run and inspect the current CI
+
+In the browser, open [CI](https://github.com/Alan-VZ/universal-agent-control-plane/actions/workflows/ci.yml),
+choose **Run workflow**, select the intended branch, and run it. Expand each job
+and its **Run tests** step to see failures and the pytest summary.
+
+Equivalent PowerShell commands, usable from any directory:
+
+```powershell
+gh auth status
+gh repo view Alan-VZ/universal-agent-control-plane --json isPrivate,viewerPermission
+gh workflow view ci.yml --repo Alan-VZ/universal-agent-control-plane --yaml
+gh workflow run ci.yml --repo Alan-VZ/universal-agent-control-plane --ref main
+gh run list --repo Alan-VZ/universal-agent-control-plane --workflow ci.yml --event workflow_dispatch --limit 5
+```
+
+After identifying the new run ID:
+
+```powershell
+gh run view RUN_ID --repo Alan-VZ/universal-agent-control-plane
+gh run view RUN_ID --repo Alan-VZ/universal-agent-control-plane --log-failed
+gh run view RUN_ID --repo Alan-VZ/universal-agent-control-plane --log
+```
+
+Replace `RUN_ID` with the actual number. Check the run's commit SHA before
+interpreting its result. To test new local changes, first put the reviewed changes
+on a remote branch and run that branch; merely editing files on the laptop does
+not change a GitHub job. Do not bundle unrelated working-tree changes into a test
+commit. The Pages deployment workflow is separate from CI and is not needed here.
+
+## Next UACP cloud test: proposed, not yet executed
+
+Use the existing CI for ordinary regression tests. Add a separate, manually
+triggered Windows deployment test for actual account/service/ACL/IPC acceptance.
+Keep its provisioning entirely within the disposable runner.
+
+1. Check out the exact reviewed implementation commit and record the image,
+   Python, dependency and toolchain versions. Prefer an explicit supported
+   Windows image label for repeatable deployment tests.
+2. Install the declared Windows extra (`.[dev,windows-service]`) and fail when
+   required native dependencies are missing. This is already explicit in the
+   local ordinary CI correction, but not in the first live run's committed
+   workflow. Dependency availability alone does not prove service isolation.
+3. Create temporary, separate Authority, Validator, reviewer and unprivileged
+   consumer identities and protected test roots. Follow the
+   [authority deployment plan](UACP_AUTHORITY_DEPLOYMENT.md), not fixture SIDs.
+4. Exercise real client/server identity authentication, role-specific startup,
+   denied private-state access, bounded frames, oversized-response recovery,
+   exact evidence binding and rejection of forged or stale claims. Include the
+   connection-failure acceptance checks below.
+5. Confirm that generated approval, publication and execution still refuse.
+   Do not add a CI-only override or treat incomplete scanning as approval.
+6. Stop temporary services/processes, collect sanitized results even on failure,
+   and let the disposable machine be removed. Bound job and subprocess deadlines.
+
+Windows hosted jobs run as administrators with UAC disabled. Therefore a test
+executed only as the default runner account does **not** prove that an ordinary
+consumer or Validator cannot access Authority records. Negative tests must
+actually run under the intended restricted identities. Fixture tests and mocked
+Windows calls remain useful but must be labeled separately from deployment tests.
+
+### Connection-failure acceptance checks
+
+Run these only in the separately authorized disposable Windows deployment job:
+
+- As an allowed non-administrator client, disconnect during ordinary response
+  delivery, after partial delivery, and while receiving the oversized-response
+  fallback. Confirm Windows broken-pipe/closing/disconnected-peer errors close
+  only the affected connection.
+- Exhaust connection read/write deadlines. Confirm pending I/O cancellation
+  completes, the affected handles close, and no application or partial response
+  is retried. Exercise a disconnect during deadline cleanup too.
+- Have a second client obtain a successful response, and probe submission,
+  reviewer and validator channels to confirm the shared service did not stop.
+- Record operation IDs, invocation counts and completed state before/after the
+  failure. A lost response must not replay or roll back completed record work.
+  Do not treat missing delivery as evidence that an operation never committed.
+- Confirm that identity-cleanup failures, unexpected native errors and genuine
+  integrity failures remain fatal. Use controlled fault injection rather than
+  compromising a real identity boundary.
+- Retain sanitized logs, exact commit/toolchain/image identities and separate
+  fixture versus native-account test summaries, including failures and skips.
+  Do not label an administrator-only or fixture pass as deployment acceptance.
+
+Ordinary CI runs synthetic transport and containment fixtures without provisioning
+service identities. A hosted runner is disposable test infrastructure, not proof
+that generated runners are contained. Generated approval, publication and
+execution stay disabled in both test stages. This guide does not authorize
+dispatch, provisioning, real scanner execution or changes to the laptop.
+
+Keep this privileged deployment workflow restricted to trusted reviewed code;
+do not run arbitrary pull-request content with privileged secrets. Use a read-only
+repository token where sufficient, synthetic candidates, no personal credentials,
+and short artifact retention. Public logs and reports must not expose credentials
+or private candidate contents.
+
+Passing this future deployment job would establish evidence for its exact runner
+image and configuration. It would not automatically accept the Windows 11 Home
+laptop, a permanent deployment, the real scanner, or the later restricted-worker
+milestone. Those boundaries remain governed by the
+[Umbilical contract](UACP_UMBILICAL.md) and
+[component lifecycle design](UACP_COMPONENT_LIFECYCLE.md).
