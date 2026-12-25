@@ -101,8 +101,13 @@ universal-agent-control-plane/
 │   ├── instructions/
 │   │   └── global.md
 │   ├── skills/
-│   │   └── example-skill/
-│   │       └── SKILL.md
+│   │   ├── example-skill/
+│   │   │   └── SKILL.md
+│   │   ├── video-transcripts/
+│   │   │   └── SKILL.md
+│   │   └── video-understanding/
+│   │       ├── SKILL.md
+│   │       └── media.py
 │   └── prompts/
 │       └── code-review.md
 ├── src/
@@ -132,7 +137,7 @@ universal-agent-control-plane/
 ```
 
 The repository now includes a working Python MCP server, canonical registry, example
-skill and prompt, SQLite-backed shared state, VS Code configuration, and focused tests.
+skill, YouTube transcript and multimodal video skills, and prompt, SQLite-backed shared state, VS Code configuration, and focused tests.
 
 ## Component responsibilities
 
@@ -210,6 +215,8 @@ profiles:
       - instructions/global.md
     skills:
       - example-skill
+      - video-transcripts
+      - video-understanding
 
 targets:
   vscode:
@@ -550,6 +557,35 @@ If the Claude CLI is installed, `install-global` registers the stdio server at u
 If it is absent, the install still configures Claude instructions and skills and returns
 the exact `claude mcp add-json ... --scope user` command to run later.
 
+### YouTube transcript skill
+
+The [`video-transcripts` Agent Skill](registry/skills/video-transcripts/SKILL.md)
+invites hosts to retrieve actual spoken words before interpreting YouTube videos.
+It prefers an available caption/transcript capability, falls back to the configured
+Firecrawl scrape tool or public transcript panel, and reports missing captions
+rather than guessing. It is guidance, not an executable UACP runner: the host
+must have an authorized transcript, web, or browser tool available (or the user
+must provide captions). After pulling this change, run `uacp sync-global` to add the
+live skill links for existing installations. Try asking your agent to summarize a
+YouTube link and identify the transcript source and any caption limitations.
+
+### Multimodal video understanding
+
+The [`video-understanding` skill](registry/skills/video-understanding/SKILL.md)
+adds a host-executed workflow for captions, audio ASR, visual scene analysis,
+lip-reading (visual speech recognition), and translation into a selected target
+language. It selects tools available to the host and labels which evidence was
+actually obtained. The included optional [local-media helper](registry/skills/video-understanding/media.py)
+probes authorized local media, extracts bounded image samples with FFmpeg, and
+can use a separately provisioned faster-whisper model to transcribe audio.
+The skill describes Qwen3-VL/LM Studio visual analysis, Oxford MultiVSR lip-reading,
+and translation via an available language model or MT backend. It does not bundle
+models, configure external services, download remote media, or add a server runner.
+MultiVSR covers 13 languages, not all languages; translation depends on the selected
+backend and lip-reading estimates are uncertain. See the skill for setup, privacy,
+coverage, resource limits, and verification. Run `uacp sync-global` after pulling
+changes to install new skill links.
+
 ### Precedence and project overrides
 
 Global configuration supplies defaults; it does not remove native project customization.
@@ -625,6 +661,9 @@ semantics.
 ## License
 
 This project is licensed under the **MIT License**. See the [LICENSE](LICENSE) file for details.
+
+The video skills credit their upstream providers, authors, research papers, and
+separate licensing terms in [Third-party acknowledgements](THIRD_PARTY_NOTICES.md).
 
 Copyright © 2026 Alan Van Zandt
 

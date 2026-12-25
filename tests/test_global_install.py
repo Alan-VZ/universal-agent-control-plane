@@ -98,6 +98,24 @@ def test_global_install_uses_canonical_instruction_and_skill_links(
     ).resolve()
 
 
+def test_video_transcript_skill_is_linked_and_removed(tmp_path: Path) -> None:
+    installer = make_installer(tmp_path)
+    installer.install(configure_claude_mcp=False)
+    for name in ("video-transcripts", "video-understanding"):
+        target = PROJECT_ROOT / "registry" / "skills" / name
+        for scope in (".copilot", ".claude", ".agents", ".codex"):
+            link = installer.paths.home / scope / "skills" / name
+            assert link.resolve() == target.resolve()
+            assert (link / "SKILL.md").is_file()
+            if name == "video-understanding":
+                assert (link / "media.py").is_file()
+    installer.uninstall()
+    for name in ("video-transcripts", "video-understanding"):
+        for scope in (".copilot", ".claude", ".agents", ".codex"):
+            link = installer.paths.home / scope / "skills" / name
+            assert not link.exists()
+
+
 def test_global_install_is_idempotent(tmp_path: Path) -> None:
     installer = make_installer(tmp_path)
     first = installer.install(configure_claude_mcp=False)

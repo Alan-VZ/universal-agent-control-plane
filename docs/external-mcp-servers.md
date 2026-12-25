@@ -207,6 +207,13 @@ Start `firecrawl`, then ask:
 
 > Use Firecrawl to scrape https://example.com and return its title and primary text.
 
+For YouTube spoken-content requests, follow the registered
+[`video-transcripts` skill](../registry/skills/video-transcripts/SKILL.md). A
+configured Firecrawl server may provide a transcript-specific tool or just web
+scraping; inspect its discovered tools before calling them. Page metadata alone
+is not a transcript. If scraping does not return actual captions, use another
+authorized source or report the limitation.
+
 ### Hosted alternatives
 
 Firecrawl also provides:
