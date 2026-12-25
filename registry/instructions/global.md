@@ -11,6 +11,9 @@
 - For questions about spoken content in a YouTube video, use the
   `video-transcripts` skill before summarizing or interpreting the video. Never
   substitute its title or description for a transcript.
+- For video analysis, missing captions, audio transcription, visual scenes,
+  lip-reading, or video translation, use the `video-understanding` skill. Use
+  only available modalities and never invent dialogue or unseen events.
 - When a session ends and a hook asks for a summary, supply a substantive one: hooks
   journal only what the caller provides and never invoke a model themselves.
 - Ask for confirmation before consequential or destructive actions.
