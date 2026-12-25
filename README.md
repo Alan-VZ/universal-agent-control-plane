@@ -101,7 +101,9 @@ universal-agent-control-plane/
 │   ├── instructions/
 │   │   └── global.md
 │   ├── skills/
-│   │   └── example-skill/
+│   │   ├── example-skill/
+│   │   │   └── SKILL.md
+│   │   └── video-transcripts/
 │   │       └── SKILL.md
 │   └── prompts/
 │       └── code-review.md
@@ -132,7 +134,7 @@ universal-agent-control-plane/
 ```
 
 The repository now includes a working Python MCP server, canonical registry, example
-skill and prompt, SQLite-backed shared state, VS Code configuration, and focused tests.
+skill, YouTube transcript retrieval skill, and prompt, SQLite-backed shared state, VS Code configuration, and focused tests.
 
 ## Component responsibilities
 
@@ -210,6 +212,7 @@ profiles:
       - instructions/global.md
     skills:
       - example-skill
+      - video-transcripts
 
 targets:
   vscode:
@@ -549,6 +552,18 @@ own and never replaces unrelated MCP servers or `config.toml` tables.
 If the Claude CLI is installed, `install-global` registers the stdio server at user scope.
 If it is absent, the install still configures Claude instructions and skills and returns
 the exact `claude mcp add-json ... --scope user` command to run later.
+
+### YouTube transcript skill
+
+The [`video-transcripts` Agent Skill](registry/skills/video-transcripts/SKILL.md)
+invites hosts to retrieve actual spoken words before interpreting YouTube videos.
+It prefers an available caption/transcript capability, falls back to the configured
+Firecrawl scrape tool or public transcript panel, and reports missing captions
+rather than guessing. It is guidance, not an executable UACP runner: the host
+must have an authorized transcript, web, or browser tool available (or the user
+must provide captions). After pulling this change, run `uacp sync-global` to add the
+live skill links for existing installations. Try asking your agent to summarize a
+YouTube link and identify the transcript source and any caption limitations.
 
 ### Precedence and project overrides
 

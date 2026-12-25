@@ -32,6 +32,9 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Portable `video-transcripts` skill and default instruction routing for
+  transcript-grounded YouTube research using available host tools, with
+  source attribution and explicit missing-caption handling.
 - Global installer support for OpenAI Codex CLI, on par with VS Code/Copilot and
   Claude Code: a managed `~/.codex/AGENTS.md` instructions block, a merged
   `[mcp_servers.universal-agent-control-plane]` table in `~/.codex/config.toml`
