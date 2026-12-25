@@ -6,6 +6,7 @@ profiles:
       - instructions/global.md
     skills:
       - example-skill
+      - video-transcripts
     prompts:
       - code-review
 
