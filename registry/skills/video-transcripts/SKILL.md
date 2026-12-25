@@ -30,8 +30,10 @@ summary or transcript, or wants to verify a statement in the video.
 4. Validate the result against the intended video. Check item-level errors,
    available tracks, language, caption type, coverage, and whether the cues
    contain speech. If a requested language is unavailable, offer available
-   tracks. If access fails or captions are missing, say what was tried and ask
-   for a transcript or captions. Do not keep retrying blocked or billable calls.
+   tracks. If captions are missing or inadequate, use the `video-understanding`
+   skill for authorized audio transcription or other requested modalities when
+   available. Otherwise state what was tried and request captions or an authorized
+   media file. Do not keep retrying blocked or billable calls.
 
 ## Evidence and response
 
