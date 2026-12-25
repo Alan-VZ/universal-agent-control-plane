@@ -662,6 +662,9 @@ semantics.
 
 This project is licensed under the **MIT License**. See the [LICENSE](LICENSE) file for details.
 
+The video skills credit their upstream providers, authors, research papers, and
+separate licensing terms in [Third-party acknowledgements](THIRD_PARTY_NOTICES.md).
+
 Copyright © 2026 Alan Van Zandt
 
 You are free to use, modify, and distribute this software in accordance with the terms of the MIT License.
