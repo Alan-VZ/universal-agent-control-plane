@@ -429,6 +429,45 @@ A shared `memory.json` file is not sufficient for concurrent clients, access con
   recipients on `broadcast`) and reports a per-recipient result; it does not
   spawn agents, let recipients negotiate, or coordinate cross-host state.
 
+## Small local models with LM Studio or Ollama
+
+UACP supplies tools over local stdio. The chat application runs the model or
+connects to its provider. Pick a model that supports tool calls. Start with
+one read-only tool and keep approval prompts enabled.
+
+- **[LM Studio](https://lmstudio.ai/docs/app/mcp)** — In Program, choose Install
+  → Edit mcp.json. Merge the entry below into the existing `mcpServers` object.
+  Replace the example paths with absolute paths for the same installed checkout.
+  Keep other server definitions. Use an empty, disposable data directory for testing.
+- **[Ollama with VS Code](https://docs.ollama.com/integrations/vscode)** — Select a
+  downloaded local model through the Ollama extension. In VS Code's
+  [MCP configuration](https://code.visualstudio.com/docs/agent-customization/mcp-servers),
+  use the same server entry under `servers` instead of `mcpServers`. Reuse an existing
+  UACP entry if it already points to the intended installation. VS Code connects
+  to both Ollama and UACP. Do not put UACP settings in Ollama's model configuration.
+
+```json
+{
+  "mcpServers": {
+    "uacp": {
+      "command": "C:/Projects/UACP/.venv/Scripts/python.exe",
+      "args": ["-m", "universal_agent_control_plane.server"],
+      "env": {
+        "UACP_REGISTRY_ROOT": "C:/Projects/UACP/registry",
+        "UACP_DATA_DIR": "C:/Projects/UACP/.data-local-test"
+      }
+    }
+  }
+}
+```
+
+After [installing the local beta](https://github.com/Alan-VZ/universal-agent-control-plane/blob/v0.2.0-beta.1/docs/LOCAL_BETA_QUICKSTART.md),
+confirm the host lists UACP tools. Ask it to call `registry_validate` with `{}`
+and inspect the actual tool result. A chat reply alone does not verify the connection.
+If the model struggles, enable fewer tools or choose another tool-capable model.
+These are setup examples. Host and model compatibility still needs local testing.
+Neither setup requires exposing UACP over HTTP.
+
 ## Workspace MCP configuration
 
 The included `.vscode/mcp.json` starts the local UACP server and configures five

@@ -22,6 +22,33 @@ and connections. Defer new capabilities until the owner lifts the freeze.
   SQLite databases with a consistent snapshot and verify restoration separately.
   Never overwrite one database with another or assume matching names mean matching data.
 
+### Shared-resource handshake
+
+Use one private resource register per project, outside Git and the paths being retired.
+Record a stable resource ID, canonical path or endpoint, aliases, accountable owner,
+each client or agent, access mode, purpose, revision, last confirmation (UTC),
+review date, replacement and recovery reference. Never record secrets. Protect
+the register itself. Use one coordinator to serialize changes to it.
+
+1. **Request and acknowledge.** Before use, the consumer names the resource and
+   requested access. The owner checks dependencies and records agreement.
+   Allow multiple readers and one named editor for a file or branch. Use the
+   application's transaction rules for live stores. Never bypass access controls.
+2. **Change and verify.** Mark the resource pending migration and pause new claims.
+   Check settings, links, running jobs, scheduled clients, services and offline users.
+   Preserve a tested rollback. Keep the old path working while each consumer verifies
+   its replacement, including restart and data access when applicable.
+3. **Release.** Each consumer acknowledges release with time and evidence. Record
+   handoffs to a successor before the previous owner signs off. Timeouts, silence,
+   missing agents, expired reviews and an idle process list never imply release.
+4. **Retire.** Zero claims means unshared, not disposable. The owner separately
+   confirms no local need, unresolved changes, dependencies or retention obligations.
+   Recheck immediately before removal. Unknown ownership or a new claim blocks removal.
+   Obtain approval for user data and installed paths. Record the exact disposition,
+   time, responsible party and recovery location. Preserve a retirement record.
+
+These are coordination rules, not automatic locks or a deletion service.
+
 ### Integration and release checks
 
 - Record each feature and connection with its source revision, disposition,
