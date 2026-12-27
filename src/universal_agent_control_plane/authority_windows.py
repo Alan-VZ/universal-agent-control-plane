@@ -132,6 +132,8 @@ class _PendingIo:
     worker_started: bool = False
     handle_closed: bool = False
     event_closed: bool = False
+    failed: bool = False
+    last_error_log: float = 0.0
     retired: threading.Event = field(default_factory=threading.Event)
 
 
@@ -945,14 +947,16 @@ class WindowsSecurity:
                 errors.append(type(exc).__name__)
         if pending.handle_closed and pending.event_closed:
             with pending_lock:
-                if pending_io.get(key) is pending:
+                if not pending.failed and pending_io.get(key) is pending:
                     del pending_io[key]
-            with _PROCESS_PENDING_IO_LOCK:
-                if pending in _PROCESS_PENDING_IO:
-                    _PROCESS_PENDING_IO.remove(pending)
-            pending.retired.set()
+            if not pending.failed:
+                with _PROCESS_PENDING_IO_LOCK:
+                    if pending in _PROCESS_PENDING_IO:
+                        _PROCESS_PENDING_IO.remove(pending)
+                pending.retired.set()
         if errors:
-            logger.error(
+            self._log_pending_io_error(
+                pending,
                 "Deferred named-pipe cleanup failed after pending I/O completed: %s",
                 ", ".join(errors),
             )
@@ -966,24 +970,50 @@ class WindowsSecurity:
                 return
             pending.worker_started = True
         try:
-            threading.Thread(
+            worker = threading.Thread(
                 target=self._reap_pending_io,
                 args=(key, pending),
                 name="uacp-pending-pipe-io",
                 daemon=False,
-            ).start()
+            )
+            worker.start()
         except Exception as exc:
-            logger.error(
-                "Deferred named-pipe cleanup worker failed to start: %s",
+            with self._pending_io_state()[1]:
+                pending.worker_started = False
+            self._log_pending_io_error(
+                pending,
+                "Deferred named-pipe cleanup worker failed to start: %s; "
+                "draining synchronously: %s",
+                type(exc).__name__,
                 type(exc).__name__,
             )
+            self._reap_pending_io(key, pending)
+
+    def _log_pending_io_error(
+        self, pending: _PendingIo, message: str, *values: Any,
+    ) -> None:
+        now = time.monotonic()
+        if now - pending.last_error_log < 5.0:
+            return
+        pending.last_error_log = now
+        logger.error(message, *values)
+
+    def _log_pending_io_warning(
+        self, pending: _PendingIo, message: str, *values: Any,
+    ) -> None:
+        now = time.monotonic()
+        if now - pending.last_error_log < 5.0:
+            return
+        pending.last_error_log = now
+        logger.warning(message, *values)
 
     def _reap_pending_io(self, key: int, pending: _PendingIo) -> None:
         while not pending.completed:
             try:
                 wait = self.event.WaitForSingleObject(pending.overlapped.hEvent, 100)
             except Exception as exc:
-                logger.error(
+                self._log_pending_io_error(
+                    pending,
                     "Deferred named-pipe completion wait failed: %s", type(exc).__name__,
                 )
                 time.sleep(0.1)
@@ -991,7 +1021,9 @@ class WindowsSecurity:
             if wait == 258:
                 continue
             if wait != 0:
-                logger.error("Deferred named-pipe completion wait returned %s", wait)
+                self._log_pending_io_error(
+                    pending, "Deferred named-pipe completion wait returned %s", wait,
+                )
                 time.sleep(0.1)
                 continue
             try:
@@ -1001,8 +1033,10 @@ class WindowsSecurity:
             except self.types.error as exc:
                 if exc.winerror == 996:
                     continue
-                if exc.winerror != 995:
-                    logger.warning(
+                if exc.winerror not in ({995} | PEER_DISCONNECT_ERRORS):
+                    pending.failed = True
+                    self._log_pending_io_warning(
+                        pending,
                         "Deferred named-pipe I/O completed with Windows error %s",
                         exc.winerror,
                     )
@@ -1429,20 +1463,31 @@ def _listen_native(
             raise
         finally:
             active_exception = sys.exc_info()[0] is not None
+            cleanup_error: BaseException | None = None
+            retired = None
             try:
                 _release_io_event(native, handle, connection)
-                retired = _release_io_handle(native, handle)
-                if (
-                    retired is not None and not active_exception and not stop.is_set()
-                    and not retired.wait(PENDING_IO_CLEANUP_SECONDS + 0.25)
-                ):
-                    raise AuthorityError(
-                        "Named-pipe pending I/O did not retire before listener recreation",
-                    )
             except BaseException as exc:
+                cleanup_error = exc
+            try:
+                retired = _release_io_handle(native, handle)
+            except BaseException as exc:
+                if cleanup_error is None:
+                    cleanup_error = exc
+            if cleanup_error is not None and not active_exception:
                 if trace:
-                    trace.exception("close", exc, sequence, channel=channel)
-                raise
+                    trace.exception("close", cleanup_error, sequence, channel=channel)
+                raise cleanup_error
+            if (
+                retired is not None and not active_exception and not stop.is_set()
+                and not retired.wait(PENDING_IO_CLEANUP_SECONDS + 0.25)
+            ):
+                timeout = AuthorityError(
+                    "Named-pipe pending I/O did not retire before listener recreation",
+                )
+                if trace:
+                    trace.exception("close", timeout, sequence, channel=channel)
+                raise timeout
             if trace:
                 if retired is None or retired.is_set():
                     trace.record("connection_closed", channel=channel, connection=sequence)

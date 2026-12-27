@@ -1532,10 +1532,29 @@ function Receive-UacpProbe {
     <#.SYNOPSIS Collects a bounded probe result and checks it against the parent's token query. #>
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][hashtable]$Probe)
-    $exitCode = $Probe.child.Wait(30000)
-    $data = Get-Content -LiteralPath $Probe.output -Raw -ErrorAction Stop | ConvertFrom-Json
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    $data = $null
+    $lastReceiptError = $null
+    do {
+        if (Test-Path -LiteralPath $Probe.output -PathType Leaf) {
+            try {
+                $candidate = Get-Content -LiteralPath $Probe.output -Raw -ErrorAction Stop
+                $data = $candidate | ConvertFrom-Json -ErrorAction Stop
+                break
+            } catch {
+                $lastReceiptError = $_.Exception.Message
+            }
+        }
+        Start-Sleep -Milliseconds 25
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($null -eq $data) {
+        $detail = if ($lastReceiptError) { ': ' + $lastReceiptError } else { '' }
+        throw 'Native probe did not publish a complete result within deadline' + $detail
+    }
     if ($data.token.sid -ne $Probe.child.token.sid -or $data.token.pid -ne $Probe.child.pid) { throw 'Probe identity receipt mismatch' }
-    if ($exitCode -ne 0 -or -not $data.result.passed) { throw ('Native probe failed: ' + ($data | ConvertTo-Json -Depth 12)) }
+    if (-not $data.result.passed) { throw ('Native probe failed: ' + ($data | ConvertTo-Json -Depth 12)) }
+    $exitCode = $Probe.child.Wait(30000)
+    if ($exitCode -ne 0) { throw ('Native probe failed: ' + ($data | ConvertTo-Json -Depth 12)) }
     return @{ data = $data.result; token = $Probe.child.token }
 }
 

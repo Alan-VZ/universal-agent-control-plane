@@ -604,6 +604,90 @@ def test_pending_io_retires_only_after_handle_and_event_close(
     assert event.Close.call_count == 2
 
 
+def test_pending_io_reaper_start_failure_drains_synchronously(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = object.__new__(WindowsSecurity)
+    native._pending_io = {}
+    native._pending_io_lock = threading.Lock()
+    handle = Mock()
+    overlapped = SimpleNamespace(hEvent=Mock())
+    native._defer_pending_io(handle, overlapped, b"buffer")
+    pending = next(iter(native._pending_io.values()))
+    pending.event_released = True
+    pending.handle_released = True
+    drain = Mock()
+    monkeypatch.setattr(native, "_reap_pending_io", drain)
+
+    class FailedWorker:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def start(self) -> None:
+            raise RuntimeError("thread unavailable")
+
+    monkeypatch.setattr(windows.threading, "Thread", FailedWorker)
+
+    native._start_pending_io_reaper(id(handle), pending)
+
+    assert pending.worker_started is False
+    drain.assert_called_once_with(id(handle), pending)
+
+
+def test_listener_attempts_handle_release_when_event_close_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native, config, stop, _handles = _listener_fixture()
+    native.__dict__["_pending_io"] = {}
+    native.release_io_event.side_effect = OSError("event close failed")
+    native.release_io_handle.return_value = None
+    monkeypatch.setattr(windows, "read_frame", Mock(
+        return_value=b'{"operation":"status","candidate_id":"fixture"}',
+    ))
+    native.write.side_effect = lambda *_args: stop.set()
+    application = Mock()
+    application.handle.return_value = {}
+
+    with pytest.raises(OSError, match="event close"):
+        windows._listen_native(
+            native, config, application, "submission", stop,
+        )
+
+    native.release_io_handle.assert_called_once()
+
+
+def test_deferred_io_unexpected_completion_error_fails_closed() -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = object.__new__(WindowsSecurity)
+    native.types = SimpleNamespace(error=_NativePipeError)
+    native.event = Mock()
+    native.file = Mock()
+    native._pending_io = {}
+    native._pending_io_lock = threading.Lock()
+    native.event.WaitForSingleObject.return_value = 0
+    native.file.GetOverlappedResult.side_effect = _NativePipeError(5)
+    handle = Mock()
+    overlapped = SimpleNamespace(hEvent=Mock())
+    native._defer_pending_io(handle, overlapped, b"buffer")
+    pending = next(iter(native._pending_io.values()))
+    pending.event_released = True
+    pending.handle_released = True
+
+    native._reap_pending_io(id(handle), pending)
+
+    assert pending.failed is True
+    assert pending.retired.is_set() is False
+    assert pending in windows._PROCESS_PENDING_IO
+    with windows._PROCESS_PENDING_IO_LOCK:
+        windows._PROCESS_PENDING_IO.remove(pending)
+    native._pending_io.clear()
+
+
 @pytest.mark.parametrize("retired", [False, True])
 def test_listener_recreation_waits_for_deferred_pipe_retirement(
     monkeypatch: pytest.MonkeyPatch, retired: bool,

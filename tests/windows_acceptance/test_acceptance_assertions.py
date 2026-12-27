@@ -3160,6 +3160,38 @@ def test_client_exchange_reports_handle_retirement_failure(
     )
 
 
+def test_client_exchange_preserves_original_error_during_cleanup_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class NativeError(Exception):
+        pass
+
+    retirement = Mock()
+    retirement.wait.return_value = False
+    handle = Mock()
+    native = SimpleNamespace(
+        types=SimpleNamespace(error=NativeError),
+        verify_server=Mock(),
+        release_io_handle=Mock(return_value=retirement),
+    )
+    monkeypatch.setattr(probe, "WindowsSecurity", lambda: native)
+    monkeypatch.setattr(probe, "connect", Mock(return_value=handle))
+    monkeypatch.setattr(probe, "load_config", Mock(
+        return_value=SimpleNamespace(authority_sid="service"),
+    ))
+    monkeypatch.setattr(probe, "write_frame", Mock())
+    failure = probe.AuthorityError("original response timeout")
+    monkeypatch.setattr(probe, "read_frame", Mock(side_effect=failure))
+
+    result = probe.exchange("validator", {"operation": "claim"})
+
+    assert result["stage"] == "response"
+    assert result["error"] == "AuthorityError"
+    assert result["detail"] == "original response timeout"
+    assert result["cleanup_error"] == "AuthorityError"
+    assert "retirement exceeded" in result["cleanup_detail"]
+
+
 def test_fake_endpoint_setup_failure_never_signals_readiness(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

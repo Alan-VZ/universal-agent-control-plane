@@ -313,11 +313,20 @@ def exchange(channel: Channel, request: dict[str, Any]) -> dict[str, Any]:
             try:
                 _retire_native_handle(native, handle)
             except AuthorityError as exc:
-                result = {
-                    "error": type(exc).__name__,
-                    "winerror": getattr(exc, "winerror", None),
-                    "detail": str(exc), "stage": "cleanup", "request_sent": sent,
+                cleanup = {
+                    "cleanup_error": type(exc).__name__,
+                    "cleanup_winerror": getattr(exc, "winerror", None),
+                    "cleanup_detail": str(exc),
                 }
+                if "error" in result:
+                    result.update(cleanup)
+                else:
+                    result = {
+                        "error": "cleanup",
+                        "winerror": None,
+                        "detail": str(exc), "stage": "cleanup",
+                        "request_sent": sent, **cleanup,
+                    }
     return result
 
 

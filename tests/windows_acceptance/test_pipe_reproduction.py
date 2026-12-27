@@ -1958,6 +1958,64 @@ try { . ([scriptblock]::Create($probe.Extent.Text)) } catch { $caught=$_.Excepti
 
 
 @pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
+def test_probe_failure_receipt_is_read_before_process_exit(
+    runtime: str, tmp_path: Path,
+) -> None:
+    executable = shutil.which(runtime)
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    coordinator = (
+        Path(__file__).resolve().parents[2] / "scripts" / "windows_acceptance"
+        / "Invoke-UacpWindowsAcceptance.ps1"
+    )
+    output = tmp_path / "probe.json"
+    output.write_text(json.dumps({
+        "token": {"sid": "fixture-sid", "pid": 42},
+        "error": "AuthorityError",
+        "detail": "response cleanup pending",
+        "result": {"passed": False},
+    }), encoding="utf-8")
+    script = r"""
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:REPRO_SCRIPT,[ref]$tokens,[ref]$errors)
+$receive=@($ast.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+    $_.Name -eq 'Receive-UacpProbe'
+})[0]
+. ([scriptblock]::Create($receive.Extent.Text))
+$global:waited=$false
+$receipt=Get-Content -LiteralPath $env:OUTPUT -Raw | ConvertFrom-Json
+$child=[pscustomobject]@{token=$receipt.token;pid=42}
+$child | Add-Member ScriptMethod Wait {
+    param($milliseconds)
+    $global:waited=$true
+    throw 'process-exit wait must not hide the receipt'
+}
+try {
+    Receive-UacpProbe -Probe @{child=$child;output=$env:OUTPUT}
+} catch {
+    $caught=$_.Exception.Message
+}
+@{
+    caught=$caught; waited=$global:waited;
+    child_sid=[string]$child.token.sid; receipt_sid=[string]$receipt.token.sid;
+    child_pid=[int]$child.token.pid; receipt_pid=[int]$receipt.token.pid
+} | ConvertTo-Json -Compress
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "REPRO_SCRIPT": str(coordinator), "OUTPUT": str(output)},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads(result.stdout)
+    assert "Native probe failed" in record["caught"], record
+    assert "response cleanup pending" in record["caught"]
+    assert record["waited"] is False
+
+
+@pytest.mark.parametrize("runtime", ["powershell", "pwsh"])
 @pytest.mark.parametrize("launch_failed", [False, True])
 def test_diagnostic_child_failure_never_forces_termination(runtime: str, launch_failed: bool) -> None:
     executable = shutil.which(runtime)
