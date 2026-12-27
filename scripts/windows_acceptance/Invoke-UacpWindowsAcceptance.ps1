@@ -23,7 +23,7 @@ $Script:RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Script:InstallRoot = 'C:\Program Files\UACP'
 $Script:StateRoot = 'C:\ProgramData\UACP'
 $Script:HistoricalBaseline = '45e7d67ccd60909dc8bac25924b90845fb152c86'
-$Script:ApprovedSourceRevision = 'f1a62342b12e19b5f7ceefc055611fb218b74407'
+$Script:ApprovedSourceRevision = '95a07a46ca9c43209844aec3bb49e14841e82625'
 $Script:Nonce = [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $Script:Journal = [ordered]@{ roots = @(); users = @(); services = @(); processes = @(); events = @(); errors = @() }
 $Script:Identities = @{}
