@@ -17,6 +17,7 @@ from .component_lifecycle import GENERATED_LIFECYCLE_DISABLED
 from .component_validation import bundle_digest, canonical_digest
 
 Channel = Literal["submission", "reviewer", "validator"]
+SQLITE_BUSY_TIMEOUT_SECONDS = 1.0
 logger = logging.getLogger(__name__)
 
 
@@ -79,7 +80,9 @@ class AuthorityStore:
             """)
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.database, timeout=5)
+        connection = sqlite3.connect(
+            self.database, timeout=SQLITE_BUSY_TIMEOUT_SECONDS,
+        )
         connection.execute("PRAGMA foreign_keys=ON")
         return connection
 

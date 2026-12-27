@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from universal_agent_control_plane.authority import AuthorityApplication, AuthorityError, AuthorityStore
+from universal_agent_control_plane.authority import SQLITE_BUSY_TIMEOUT_SECONDS
 from universal_agent_control_plane.authority import Channel
 from universal_agent_control_plane.authority_models import (
     AuthorityConfig, AuthorityPolicy, CandidateBundle, EvidenceRequest, InventoryFile,
@@ -213,6 +214,27 @@ def test_sqlite_request_failure_preserves_transaction_rollback(
     with application.store._connect() as connection:
         assert connection.execute("SELECT COUNT(*) FROM challenges").fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM audit WHERE action='review.prepare'").fetchone()[0] == 0
+
+
+def test_sqlite_busy_timeout_leaves_authority_response_margin(
+    application: AuthorityApplication, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority as authority
+
+    original = authority.sqlite3.connect
+    calls = []
+
+    def connect(database: object, timeout: float) -> sqlite3.Connection:
+        calls.append((database, timeout))
+        return original(database)
+
+    monkeypatch.setattr(authority.sqlite3, "connect", connect)
+
+    with application.store._connect():
+        pass
+
+    assert calls == [(application.store.database, SQLITE_BUSY_TIMEOUT_SECONDS)]
+    assert 0 < SQLITE_BUSY_TIMEOUT_SECONDS < 5
 
 
 def test_sqlite_submit_failure_removes_uncommitted_inventory(

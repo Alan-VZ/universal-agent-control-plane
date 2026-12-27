@@ -1251,10 +1251,12 @@ def test_client_preserves_storage_unavailable_protocol_code(
         }).encode()),
     )
 
-    with pytest.raises(getattr(windows, exception), match="storage operation"):
+    expected = getattr(windows, exception)
+    with pytest.raises(expected, match="storage operation") as caught:
         windows._request_service(
             native, config, "validator", {"operation": "claim"},
         )
+    assert type(caught.value) is expected
 
 
 def test_validator_retries_only_explicit_storage_refusals(

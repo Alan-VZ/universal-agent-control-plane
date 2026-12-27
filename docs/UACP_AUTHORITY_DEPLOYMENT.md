@@ -95,7 +95,10 @@ cleanup, unexpected native integrity failures and listener setup failures remain
 fatal. The Validator preserves a received `AUTHORITY_UNAVAILABLE` code and may
 make a small bounded, stop-aware set of attempts for that same rolled-back
 claim or in-flight evidence operation. It never retries ambiguous transport
-failures, ordinary refusals, identity failures or other protocol errors.
+failures, ordinary refusals, identity failures or other protocol errors. The
+SQLite busy timeout is shorter than the five-second pipe response deadline so a
+database lock can become an explicit sanitized refusal with time for framing and
+response delivery; the client pipe deadline is unchanged.
 
 ## Records, evidence and review
 
