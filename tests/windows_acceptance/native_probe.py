@@ -17,7 +17,8 @@ from universal_agent_control_plane.authority import AuthorityError, Channel
 from universal_agent_control_plane.authority_models import CandidateBundle, MAX_FRAME_BYTES
 from universal_agent_control_plane.authority_windows import (
     ADMIN_SID, CLIENT_PIPE_RIGHTS, DACL_SECURITY_INFORMATION, INSTALL_ROOT, PIPE_NAMES,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_QUERY_SETUP, SE_KERNEL_OBJECT,
+    PENDING_IO_CLEANUP_SECONDS, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_QUERY_SETUP, SE_KERNEL_OBJECT,
     TOKEN_QUERY, TOKEN_QUERY_SETUP, WindowsSecurity, _read_exact, load_config,
     preflight, read_frame, write_frame,
 )
@@ -290,6 +291,7 @@ def exchange(channel: Channel, request: dict[str, Any]) -> dict[str, Any]:
     handle = None
     stage = "connect"
     sent = False
+    result = {}
     try:
         handle = connect(native, channel)
         stage = "server_identity"
@@ -300,13 +302,32 @@ def exchange(channel: Channel, request: dict[str, Any]) -> dict[str, Any]:
         stage = "response"
         response = json.loads(read_frame(native, handle))
         _require(isinstance(response, dict), "Native response must be an object")
-        return {"response": response, "request_sent": sent}
+        result = {"response": response, "request_sent": sent}
     except (native.types.error, AuthorityError, OSError, ValueError) as exc:
-        return {"error": type(exc).__name__, "winerror": getattr(exc, "winerror", None),
-                "detail": str(exc), "stage": stage, "request_sent": sent}
+        result = {
+            "error": type(exc).__name__, "winerror": getattr(exc, "winerror", None),
+            "detail": str(exc), "stage": stage, "request_sent": sent,
+        }
     finally:
         if handle is not None:
-            handle.Close()
+            try:
+                _retire_native_handle(native, handle)
+            except AuthorityError as exc:
+                cleanup = {
+                    "cleanup_error": type(exc).__name__,
+                    "cleanup_winerror": getattr(exc, "winerror", None),
+                    "cleanup_detail": str(exc),
+                }
+                if "error" in result:
+                    result.update(cleanup)
+                else:
+                    result = {
+                        "error": "cleanup",
+                        "winerror": None,
+                        "detail": str(exc), "stage": "cleanup",
+                        "request_sent": sent, **cleanup,
+                    }
+    return result
 
 
 def accepted(channel: Channel, request: dict[str, Any]) -> dict[str, Any]:
@@ -670,7 +691,7 @@ def peer(plan: dict[str, Any]) -> dict[str, Any]:
                 finally:
                     arrival.Close()
     finally:
-        handle.Close()
+        _retire_native_handle(native, handle)
         if plan.get("closed"):
             closed = native.event.OpenEvent(2, False, plan["closed"])
             try:
@@ -678,6 +699,17 @@ def peer(plan: dict[str, Any]) -> dict[str, Any]:
             finally:
                 closed.Close()
     return {"received_bytes": received, "mode": plan["mode"], "passed": True}
+
+
+def _retire_native_handle(native: WindowsSecurity, handle: Any) -> None:
+    retirement = native.release_io_handle(handle)
+    if (
+        retirement is not None
+        and not retirement.wait(PENDING_IO_CLEANUP_SECONDS + 0.25)
+    ):
+        raise AuthorityError(
+            "Native pipe handle retirement exceeded the cleanup bound",
+        )
 
 
 def _configure_owned_fake_query_dacl(
@@ -800,6 +832,31 @@ def _close_fake_server_resource(
         evidence["cleanup_errors"].append(f"{name} close failed: {exc}")
 
 
+def _release_fake_server_io(
+    evidence: dict[str, Any],
+    native: WindowsSecurity,
+    handle: Any,
+    connection: Any,
+) -> None:
+    try:
+        native.release_io_event(handle, connection)
+    except Exception as exc:
+        evidence["cleanup_errors"].append(
+            f"connection_event release failed: {exc}",
+        )
+    try:
+        retirement = native.release_io_handle(handle)
+        if (
+            retirement is not None
+            and not retirement.wait(PENDING_IO_CLEANUP_SECONDS + 0.25)
+        ):
+            evidence["cleanup_errors"].append(
+                "pipe retirement remained incomplete after the cleanup bound",
+            )
+    except Exception as exc:
+        evidence["cleanup_errors"].append(f"pipe release failed: {exc}")
+
+
 def fake_server(plan: dict[str, Any]) -> dict[str, Any]:
     native = WindowsSecurity()
     security = _prepare_owned_fake_query_security(
@@ -809,6 +866,7 @@ def fake_server(plan: dict[str, Any]) -> dict[str, Any]:
     ready = None
     stop = None
     connection = None
+    io_started = False
     count = 0
     operation_error: Exception | None = None
     try:
@@ -823,6 +881,8 @@ def fake_server(plan: dict[str, Any]) -> dict[str, Any]:
         connection.hEvent = native.event.CreateEvent(None, True, False, None)
         native.event.SetEvent(ready)
         already_connected = False
+        native._begin_io()
+        io_started = True
         try:
             native.pipe.ConnectNamedPipe(handle, connection)
         except native.types.error as exc:
@@ -844,12 +904,18 @@ def fake_server(plan: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         operation_error = exc
     finally:
-        _close_fake_server_resource(
-            security, "connection_event", connection.hEvent if connection is not None else None,
-        )
+        if handle is not None and connection is not None:
+            _release_fake_server_io(security, native, handle, connection)
+        elif handle is not None:
+            _close_fake_server_resource(security, "pipe", handle)
+        elif connection is not None:
+            _close_fake_server_resource(
+                security, "connection_event", connection.hEvent,
+            )
         _close_fake_server_resource(security, "stop_gate", stop)
         _close_fake_server_resource(security, "ready_gate", ready)
-        _close_fake_server_resource(security, "pipe", handle)
+        if io_started:
+            native._end_io()
     if operation_error is not None:
         raise FakeEndpointSetupError(
             f"Fake endpoint failed: {operation_error}", security,

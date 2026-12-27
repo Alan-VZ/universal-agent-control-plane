@@ -11,7 +11,7 @@ import struct
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from contextlib import contextmanager
 from collections.abc import Iterator
 from pathlib import Path
@@ -55,6 +55,11 @@ PIPE_DACL_SECURITY_INFORMATION = (
     OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
 )
 PEER_DISCONNECT_ERRORS = {109, 232, 233}
+PENDING_IO_CLEANUP_SECONDS = 5.0
+DIAGNOSTIC_EVENT_LIMIT = 16384
+DIAGNOSTIC_FORCED_EVENT_RESERVE = 32
+STORAGE_REFUSAL_RETRY_LIMIT = 3
+STORAGE_REFUSAL_RETRY_SECONDS = 0.5
 logger = logging.getLogger(__name__)
 
 
@@ -112,6 +117,48 @@ class _ConnectionFailure(AuthorityError):
     """The peer disconnected or its connection deadline expired."""
 
 
+class _AuthorityStorageUnavailable(AuthorityError):
+    """The Authority explicitly refused an operation after storage rollback."""
+
+
+@dataclass
+class _PendingIo:
+    handle: Any
+    overlapped: Any
+    retained: tuple[Any, ...]
+    event_released: bool = False
+    handle_released: bool = False
+    completed: bool = False
+    worker_started: bool = False
+    handle_closed: bool = False
+    event_closed: bool = False
+    failed: bool = False
+    last_error_log: float = 0.0
+    retired: threading.Event = field(default_factory=threading.Event)
+
+
+_PROCESS_PENDING_IO: list[_PendingIo] = []
+_PROCESS_PENDING_IO_LOCK = threading.Lock()
+
+
+def _release_io_event(
+    native: WindowsSecurity, handle: Any, overlapped: Any,
+) -> None:
+    if "_pending_io" in getattr(native, "__dict__", {}):
+        native.release_io_event(handle, overlapped)
+    else:
+        overlapped.hEvent.Close()
+
+
+def _release_io_handle(
+    native: WindowsSecurity, handle: Any,
+) -> threading.Event | None:
+    if "_pending_io" in getattr(native, "__dict__", {}):
+        return native.release_io_handle(handle)
+    handle.Close()
+    return None
+
+
 class _InitialSubmissionDiagnostic:
     """Bounded, opt-in progress evidence; never records request contents."""
 
@@ -166,7 +213,10 @@ class _InitialSubmissionDiagnostic:
         if not force and not self.capturing.is_set():
             return
         with self.lock:
-            if self.count >= 2048:
+            limit = DIAGNOSTIC_EVENT_LIMIT
+            if not force:
+                limit -= DIAGNOSTIC_FORCED_EVENT_RESERVE
+            if self.count >= limit:
                 self.dropped += 1
                 return
             self.count += 1
@@ -177,7 +227,10 @@ class _InitialSubmissionDiagnostic:
             except Full:
                 self.dropped += 1
 
-    def exception(self, stage: str, exc: BaseException, connection: int) -> None:
+    def exception(
+        self, stage: str, exc: BaseException, connection: int, *,
+        channel: Channel | None = None,
+    ) -> None:
         winerror = None
         cause: BaseException | None = exc
         for _ in range(8):
@@ -188,13 +241,21 @@ class _InitialSubmissionDiagnostic:
                 winerror = code
                 break
             cause = cause.__cause__
-        self.record("exception", stage=stage, connection=connection, error=type(exc).__name__,
-                    winerror=winerror)
+        fields = {
+            "stage": stage, "connection": connection, "error": type(exc).__name__,
+            "winerror": winerror,
+        }
+        if channel is not None:
+            fields["channel"] = channel
+        self.record("exception", **fields)
 
     def shutdown(self) -> None:
-        names = {"_listen_native", "_listen", "read_frame", "_read_exact", "read",
-                 "write_frame", "write", "finish_io", "handle", "submit", "SvcDoRun",
-                 "SvcStop", "run_authority", "join", "listen", "authenticated_client_sid"}
+        names = {
+            "_listen_native", "_listen", "read_frame", "_read_exact", "read",
+            "write_frame", "write", "finish_io", "_cancel_io", "_reap_pending_io",
+            "handle", "submit", "SvcDoRun", "SvcStop", "run_authority", "join",
+            "listen", "authenticated_client_sid",
+        }
         threads = []
         frames = sys._current_frames()
         for ident, frame in frames.items():
@@ -230,6 +291,13 @@ class WindowsSecurity:
             self.types = importlib.import_module("pywintypes")
         except ImportError as exc:
             raise AuthorityError("Install the optional windows-service extra in the project environment") from exc
+        self._pending_io: dict[int, _PendingIo] = {}
+        self._pending_io_lock = threading.Lock()
+        self._pending_io_queue: Queue[tuple[int, _PendingIo] | int] = Queue()
+        self._pending_io_worker: threading.Thread | None = None
+        self._active_io = 0
+        self._worker_stop_requested = False
+        self._worker_stop_generation = 0
 
     @contextmanager
     def errors(self) -> Iterator[None]:
@@ -832,45 +900,336 @@ class WindowsSecurity:
         )
         temporary.replace(evidence_path)
 
-    def finish_io(self, handle: Any, overlapped: Any, timeout: float) -> int:
-        with self._connection_errors():
-            wait = self.event.WaitForSingleObject(overlapped.hEvent, max(1, int(timeout * 1000)))
+    def _pending_io_state(self) -> tuple[dict[int, _PendingIo], threading.Lock]:
+        if not hasattr(self, "_pending_io"):
+            self._pending_io = {}
+            self._pending_io_lock = threading.Lock()
+            self._pending_io_queue = Queue()
+            self._pending_io_worker = None
+            self._active_io = 0
+            self._worker_stop_requested = False
+            self._worker_stop_generation = 0
+        return self._pending_io, self._pending_io_lock
+
+    def _begin_io(self) -> None:
+        _, pending_lock = self._pending_io_state()
+        with pending_lock:
+            self._active_io += 1
+            worker = self._pending_io_worker
+            if worker is not None and worker.is_alive():
+                if self._worker_stop_requested:
+                    self._worker_stop_generation += 1
+                    self._worker_stop_requested = False
+                return
+            worker = threading.Thread(
+                target=self._pending_io_worker_loop,
+                name="uacp-pending-pipe-io",
+                daemon=False,
+            )
+            self._pending_io_worker = worker
+        try:
+            worker.start()
+        except Exception as exc:
+            with pending_lock:
+                self._active_io -= 1
+                if self._pending_io_worker is worker:
+                    self._pending_io_worker = None
+            raise AuthorityError("Cannot establish pending named-pipe I/O owner") from exc
+
+    def _end_io(self) -> None:
+        pending_io, pending_lock = self._pending_io_state()
+        with pending_lock:
+            if self._active_io <= 0:
+                raise AuthorityError("Named-pipe I/O lease accounting is invalid")
+            self._active_io -= 1
+            worker = self._pending_io_worker
+            if (
+                self._active_io or pending_io or self._worker_stop_requested
+                or worker is None or not worker.is_alive()
+            ):
+                return
+            self._worker_stop_requested = True
+            self._worker_stop_generation += 1
+            self._pending_io_queue.put(self._worker_stop_generation)
+
+    def _defer_pending_io(
+        self, handle: Any, overlapped: Any, *retained: Any,
+    ) -> None:
+        pending_io, pending_lock = self._pending_io_state()
+        with pending_lock:
+            key = id(handle)
+            existing = pending_io.get(key)
+            if existing is not None and existing.overlapped is not overlapped:
+                raise AuthorityError("Named-pipe handle has multiple pending operations")
+            if existing is None:
+                pending = _PendingIo(
+                    handle=handle, overlapped=overlapped, retained=retained,
+                )
+                pending_io[key] = pending
+                with _PROCESS_PENDING_IO_LOCK:
+                    _PROCESS_PENDING_IO.append(pending)
+
+    def _close_pending_io(
+        self, key: int, pending: _PendingIo,
+    ) -> bool:
+        pending_io, pending_lock = self._pending_io_state()
+        with pending_lock:
+            if (
+                pending.completed and pending.event_released and pending.handle_released
+                and pending_io.get(key) is pending
+            ):
+                close = True
+            else:
+                close = False
+        if not close:
+            return False
+        errors = []
+        if not pending.handle_closed:
+            try:
+                pending.handle.Close()
+                pending.handle_closed = True
+            except Exception as exc:
+                errors.append(type(exc).__name__)
+        if not pending.event_closed:
+            try:
+                pending.overlapped.hEvent.Close()
+                pending.event_closed = True
+            except Exception as exc:
+                errors.append(type(exc).__name__)
+        if pending.handle_closed and pending.event_closed:
+            with pending_lock:
+                if pending_io.get(key) is pending:
+                    del pending_io[key]
+            with _PROCESS_PENDING_IO_LOCK:
+                if pending in _PROCESS_PENDING_IO:
+                    _PROCESS_PENDING_IO.remove(pending)
+            if not pending.failed:
+                pending.retired.set()
+        if errors:
+            self._log_pending_io_error(
+                pending,
+                "Deferred named-pipe cleanup failed after pending I/O completed: %s",
+                ", ".join(errors),
+            )
+        return pending.handle_closed and pending.event_closed
+
+    def _queue_pending_io(self, key: int, pending: _PendingIo) -> None:
+        with self._pending_io_state()[1]:
+            if pending.worker_started or not (
+                pending.event_released and pending.handle_released
+            ):
+                return
+            pending.worker_started = True
+        self._pending_io_queue.put((key, pending))
+
+    def _log_pending_io_error(
+        self, pending: _PendingIo, message: str, *values: Any,
+    ) -> None:
+        now = time.monotonic()
+        if now - pending.last_error_log < 5.0:
+            return
+        pending.last_error_log = now
+        logger.error(message, *values)
+
+    def _log_pending_io_warning(
+        self, pending: _PendingIo, message: str, *values: Any,
+    ) -> None:
+        now = time.monotonic()
+        if now - pending.last_error_log < 5.0:
+            return
+        pending.last_error_log = now
+        logger.warning(message, *values)
+
+    def _reap_pending_io(self, key: int, pending: _PendingIo) -> None:
+        while not pending.completed:
+            try:
+                wait = self.event.WaitForSingleObject(pending.overlapped.hEvent, 100)
+            except Exception as exc:
+                self._log_pending_io_error(
+                    pending,
+                    "Deferred named-pipe completion wait failed: %s", type(exc).__name__,
+                )
+                time.sleep(0.1)
+                continue
             if wait == 258:
-                self.file.CancelIo(handle)
-                try:
-                    self.file.GetOverlappedResult(handle, overlapped, True)
-                except self.types.error as exc:
-                    if exc.winerror != 995:
-                        raise
-                    raise _ConnectionFailure("Named-pipe operation exceeded its deadline") from exc
-                raise _ConnectionFailure("Named-pipe operation exceeded its deadline")
+                continue
             if wait != 0:
-                raise AuthorityError("Named-pipe operation wait failed")
+                self._log_pending_io_error(
+                    pending, "Deferred named-pipe completion wait returned %s", wait,
+                )
+                time.sleep(0.1)
+                continue
+            try:
+                self.file.GetOverlappedResult(
+                    pending.handle, pending.overlapped, False,
+                )
+            except self.types.error as exc:
+                if exc.winerror == 996:
+                    continue
+                if exc.winerror not in ({995} | PEER_DISCONNECT_ERRORS):
+                    pending.failed = True
+                    self._log_pending_io_warning(
+                        pending,
+                        "Deferred named-pipe I/O completed with Windows error %s",
+                        exc.winerror,
+                    )
+            with self._pending_io_state()[1]:
+                pending.completed = True
+        while not self._close_pending_io(key, pending):
+            time.sleep(0.1)
+
+    def _pending_io_worker_loop(self) -> None:
+        while True:
+            item = self._pending_io_queue.get()
+            if isinstance(item, int):
+                self._pending_io_queue.task_done()
+                with self._pending_io_state()[1]:
+                    if (
+                        item != self._worker_stop_generation
+                        or self._active_io
+                        or self._pending_io_queue.qsize()
+                        or not self._worker_stop_requested
+                    ):
+                        continue
+                    if self._pending_io_worker is threading.current_thread():
+                        self._worker_stop_requested = False
+                        self._pending_io_worker = None
+                return
+            key, pending = item
+            try:
+                self._reap_pending_io(key, pending)
+            finally:
+                self._pending_io_queue.task_done()
+            with self._pending_io_state()[1]:
+                if (
+                    not self._active_io and not self._pending_io
+                    and not self._worker_stop_requested
+                    and self._pending_io_queue.empty()
+                ):
+                    self._worker_stop_requested = True
+                    self._worker_stop_generation += 1
+                    self._pending_io_queue.put(self._worker_stop_generation)
+
+    def release_io_event(self, handle: Any, overlapped: Any) -> None:
+        pending_io, pending_lock = self._pending_io_state()
+        key = id(handle)
+        with pending_lock:
+            pending = pending_io.get(key)
+            if pending is not None and pending.overlapped is overlapped:
+                pending.event_released = True
+            else:
+                pending = None
+        if pending is None:
+            overlapped.hEvent.Close()
+            return
+        self._queue_pending_io(key, pending)
+
+    def release_io_handle(self, handle: Any) -> threading.Event | None:
+        pending_io, pending_lock = self._pending_io_state()
+        key = id(handle)
+        with pending_lock:
+            pending = pending_io.get(key)
+            if pending is not None:
+                pending.handle_released = True
+        if pending is None:
+            handle.Close()
+            return None
+        self._queue_pending_io(key, pending)
+        return pending.retired
+
+    def _cancel_io(
+        self, handle: Any, overlapped: Any, *retained: Any,
+    ) -> BaseException | None:
+        cancellation_error: BaseException | None = None
+        try:
+            self.file.CancelIo(handle)
+        except self.types.error as exc:
+            cancellation_error = exc
+        try:
+            self.file.GetOverlappedResult(handle, overlapped, False)
+        except self.types.error as exc:
+            if exc.winerror == 995:
+                if cancellation_error is not None:
+                    raise cancellation_error
+                return exc
+            if exc.winerror == 996:
+                self._defer_pending_io(handle, overlapped, *retained)
+                if cancellation_error is not None:
+                    raise cancellation_error
+                return exc
+            if cancellation_error is not None:
+                raise cancellation_error from exc
+            else:
+                raise
+        if cancellation_error is not None:
+            raise cancellation_error
+        return None
+
+    def finish_io(
+        self, handle: Any, overlapped: Any, timeout: float, *retained: Any,
+    ) -> int:
+        with self._connection_errors():
+            try:
+                wait = self.event.WaitForSingleObject(
+                    overlapped.hEvent, max(1, int(timeout * 1000)),
+                )
+            except self.types.error as failure:
+                try:
+                    self._cancel_io(handle, overlapped, *retained)
+                except BaseException as cleanup:
+                    raise failure from cleanup
+                raise
+            if wait == 258:
+                cancellation_error = self._cancel_io(handle, overlapped, *retained)
+                raise _ConnectionFailure(
+                    "Named-pipe operation exceeded its deadline",
+                ) from cancellation_error
+            if wait != 0:
+                failure = AuthorityError("Named-pipe operation wait failed")
+                try:
+                    self._cancel_io(handle, overlapped, *retained)
+                except BaseException as cleanup:
+                    raise failure from cleanup
+                raise failure
             return self.file.GetOverlappedResult(handle, overlapped, False)
 
     def read(self, handle: Any, size: int, timeout: float) -> bytes:
         overlapped = self.types.OVERLAPPED()
         overlapped.hEvent = self.event.CreateEvent(None, True, False, None)
+        io_started = False
         try:
+            self._begin_io()
+            io_started = True
             with self._connection_errors():
                 _, buffer = self.file.ReadFile(handle, size, overlapped)
-                count = self.finish_io(handle, overlapped, timeout)
+                count = self.finish_io(handle, overlapped, timeout, buffer)
                 if not count:
                     raise _ConnectionFailure("Named-pipe peer closed before completing a frame")
                 return bytes(buffer[:count])
         finally:
-            overlapped.hEvent.Close()
+            try:
+                _release_io_event(self, handle, overlapped)
+            finally:
+                if io_started:
+                    self._end_io()
 
     def write(self, handle: Any, data: bytes, timeout: float) -> None:
         overlapped = self.types.OVERLAPPED()
         overlapped.hEvent = self.event.CreateEvent(None, True, False, None)
+        io_started = False
         try:
+            self._begin_io()
+            io_started = True
             with self._connection_errors():
                 self.file.WriteFile(handle, data, overlapped)
-                if self.finish_io(handle, overlapped, timeout) != len(data):
+                if self.finish_io(handle, overlapped, timeout, data) != len(data):
                     raise _ConnectionFailure("Named-pipe write did not complete the frame")
         finally:
-            overlapped.hEvent.Close()
+            try:
+                _release_io_event(self, handle, overlapped)
+            finally:
+                if io_started:
+                    self._end_io()
 
 
 def load_config(path: Path = CONFIG_PATH) -> AuthorityConfig:
@@ -1023,14 +1382,19 @@ def _request_service(
         response = json.loads(read_frame(native, handle))
         if not isinstance(response, dict) or response.get("protocol_version") != 1:
             raise AuthorityError("Authority response has an unsupported schema")
-        if response.get("ok") is not True:
-            raise AuthorityError(str(response.get("error") or "Authority refused the operation"))
+        if not isinstance(response.get("ok"), bool):
+            raise AuthorityError("Authority response has an unsupported schema")
+        if response["ok"] is False:
+            detail = str(response.get("error") or "Authority refused the operation")
+            if response.get("code") == "AUTHORITY_UNAVAILABLE":
+                raise _AuthorityStorageUnavailable(detail)
+            raise AuthorityError(detail)
         result = response.get("result")
         if not isinstance(result, dict):
             raise AuthorityError("Authority response result is not an object")
         return result
     finally:
-        handle.Close()
+        _release_io_handle(native, handle)
 
 
 def _listen(
@@ -1050,7 +1414,7 @@ def _listen_native(
         "submission": config.submitter_sids, "reviewer": config.reviewer_sids,
         "validator": [config.validator_sid],
     }[channel]
-    trace = diagnostic if channel == "submission" else None
+    trace = diagnostic
     sequence = 0
     while not stop.is_set():
         sequence += 1
@@ -1079,7 +1443,10 @@ def _listen_native(
                 )
         connection = native.types.OVERLAPPED()
         connection.hEvent = native.event.CreateEvent(None, True, False, None)
+        io_started = False
         try:
+            native._begin_io()
+            io_started = True
             try:
                 native.pipe.ConnectNamedPipe(handle, connection)
             except native.types.error as exc:
@@ -1091,50 +1458,79 @@ def _listen_native(
                     raise
                 native.event.SetEvent(connection.hEvent)
             while True:
-                wait = native.event.WaitForSingleObject(connection.hEvent, 250)
+                try:
+                    wait = native.event.WaitForSingleObject(connection.hEvent, 250)
+                except native.types.error as failure:
+                    try:
+                        native._cancel_io(handle, connection)
+                    except BaseException as cleanup:
+                        raise failure from cleanup
+                    raise
                 if wait == 0:
                     break
                 if wait != 258:
-                    raise AuthorityError("Named-pipe connection wait failed")
-                if stop.is_set():
-                    native.file.CancelIo(handle)
+                    failure = AuthorityError("Named-pipe connection wait failed")
                     try:
-                        native.file.GetOverlappedResult(handle, connection, True)
-                    except native.types.error as exc:
-                        if exc.winerror != 995:
-                            raise
+                        native._cancel_io(handle, connection)
+                    except BaseException as cleanup:
+                        raise failure from cleanup
+                    raise failure
+                if stop.is_set():
+                    native._cancel_io(handle, connection)
                     return
             if trace:
-                trace.record("connected", connection=sequence)
+                trace.record("connected", channel=channel, connection=sequence)
             try:
                 stage = "frame_read"
                 if trace:
-                    trace.record("frame_read_started", connection=sequence)
+                    trace.record(
+                        "frame_read_started", channel=channel, connection=sequence,
+                    )
                 raw = read_frame(native, handle)
                 stage = "authentication"
                 if trace:
-                    trace.record("frame_received", connection=sequence)
-                    trace.record("authentication_started", connection=sequence)
+                    trace.record("frame_received", channel=channel, connection=sequence)
+                    trace.record(
+                        "authentication_started", channel=channel, connection=sequence,
+                    )
                 sid = native.authenticated_client_sid(handle)
                 stage = "validation"
                 if trace:
-                    trace.record("authenticated", connection=sequence)
-                    trace.record("validation_started", connection=sequence)
+                    trace.record("authenticated", channel=channel, connection=sequence)
+                    trace.record(
+                        "validation_started", channel=channel, connection=sequence,
+                    )
                 request = REQUEST_ADAPTER.validate_json(raw)
                 stage = "application"
                 if trace:
-                    trace.record("application_started", connection=sequence)
+                    trace.record(
+                        "application_started", channel=channel, connection=sequence,
+                    )
                 result = application.handle(channel, sid, request)
                 if trace:
-                    trace.record("application_returned", connection=sequence)
+                    trace.record(
+                        "application_returned", channel=channel, connection=sequence,
+                    )
                 response = {"protocol_version": 1, "ok": True, "result": result}
             except _ConnectionFailure as exc:
                 if trace:
-                    trace.exception(stage, exc, sequence)
+                    trace.exception(stage, exc, sequence, channel=channel)
                 raise
+            except sqlite3.Error as exc:
+                if trace:
+                    trace.exception(stage, exc, sequence, channel=channel)
+                if stage != "application":
+                    raise
+                logger.warning("Authority storage request refused: %s", type(exc).__name__)
+                response = {
+                    "protocol_version": 1,
+                    "ok": False,
+                    "code": "AUTHORITY_UNAVAILABLE",
+                    "error": "Authority storage operation failed",
+                }
             except (AuthorityError, ValidationError, ValueError, OSError, RecursionError) as exc:
                 if trace:
-                    trace.exception(stage, exc, sequence)
+                    trace.exception(stage, exc, sequence, channel=channel)
                 logger.warning("Authority request refused: %s", type(exc).__name__)
                 response = {"protocol_version": 1, "ok": False,
                             "code": "AUTHORITY_REFUSED", "error": str(exc)[:4096]}
@@ -1142,47 +1538,88 @@ def _listen_native(
                 try:
                     stage = "response_write"
                     if trace:
-                        trace.record("response_write_started", connection=sequence)
+                        trace.record(
+                            "response_write_started",
+                            channel=channel, connection=sequence,
+                        )
                     write_frame(native, handle, response)
                     if trace:
-                        trace.record("response_write_completed", connection=sequence)
+                        trace.record(
+                            "response_write_completed",
+                            channel=channel, connection=sequence,
+                        )
                 except _FrameSizeError as exc:
                     if trace:
-                        trace.exception(stage, exc, sequence)
+                        trace.exception(stage, exc, sequence, channel=channel)
                     stage = "fallback_write"
                     if trace:
-                        trace.record("fallback_write_started", connection=sequence)
+                        trace.record(
+                            "fallback_write_started",
+                            channel=channel, connection=sequence,
+                        )
                     logger.warning("Authority response exceeds the supported size")
                     write_frame(native, handle, {
                         "protocol_version": 1, "ok": False, "code": "RESPONSE_TOO_LARGE",
                         "error": "Authority response exceeds the supported size",
                     })
                     if trace:
-                        trace.record("fallback_write_completed", connection=sequence)
+                        trace.record(
+                            "fallback_write_completed",
+                            channel=channel, connection=sequence,
+                        )
             except native.types.error as exc:
                 if trace:
-                    trace.exception(stage, exc, sequence)
+                    trace.exception(stage, exc, sequence, channel=channel)
                 if exc.winerror not in PEER_DISCONNECT_ERRORS:
                     raise
                 raise _ConnectionFailure(f"Named-pipe peer disconnected ({exc.winerror})") from exc
         except _ConnectionFailure as exc:
             if trace:
-                trace.exception(stage, exc, sequence)
+                trace.exception(stage, exc, sequence, channel=channel)
             logger.warning("Authority connection closed: %s", exc)
         except BaseException as exc:
             if trace:
-                trace.exception(stage, exc, sequence)
+                trace.exception(stage, exc, sequence, channel=channel)
             raise
         finally:
+            active_exception = sys.exc_info()[0] is not None
+            cleanup_error: BaseException | None = None
+            retired = None
             try:
-                connection.hEvent.Close()
-                handle.Close()
+                _release_io_event(native, handle, connection)
             except BaseException as exc:
+                cleanup_error = exc
+            try:
+                retired = _release_io_handle(native, handle)
+            except BaseException as exc:
+                if cleanup_error is None:
+                    cleanup_error = exc
+            if io_started:
+                native._end_io()
+            if cleanup_error is not None and trace:
+                trace.exception("close", cleanup_error, sequence, channel=channel)
+            if cleanup_error is not None and not active_exception:
+                raise cleanup_error
+            if (
+                retired is not None and not active_exception and not stop.is_set()
+                and not retired.wait(PENDING_IO_CLEANUP_SECONDS + 0.25)
+            ):
+                timeout = AuthorityError(
+                    "Named-pipe pending I/O did not retire before listener recreation",
+                )
                 if trace:
-                    trace.exception("close", exc, sequence)
-                raise
+                    trace.exception("close", timeout, sequence, channel=channel)
+                raise timeout
             if trace:
-                trace.record("connection_closed", connection=sequence)
+                if cleanup_error is None and (
+                    retired is None or retired.is_set()
+                ):
+                    trace.record("connection_closed", channel=channel, connection=sequence)
+                else:
+                    trace.record(
+                        "connection_close_deferred",
+                        channel=channel, connection=sequence,
+                    )
 
 
 def run_authority(
@@ -1206,10 +1643,10 @@ def run_authority(
 
     def listen(channel: Channel) -> None:
         try:
-            if diagnostic and channel == "submission":
-                _listen(config, application, channel, stop, diagnostic)
-            else:
+            if diagnostic is None:
                 _listen(config, application, channel, stop)
+            else:
+                _listen(config, application, channel, stop, diagnostic)
         except (AuthorityError, IdentityCleanupError, OSError, ValueError, RecursionError, sqlite3.Error) as exc:
             logger.exception("Authority pipe listener stopped")
             errors.append(exc)
@@ -1236,17 +1673,36 @@ def run_validator(stop: threading.Event) -> None:
     native = WindowsSecurity()
     with native.errors():
         verify_deployment(config, native, "validator", require_identity=True)
+    def storage_request(request: dict[str, Any]) -> dict[str, Any] | None:
+        for attempt in range(STORAGE_REFUSAL_RETRY_LIMIT):
+            try:
+                return request_service(config, "validator", request)
+            except _AuthorityStorageUnavailable:
+                if attempt + 1 == STORAGE_REFUSAL_RETRY_LIMIT:
+                    logger.warning(
+                        "Authority storage refusal persisted after %s attempts",
+                        STORAGE_REFUSAL_RETRY_LIMIT,
+                    )
+                    raise
+                if stop.wait(STORAGE_REFUSAL_RETRY_SECONDS):
+                    return None
+        raise AssertionError("Validator storage retry loop exhausted without a result")
+
     while not stop.is_set():
-        result = request_service(config, "validator", {"operation": "claim"})
+        result = storage_request({"operation": "claim"})
+        if result is None:
+            break
         job = result.get("job")
         if job is None:
             stop.wait(0.5)
             continue
         bundle = CandidateBundle.model_validate(job["candidate"])
         evidence = validate_static_inventory(job["job_id"], bundle, job["policy_digest"])
-        request_service(config, "validator", {
+        accepted = storage_request({
             "operation": "evidence", "evidence": evidence.model_dump(mode="json"),
         })
+        if accepted is None:
+            break
 
 
 def _service_host(role: str, *, diagnose_initial_submission: bool = False) -> None:

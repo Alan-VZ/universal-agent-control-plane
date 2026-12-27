@@ -23,7 +23,7 @@ $Script:RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Script:InstallRoot = 'C:\Program Files\UACP'
 $Script:StateRoot = 'C:\ProgramData\UACP'
 $Script:HistoricalBaseline = '45e7d67ccd60909dc8bac25924b90845fb152c86'
-$Script:ApprovedSourceRevision = '07a09dfd6832f6c661e852de6c5aef9cfb1da9f9'
+$Script:ApprovedSourceRevision = '191f70c33a59ee7c4dfe7b026eebb40222a3c3f2'
 $Script:Nonce = [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $Script:Journal = [ordered]@{ roots = @(); users = @(); services = @(); processes = @(); events = @(); errors = @() }
 $Script:Identities = @{}
@@ -1175,10 +1175,20 @@ function Copy-UacpInitialSubmissionDiagnostic {
         })
         $result.events = $records.Count
         $events = @($records | ForEach-Object { Get-UacpObjectProperty -Object $_ -Name 'event' })
+        $channels = @($records | ForEach-Object {
+            Get-UacpObjectProperty -Object $_ -Name 'channel' -Default $null
+        } | Where-Object { $null -ne $_ } | Select-Object -Unique)
         $closed = @($records | Where-Object { (Get-UacpObjectProperty -Object $_ -Name 'event') -eq 'diagnostic_closed' })
         if ($events -notcontains 'diagnostic_started') { $result.errors += 'Diagnostic start is missing' }
         if ($events -notcontains 'capture_stopped') { $result.errors += 'Capture stop is unconfirmed' }
         if ($events -notcontains 'shutdown_requested') { $result.errors += 'Shutdown snapshot is missing' }
+        if ($Phase -eq 'after-stop') {
+            foreach ($channel in @('submission', 'reviewer', 'validator')) {
+                if ($channels -notcontains $channel) {
+                    $result.errors += "Diagnostic channel $channel is unconfirmed"
+                }
+            }
+        }
         if ($events -contains 'marker_error') { $result.errors += 'Capture marker could not be inspected' }
         if ($closed.Count -ne 1 -or $events[-1] -ne 'diagnostic_closed') {
             $result.errors += 'Diagnostic termination is unconfirmed'
@@ -1522,10 +1532,33 @@ function Receive-UacpProbe {
     <#.SYNOPSIS Collects a bounded probe result and checks it against the parent's token query. #>
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][hashtable]$Probe)
-    $exitCode = $Probe.child.Wait(30000)
-    $data = Get-Content -LiteralPath $Probe.output -Raw -ErrorAction Stop | ConvertFrom-Json
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    $data = $null
+    $lastReceiptError = $null
+    do {
+        if (Test-Path -LiteralPath $Probe.output -PathType Leaf) {
+            try {
+                $candidate = Get-Content -LiteralPath $Probe.output -Raw -ErrorAction Stop
+                $parsed = $candidate | ConvertFrom-Json -ErrorAction Stop
+                if ($null -ne $parsed) {
+                    $data = $parsed
+                    break
+                }
+                $lastReceiptError = 'Receipt is empty'
+            } catch {
+                $lastReceiptError = $_.Exception.Message
+            }
+        }
+        Start-Sleep -Milliseconds 25
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($null -eq $data) {
+        $detail = if ($lastReceiptError) { ': ' + $lastReceiptError } else { '' }
+        throw 'Native probe did not publish a complete result within deadline' + $detail
+    }
     if ($data.token.sid -ne $Probe.child.token.sid -or $data.token.pid -ne $Probe.child.pid) { throw 'Probe identity receipt mismatch' }
-    if ($exitCode -ne 0 -or -not $data.result.passed) { throw ('Native probe failed: ' + ($data | ConvertTo-Json -Depth 12)) }
+    if (-not $data.result.passed) { throw ('Native probe failed: ' + ($data | ConvertTo-Json -Depth 12)) }
+    $exitCode = $Probe.child.Wait(30000)
+    if ($exitCode -ne 0) { throw ('Native probe failed: ' + ($data | ConvertTo-Json -Depth 12)) }
     return @{ data = $data.result; token = $Probe.child.token }
 }
 
@@ -2600,23 +2633,7 @@ try {
     }
     $Script:ActiveAssertion = 'P05-consumer'
     Invoke-UacpClientAccessDiagnostic | Out-Null
-    $diagnosticStopError = $null
-    try {
-        $submitted = Invoke-UacpProbe -Role consumer -Plan @{ action = 'submission' }
-    } finally {
-        if ($InitialSubmissionDiagnostic) {
-            try {
-                [System.IO.File]::WriteAllText(
-                    (Join-Path $Script:StateRoot 'authority-initial-submission-diagnostic-stop'), '')
-            } catch {
-                $message = 'Initial submission diagnostic stop marker failed: ' + $_.Exception.Message
-                $diagnosticStopError = $message
-                $Script:Journal.errors += $message
-                Write-Warning $message
-            }
-        }
-    }
-    if ($diagnosticStopError) { throw $diagnosticStopError }
+    $submitted = Invoke-UacpProbe -Role consumer -Plan @{ action = 'submission' }
     if ($InitialSubmissionDiagnostic) {
         [UacpAcceptanceNative]::Configure('UACPAuthority', ('"' + $Script:Python +
             '" -I -B -m universal_agent_control_plane.authority_windows service-host authority'))
@@ -2629,7 +2646,23 @@ try {
     Add-UacpObservation -Id P07-validator -Passed $validatorBound -Proof @{ token = $productionValidatorToken; ipc = $submitted.data; audit = (Get-UacpAdministrativeProbe -Action audit) }
     Add-UacpObservation -Id P05-validator -Passed $validatorBound -Proof @{ token = $productionValidatorToken; ipc = $submitted.data }
     $Script:ActiveAssertion = 'P05-reviewer'
-    $review = Invoke-UacpProbe -Role reviewer -Plan @{ action = 'review'; candidate_id = $candidateId }
+    $diagnosticStopError = $null
+    try {
+        $review = Invoke-UacpProbe -Role reviewer -Plan @{ action = 'review'; candidate_id = $candidateId }
+    } finally {
+        if ($InitialSubmissionDiagnostic) {
+            try {
+                [System.IO.File]::WriteAllText(
+                    (Join-Path $Script:StateRoot 'authority-initial-submission-diagnostic-stop'), '')
+            } catch {
+                $message = 'Authority request diagnostic stop marker failed: ' + $_.Exception.Message
+                $diagnosticStopError = $message
+                $Script:Journal.errors += $message
+                Write-Warning $message
+            }
+        }
+    }
+    if ($diagnosticStopError) { throw $diagnosticStopError }
     Add-UacpObservation -Id P05-reviewer -Passed $true -Proof @{ token = $review.token; ipc = $review.data }
     Add-UacpObservation -Id P08-approve -Passed $true -Proof @{ token = $review.token; ipc = $review.data.approve }
     $Script:ActiveAssertion = 'P08-publish'
@@ -2829,6 +2862,21 @@ finally {
     $cleanup = @{ services = @(); processes = @(); resources = @(); errors = @(); service_errors = @(); process_errors = @(); resource_errors = @() }
     $initialDiagnostic = @{ enabled = [bool]$InitialSubmissionDiagnostic; before_stop = $null; after_stop = $null }
     if ($InitialSubmissionDiagnostic -and $Script:AdmissionPassed -and $Script:EvidenceInitialized) {
+        $stateRootOwned = @($Script:Journal.roots | Where-Object {
+            $_.created -and $_.path -eq $Script:StateRoot
+        }).Count -gt 0
+        if ($stateRootOwned) {
+            try {
+                $diagnosticMarker = Join-Path $Script:StateRoot 'authority-initial-submission-diagnostic-stop'
+                if (-not (Test-Path -LiteralPath $diagnosticMarker)) {
+                    [System.IO.File]::WriteAllText($diagnosticMarker, '')
+                }
+            } catch {
+                $message = 'Authority request diagnostic fallback stop marker failed: ' + $_.Exception.Message
+                $cleanup.errors += $message
+                Write-Warning $message
+            }
+        }
         try {
             $initialDiagnostic.before_stop = Copy-UacpInitialSubmissionDiagnostic `
                 -StateRoot $Script:StateRoot -EvidenceRoot $EvidenceRoot -Phase 'before-stop'

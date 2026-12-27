@@ -121,6 +121,30 @@ remains blocked. Generated approval, activation and execution stay disabled.
 
 ### Fixed
 
+- Clear idle pipe worker stop requests on exit and balance listener I/O leases
+  on cleanup failures and retirement timeouts. Reject malformed storage replies
+  before deciding whether to retry.
+- Bound Windows Authority overlapped-I/O cancellation without closing a pipe
+  handle, event, `OVERLAPPED` structure or native buffer while I/O is still
+  pending. Preserve the original timeout/cancellation cause and continue
+  processing the next connection after connection-local deadlines. Use one
+  deferred closer established before native I/O, preserve fatal errors, and
+  distinguish unconfirmed deferred closure from completed handle closure.
+  Cancel failed waits, keep unresolved native objects alive during shutdown,
+  and use deferred retirement for the acceptance fake server and ordinary
+  credentialed probes as well.
+- Contain Authority SQLite request failures as sanitized protocol refusals, so
+  normal transaction rollback occurs without unnecessarily stopping all
+  listener threads, and remove the owned inventory left by a rolled-back
+  submission. Keep authentication, identity-cleanup and unrelated native
+  integrity failures fatal. Preserve the explicit storage-refusal code so the
+  Validator can make a small bounded, stop-aware attempt to recover the same
+  rolled-back claim or evidence operation without replaying ambiguous failures.
+  Keep SQLite's busy wait shorter than the unchanged five-second pipe response
+  deadline so contention can return a protocol refusal with framing margin.
+- Extend the opt-in, payload-free Authority P05 diagnostic across submission,
+  reviewer and Validator stage events, and stop the bounded capture after the
+  reviewer sequence or during failure cleanup.
 - `orchestrate` now executes the target skill independently for each recipient (three
   separate runs for `broadcast`) instead of running it once and relabeling a single
   result for every recipient. The response reports `executions` keyed by recipient plus
