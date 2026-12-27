@@ -1,6 +1,6 @@
 # UACP Gmail Cleanup Tool — preliminary go-by
 
-**Proposal date:** December 25, 2026  
+**Proposal date:** December 25, 2026
 **Status:** Research and design only; no implementation, mailbox connection, credential setup, email search, or email changes have been performed.
 
 ## 1. Purpose

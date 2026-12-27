@@ -1,6 +1,6 @@
 # UACP — Proposed ideas
 
-**Date:** December 25, 2026  
+**Date:** December 25, 2026
 **Status:** Discussion and planning proposal; not an implementation claim.
 
 ## Objective
