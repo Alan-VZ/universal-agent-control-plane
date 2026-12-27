@@ -75,24 +75,28 @@ def answer(
         raise PerplexityAgentError(
             f"Perplexity Agent API response was not completed ({response.status})."
         )
-    if not response.output_text:
-        raise PerplexityAgentError("Perplexity Agent API returned no answer text.")
-
+    answer_text = []
     sources = []
     citations = []
     for item in response.output:
-        data = item.model_dump()
+        data = item if isinstance(item, dict) else item.model_dump()
         if data.get("type") == "search_results":
             sources.extend(SearchSource.model_validate(result) for result in data["results"])
         elif data.get("type") == "message":
             for content in data["content"]:
+                if content.get("type") == "output_text":
+                    answer_text.append(content["text"])
                 citations.extend(
                     Citation.model_validate(annotation)
                     for annotation in content.get("annotations") or []
                     if annotation.get("type") == "url_citation"
                 )
+    text = "".join(answer_text)
+    if not text:
+        raise PerplexityAgentError("Perplexity Agent API returned no answer text.")
+
     return PerplexityAnswer(
-        answer=response.output_text,
+        answer=text,
         response_id=response.id,
         model=response.model,
         sources=sources,
