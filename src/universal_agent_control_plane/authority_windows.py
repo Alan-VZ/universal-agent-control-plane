@@ -1019,7 +1019,6 @@ class WindowsSecurity:
             overlapped.hEvent.Close()
             return
         self._start_pending_io_reaper(key, pending)
-        self._close_pending_io(key, pending)
 
     def release_io_handle(self, handle: Any) -> threading.Event | None:
         pending_io, pending_lock = self._pending_io_state()
@@ -1032,7 +1031,6 @@ class WindowsSecurity:
             handle.Close()
             return None
         self._start_pending_io_reaper(key, pending)
-        self._close_pending_io(key, pending)
         return pending.retired
 
     def _cancel_io(
@@ -1425,14 +1423,15 @@ def _listen_native(
                 trace.exception(stage, exc, sequence, channel=channel)
             raise
         finally:
+            active_exception = sys.exc_info()[0] is not None
             try:
                 _release_io_event(native, handle, connection)
                 retired = _release_io_handle(native, handle)
                 if (
-                    retired is not None and not stop.is_set()
+                    retired is not None and not active_exception and not stop.is_set()
                     and not retired.wait(PENDING_IO_CLEANUP_SECONDS + 0.25)
                 ):
-                    raise _ConnectionFailure(
+                    raise AuthorityError(
                         "Named-pipe pending I/O did not retire before listener recreation",
                     )
             except BaseException as exc:
@@ -1440,7 +1439,13 @@ def _listen_native(
                     trace.exception("close", exc, sequence, channel=channel)
                 raise
             if trace:
-                trace.record("connection_closed", channel=channel, connection=sequence)
+                if retired is None or retired.is_set():
+                    trace.record("connection_closed", channel=channel, connection=sequence)
+                else:
+                    trace.record(
+                        "connection_close_deferred",
+                        channel=channel, connection=sequence,
+                    )
 
 
 def run_authority(

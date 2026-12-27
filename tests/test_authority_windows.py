@@ -530,6 +530,10 @@ def test_incomplete_io_retains_handle_event_and_buffer_until_completion(
     native.release_io_handle(handle)
     event.Close.assert_not_called()
     handle.Close.assert_not_called()
+    native.release_io_event(handle, overlapped)
+    native.release_io_handle(handle)
+    event.Close.assert_not_called()
+    handle.Close.assert_not_called()
     assert len(workers) == 1
 
     workers[0].target(*workers[0].args)
@@ -596,13 +600,77 @@ def test_listener_recreation_waits_for_deferred_pipe_retirement(
         assert native.pipe.CreateNamedPipe.call_count == 2
     else:
         with pytest.raises(
-            windows._ConnectionFailure, match="did not retire",
+            AuthorityError, match="did not retire",
         ):
             windows._listen_native(native, config, application, "submission", stop)
         assert native.pipe.CreateNamedPipe.call_count == 1
     retirement.wait.assert_called_once_with(
         windows.PENDING_IO_CLEANUP_SECONDS + 0.25,
     )
+
+
+def test_listener_preserves_fatal_error_without_waiting_for_deferred_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native, config, _stop, handles = _listener_fixture()
+    native.__dict__["_pending_io"] = {}
+    retirement = Mock()
+    retirement.is_set.return_value = False
+    native.release_io_handle.return_value = retirement
+    native.types.error = _NativePipeError
+    monkeypatch.setattr(windows, "read_frame", Mock(
+        return_value=b'{"operation":"status","candidate_id":"fixture"}',
+    ))
+    native.write.side_effect = _NativePipeError(5)
+    application = Mock()
+    application.handle.return_value = {}
+
+    with pytest.raises(_NativePipeError) as failure:
+        windows._listen_native(
+            native, config, application, "submission", threading.Event(),
+        )
+
+    assert failure.value.winerror == 5
+    retirement.wait.assert_not_called()
+    handles[0].Close.assert_not_called()
+
+
+def test_diagnostic_reports_unconfirmed_deferred_close(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native, config, stop, _handles = _listener_fixture()
+    native.__dict__["_pending_io"] = {}
+    retirement = Mock()
+    retirement.is_set.return_value = False
+    native.release_io_handle.return_value = retirement
+    monkeypatch.setattr(windows, "read_frame", Mock(
+        return_value=b'{"operation":"status","candidate_id":"fixture"}',
+    ))
+    native.write.side_effect = lambda *_args: stop.set()
+    diagnostic = windows._InitialSubmissionDiagnostic()
+    diagnostic.start(tmp_path)
+    application = Mock()
+    application.handle.return_value = {}
+
+    windows._listen_native(
+        native, config, application, "submission", stop, diagnostic,
+    )
+    diagnostic.finish()
+    diagnostic.worker.join(5)
+    records = [
+        json.loads(line)
+        for line in (
+            tmp_path / "authority-initial-submission-diagnostic.jsonl"
+        ).read_text(encoding="utf-8").splitlines()
+    ]
+    names = [record["event"] for record in records]
+    assert "connection_close_deferred" in names
+    assert "connection_closed" not in names
+    retirement.wait.assert_not_called()
 
 
 def test_expired_response_frame_deadline_does_not_start_another_write(

@@ -81,7 +81,10 @@ Pipe read and write deadlines are bounded through overlapped-I/O cancellation.
 The service does not synchronously block waiting for cancellation completion:
 if an operation remains pending, its buffer, `OVERLAPPED`, event and pipe handle
 remain owned until a bounded background retirement check observes completion.
-They are not closed while the native operation can still be pending. A
+They are not closed while the native operation can still be pending, and the
+background reaper is the only owner that closes deferred resources. An
+unconfirmed close is recorded as deferred rather than closed; an original fatal
+exception is preserved without a cleanup wait replacing it. A
 per-request SQLite failure is converted to a generic protocol refusal; the
 connection is closed, the SQLite transaction retains its normal rollback
 semantics, the run-owned inventory for a rolled-back submission is removed, and

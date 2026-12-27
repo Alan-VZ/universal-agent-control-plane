@@ -97,7 +97,9 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Bound Windows Authority overlapped-I/O cancellation without closing a pipe
   handle, event, `OVERLAPPED` structure or native buffer while I/O is still
   pending. Preserve the original timeout/cancellation cause and continue
-  processing the next connection after connection-local deadlines.
+  processing the next connection after connection-local deadlines. Use one
+  deferred closer, preserve fatal errors, and distinguish unconfirmed
+  deferred closure from completed handle closure.
 - Contain Authority SQLite request failures as sanitized protocol refusals, so
   normal transaction rollback occurs without unnecessarily stopping all
   listener threads, and remove the owned inventory left by a rolled-back
