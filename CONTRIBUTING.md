@@ -1,5 +1,7 @@
 # Contributing
 
+<a href="README.md"><img align="right" src="docs/uacp-logo.png" width="64" alt="UACP home"></a>
+
 Thank you for helping improve the Universal Agent Control Plane.
 
 ## Before you start

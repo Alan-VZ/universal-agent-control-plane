@@ -1,5 +1,7 @@
 # External MCP Servers
 
+<a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
+
 The workspace configuration in [`.vscode/mcp.json`](../.vscode/mcp.json) adds five
 official external Model Context Protocol (MCP) servers alongside the local Universal
 Agent Control Plane server:
@@ -128,6 +130,51 @@ If hosted HTTP is not suitable, Perplexity also publishes
 VS Code input. The hosted endpoint is preferred here because it requires no local package
 startup or updates.
 
+## UACP Perplexity Agent API
+
+The UACP server exposes `perplexity_answer` using the official Python SDK.
+Install the optional SDK with `python -m pip install -e ".[perplexity]"` from the checkout. The dev extra
+includes it too.
+Set `PERPLEXITY_API_KEY` securely in the environment of the UACP server process.
+On Windows, add it as a user environment variable and restart VS Code and the
+UACP server. Do not put its value in a configuration file or chat.
+
+For a native Copilot stdio server, explicitly forward the variable in the UACP
+server's `env` object if the host does not inherit it:
+
+```json
+{
+  "PERPLEXITY_API_KEY": "${PERPLEXITY_API_KEY}"
+}
+```
+
+Add this entry to the existing `env` object; do not replace its other entries.
+Configure the variable on the machine or container running UACP, including
+remote hosts. The server reports an error if the variable is missing.
+
+For example, invoke the UACP MCP tool with:
+
+```json
+{
+  "question": "Find the current official VS Code MCP configuration guide.",
+  "effort": "low"
+}
+```
+
+The `effort` parameter defaults to `low`; `fast`, `medium`, `high`, `xhigh`,
+and `ultra` are also accepted. Pass an earlier `response_id` as
+`previous_response_id` for a follow-up. The result contains `answer`,
+`response_id`, `model`, `sources`, and `citations`. Sources and citations may
+be empty: web search is enabled and requested, but the provider decides whether
+to call it. Failed or incomplete responses are errors. A `429` reports the
+provider's numeric `Retry-After` when supplied; the adapter does not retry.
+
+Questions leave the machine and may incur Perplexity charges. Perplexity can
+persist response and conversation state. Do not send sensitive material. The
+UACP HTTP MCP endpoint has no client authentication; keep it on loopback and
+restrict local access to trusted clients. This tool is separate from the
+hosted Perplexity MCP connection above.
+
 ## Playwright MCP
 
 ### Configuration
@@ -157,7 +204,7 @@ semantic page structure is more useful than low-level debugging data.
 
 Start `playwright`, then ask:
 
-> Open https://example.com with Playwright and report the page title and main heading.
+> Open <https://example.com> with Playwright and report the page title and main heading.
 
 The browser may be downloaded or initialized on first use. Keep the browser profile free
 of personal sessions and sensitive data.
@@ -170,6 +217,8 @@ control browsers, so enabling only the one required for a task reduces tool ambi
 model context use.
 
 ## Firecrawl MCP
+
+See [Firecrawl connection options](FIRECRAWL_SETUP.md) for hosted and independent client setup.
 
 ### Configuration
 
@@ -205,7 +254,14 @@ provider credits and can retrieve substantially more data than a single-page scr
 
 Start `firecrawl`, then ask:
 
-> Use Firecrawl to scrape https://example.com and return its title and primary text.
+> Use Firecrawl to scrape <https://example.com> and return its title and primary text.
+
+For YouTube spoken-content requests, follow the registered
+[`video-transcripts` skill](../registry/skills/video-transcripts/SKILL.md). A
+configured Firecrawl server may provide a transcript-specific tool or just web
+scraping; inspect its discovered tools before calling them. Page metadata alone
+is not a transcript. If scraping does not return actual captions, use another
+authorized source or report the limitation.
 
 ### Hosted alternatives
 
@@ -290,7 +346,7 @@ starting the MCP server does not necessarily launch a browser.
 
 Start `chrome-devtools`, then ask:
 
-> Use Chrome DevTools to open https://developers.chrome.com and check its performance.
+> Use Chrome DevTools to open <https://developers.chrome.com> and check its performance.
 
 ### Privacy and telemetry
 
@@ -348,7 +404,7 @@ npx --version
 
 - Confirm the key came from the Perplexity API Console.
 - Confirm the account has API access and available billing/credits.
-- Re-enter the key without quotes or a `Bearer ` prefix; the configuration adds that
+- Re-enter the key without quotes or a `Bearer` prefix; the configuration adds that
   prefix.
 - Rotate the key if it may have been exposed.
 
@@ -383,10 +439,15 @@ npx --version
 - [Playwright MCP](https://github.com/microsoft/playwright-mcp)
 - [Firecrawl MCP](https://github.com/firecrawl/firecrawl-mcp-server)
 - [Higgsfield MCP overview](https://higgsfield.ai/creator-hub/help-center/integrations/what-is-higgsfield-mcp)
-- [Higgsfield connection guide](https://higgsfield.ai/creator-hub/help-center/integrations/how-do-i-connect-higgsfield-to-ai-agent)
+- [Higgsfield connection
+  guide](https://higgsfield.ai/creator-hub/help-center/integrations/how-do-i-connect-higgsfield-to-ai-agent)
 - [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)
-
 
 ## Shared tool gateway integration
 
-The new [ToolGateway API and MCP transport](tool-gateway.md) lets a host register explicit tool contracts and use persistent MCP connections. Agent Playpen integrates this library with a local allowlist and credential-aware adapters. This is distinct from the VS Code server configuration described above; no third-party server is installed or connected merely by importing the gateway. HTTP/OAuth authentication is not supplied by MCPConnection; use public endpoints or the host-specific authenticated integration until that feature is implemented.
+The new [ToolGateway API and MCP transport](tool-gateway.md) lets a host register explicit tool contracts
+and use persistent MCP connections. Agent Playpen integrates this library with a local allowlist and
+credential-aware adapters. This is distinct from the VS Code server configuration described above; no
+third-party server is installed or connected merely by importing the gateway. HTTP/OAuth authentication
+is not supplied by MCPConnection; use public endpoints or the host-specific authenticated integration
+until that feature is implemented.
