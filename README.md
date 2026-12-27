@@ -1,4 +1,15 @@
-# Universal Agent Instructions and Skills
+# Universal Agent Control Plane (UACP)
+
+<p align="center">
+  <img src="docs/uacp-logo.png" width="128" alt="UACP control tower coordinating four agents">
+</p>
+
+**Local Beta 1 is available.** [Get the beta](https://github.com/Alan-VZ/universal-agent-control-plane/releases/tag/v0.2.0-beta.1)
+or follow the [Windows quick start](https://github.com/Alan-VZ/universal-agent-control-plane/blob/v0.2.0-beta.1/docs/LOCAL_BETA_QUICKSTART.md).
+
+The beta provides 26 MCP tools for one user on one workstation over stdio.
+A default clone of `main` still installs the older 0.1.0 code. Use the tagged
+beta for the new tools. The setup instructions below describe this branch.
 
 ## The KISS Principle
 
@@ -32,9 +43,8 @@ The project has one core goal:
 host's supported mechanism without pretending every host has identical semantics.**
 
 > [!IMPORTANT]
-> This project is an alpha-stage local developer tool. Review generated user-level
-> configuration before using it on a production workstation, and do not expose the HTTP
-> gateway beyond localhost without adding authentication and transport security.
+> Review generated user settings before applying them. Keep the HTTP gateway
+> on localhost. Native Windows service deployment is still under review.
 
 ## Architecture map
 
