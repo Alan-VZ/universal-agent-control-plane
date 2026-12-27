@@ -40,9 +40,10 @@ def _listener_fixture() -> tuple[Mock, Mock, threading.Event, list[Mock]]:
     return native, config, threading.Event(), handles
 
 
+@pytest.mark.parametrize("channel", ["submission", "reviewer", "validator"])
 @pytest.mark.parametrize("failure", [False, True])
 def test_initial_submission_diagnostic_records_phases_without_payloads(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: bool,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: bool, channel: str,
 ) -> None:
     import universal_agent_control_plane.authority_windows as windows
 
@@ -57,7 +58,7 @@ def test_initial_submission_diagnostic_records_phases_without_payloads(
     native.write.side_effect = lambda *_args: stop.set()
     diagnostic = windows._InitialSubmissionDiagnostic()
     diagnostic.start(tmp_path)
-    windows._listen_native(native, config, application, "submission", stop, diagnostic)
+    windows._listen_native(native, config, application, channel, stop, diagnostic)
     diagnostic.shutdown()
     diagnostic.finish()
     assert diagnostic.worker is not None
@@ -70,12 +71,14 @@ def test_initial_submission_diagnostic_records_phases_without_payloads(
                   "authenticated", "application_started", "response_write_started",
                   "response_write_completed", "connection_closed", "shutdown_requested"):
         assert event in names
+    assert any(entry.get("channel") == channel for entry in entries)
     assert ("application_returned" in names) is not failure
     if failure:
         exception = next(entry for entry in entries if entry["event"] == "exception")
         assert (exception["stage"], exception["error"], exception["connection"]) == (
             "application", "ValueError", 1,
         )
+        assert exception["channel"] == channel
     assert entries[-1] == {"event": "diagnostic_closed", "dropped": 0}
     assert "sensitive" not in text
 
@@ -156,6 +159,20 @@ def test_initial_diagnostic_preserves_wrapped_windows_error() -> None:
     assert record["error"] == "AuthorityError"
     assert record["winerror"] == 109
     assert "private" not in json.dumps(record)
+
+
+def test_initial_diagnostic_reserves_capacity_for_forced_terminal_records() -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    diagnostic = windows._InitialSubmissionDiagnostic()
+    diagnostic.count = (
+        windows.DIAGNOSTIC_EVENT_LIMIT - windows.DIAGNOSTIC_FORCED_EVENT_RESERVE
+    )
+    diagnostic.record("ordinary")
+    diagnostic.record("shutdown_requested", force=True)
+
+    assert diagnostic.dropped == 1
+    assert diagnostic.events.get_nowait()["event"] == "shutdown_requested"
 
 
 @pytest.mark.parametrize("role,enabled", [("authority", False), ("authority", True), ("validator", True)])
@@ -467,9 +484,338 @@ def test_connection_write_deadline_closes_only_that_connection(
     assert application.handle.call_count == 2
     assert native.write.call_count == 2
     deadline_native.file.CancelIo.assert_called_once_with(handles[0])
-    assert deadline_native.file.GetOverlappedResult.call_args.args[2] is True
+    assert deadline_native.file.GetOverlappedResult.call_args.args[2] is False
     for handle in handles:
         handle.Close.assert_called_once()
+
+
+def test_incomplete_io_retains_handle_event_and_buffer_until_completion(
+) -> None:
+    from queue import Queue
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = object.__new__(WindowsSecurity)
+    native.types = SimpleNamespace(error=_NativePipeError)
+    native.event = Mock()
+    native.file = Mock()
+    native._pending_io = {}
+    native._pending_io_lock = threading.Lock()
+    native._pending_io_queue = Queue()
+    native._pending_io_worker = Mock()
+    native._pending_io_worker.is_alive.return_value = True
+    handle = Mock()
+    event = Mock()
+    overlapped = SimpleNamespace(hEvent=event)
+    retained = bytearray(b"owned buffer")
+    native.event.WaitForSingleObject.side_effect = [258, 0]
+    native.file.GetOverlappedResult.side_effect = [_NativePipeError(996), 0]
+    with pytest.raises(windows._ConnectionFailure, match="deadline") as failure:
+        native.finish_io(handle, overlapped, 0.25, retained)
+    assert isinstance(failure.value.__cause__, _NativePipeError)
+    assert failure.value.__cause__.winerror == 996
+    pending = next(iter(native._pending_io.values()))
+    assert pending.retained == (retained,)
+    assert pending in windows._PROCESS_PENDING_IO
+
+    native.release_io_event(handle, overlapped)
+    native.release_io_handle(handle)
+    event.Close.assert_not_called()
+    handle.Close.assert_not_called()
+    native.release_io_event(handle, overlapped)
+    native.release_io_handle(handle)
+    event.Close.assert_not_called()
+    handle.Close.assert_not_called()
+
+    key, queued = native._pending_io_queue.get_nowait()
+    assert queued is pending
+    native._reap_pending_io(key, queued)
+    event.Close.assert_called_once_with()
+    handle.Close.assert_called_once_with()
+    assert native._pending_io == {}
+    assert pending not in windows._PROCESS_PENDING_IO
+
+
+def test_cancel_failure_is_preserved_while_pending_io_is_retained() -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = object.__new__(WindowsSecurity)
+    native.types = SimpleNamespace(error=_NativePipeError)
+    native.event = Mock()
+    native.file = Mock()
+    native._pending_io = {}
+    native._pending_io_lock = threading.Lock()
+    handle = Mock()
+    overlapped = SimpleNamespace(hEvent=Mock())
+    native.event.WaitForSingleObject.return_value = 258
+    native.file.CancelIo.side_effect = _NativePipeError(5)
+    native.file.GetOverlappedResult.side_effect = _NativePipeError(996)
+
+    with pytest.raises(_NativePipeError) as failure:
+        native.finish_io(handle, overlapped, 0.25, b"buffer")
+    assert failure.value.winerror == 5
+    assert id(handle) in native._pending_io
+    pending = next(iter(native._pending_io.values()))
+    assert pending in windows._PROCESS_PENDING_IO
+    overlapped.hEvent.Close.assert_not_called()
+    handle.Close.assert_not_called()
+    native._pending_io.clear()
+    with windows._PROCESS_PENDING_IO_LOCK:
+        windows._PROCESS_PENDING_IO.remove(pending)
+
+
+def test_pending_io_retires_only_after_handle_and_event_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = object.__new__(WindowsSecurity)
+    native.types = SimpleNamespace(error=_NativePipeError)
+    native.event = Mock()
+    native.file = Mock()
+    native._pending_io = {}
+    native._pending_io_lock = threading.Lock()
+    handle = Mock()
+    event = Mock()
+    overlapped = SimpleNamespace(hEvent=event)
+    event.Close.side_effect = [_NativePipeError(5), None]
+    native._defer_pending_io(handle, overlapped, b"buffer")
+    pending = next(iter(native._pending_io.values()))
+    pending.completed = True
+    pending.event_released = True
+    pending.handle_released = True
+
+    assert native._close_pending_io(id(handle), pending) is False
+    assert pending.retired.is_set() is False
+    assert id(handle) in native._pending_io
+    assert pending in windows._PROCESS_PENDING_IO
+    assert native._close_pending_io(id(handle), pending) is True
+    assert pending.retired.is_set() is True
+    assert id(handle) not in native._pending_io
+    assert pending not in windows._PROCESS_PENDING_IO
+    handle.Close.assert_called_once_with()
+    assert event.Close.call_count == 2
+
+
+def test_pending_io_worker_start_failure_blocks_new_native_io(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from queue import Queue
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = object.__new__(WindowsSecurity)
+    native._pending_io = {}
+    native._pending_io_lock = threading.Lock()
+    native._pending_io_queue = Queue()
+    native._pending_io_worker = None
+    native._active_io = 0
+    native._worker_stop_requested = False
+    native._worker_stop_generation = 0
+
+    class FailedWorker:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def start(self) -> None:
+            raise RuntimeError("thread unavailable")
+
+    monkeypatch.setattr(windows.threading, "Thread", FailedWorker)
+
+    with pytest.raises(AuthorityError, match="I/O owner"):
+        native._begin_io()
+    assert native._pending_io_worker is None
+    assert native._active_io == 0
+    assert native._pending_io == {}
+
+
+def test_stale_worker_stop_does_not_strand_later_io() -> None:
+    import time
+
+    native = object.__new__(WindowsSecurity)
+    native._pending_io = {}
+    native._pending_io_lock = threading.Lock()
+    from queue import Queue
+    native._pending_io_queue = Queue()
+    native._pending_io_worker = None
+    native._active_io = 0
+    native._worker_stop_requested = False
+    native._worker_stop_generation = 0
+
+    native._begin_io()
+    native._end_io()
+    native._begin_io()
+    first_worker = native._pending_io_worker
+    native._end_io()
+    first_worker.join(5)
+    assert not first_worker.is_alive()
+
+    deadline = time.monotonic() + 5
+    while native._pending_io_worker is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert native._pending_io_worker is None
+    assert native._active_io == 0
+    assert not native._worker_stop_requested
+
+    # Start a replacement only after the previous worker fully retired.
+    native._begin_io()
+    replacement = native._pending_io_worker
+    native._end_io()
+    replacement.join(5)
+    assert not replacement.is_alive()
+    assert native._pending_io_worker is None
+
+
+def test_listener_attempts_handle_release_when_event_close_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native, config, stop, _handles = _listener_fixture()
+    native.__dict__["_pending_io"] = {}
+    native.release_io_event.side_effect = OSError("event close failed")
+    native.release_io_handle.return_value = None
+    monkeypatch.setattr(windows, "read_frame", Mock(
+        return_value=b'{"operation":"status","candidate_id":"fixture"}',
+    ))
+    native.write.side_effect = lambda *_args: stop.set()
+    application = Mock()
+    application.handle.return_value = {}
+
+    with pytest.raises(OSError, match="event close"):
+        windows._listen_native(
+            native, config, application, "submission", stop,
+        )
+
+    native.release_io_handle.assert_called_once()
+    native._end_io.assert_called_once_with()
+
+
+def test_deferred_io_unexpected_completion_error_fails_closed() -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = object.__new__(WindowsSecurity)
+    native.types = SimpleNamespace(error=_NativePipeError)
+    native.event = Mock()
+    native.file = Mock()
+    native._pending_io = {}
+    native._pending_io_lock = threading.Lock()
+    native.event.WaitForSingleObject.return_value = 0
+    native.file.GetOverlappedResult.side_effect = _NativePipeError(5)
+    handle = Mock()
+    overlapped = SimpleNamespace(hEvent=Mock())
+    native._defer_pending_io(handle, overlapped, b"buffer")
+    pending = next(iter(native._pending_io.values()))
+    pending.event_released = True
+    pending.handle_released = True
+
+    native._reap_pending_io(id(handle), pending)
+
+    assert pending.failed is True
+    assert pending.retired.is_set() is False
+    assert pending not in windows._PROCESS_PENDING_IO
+    native._pending_io.clear()
+
+
+@pytest.mark.parametrize("retired", [False, True])
+def test_listener_recreation_waits_for_deferred_pipe_retirement(
+    monkeypatch: pytest.MonkeyPatch, retired: bool,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native, config, stop, handles = _listener_fixture()
+    native._pending_io = {}
+    retirement = Mock()
+    retirement.wait.return_value = retired
+    native.release_io_handle.return_value = retirement
+    monkeypatch.setattr(windows, "read_frame", Mock(side_effect=[
+        b'{"operation":"status","candidate_id":"first"}',
+        b'{"operation":"status","candidate_id":"second"}',
+    ]))
+    application = Mock()
+    application.handle.return_value = {}
+
+    def write(handle: Mock, _data: bytes, _timeout: float) -> None:
+        if handle is handles[0]:
+            raise windows._ConnectionFailure("incomplete cancellation")
+        stop.set()
+
+    native.write.side_effect = write
+    if retired:
+        windows._listen_native(native, config, application, "submission", stop)
+        assert native.pipe.CreateNamedPipe.call_count == 2
+    else:
+        with pytest.raises(
+            AuthorityError, match="did not retire",
+        ):
+            windows._listen_native(native, config, application, "submission", stop)
+        assert native.pipe.CreateNamedPipe.call_count == 1
+    assert native._end_io.call_count == native._begin_io.call_count == (2 if retired else 1)
+    retirement.wait.assert_called_once_with(
+        windows.PENDING_IO_CLEANUP_SECONDS + 0.25,
+    )
+
+
+def test_listener_preserves_fatal_error_without_waiting_for_deferred_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native, config, _stop, handles = _listener_fixture()
+    native.__dict__["_pending_io"] = {}
+    retirement = Mock()
+    retirement.is_set.return_value = False
+    native.release_io_handle.return_value = retirement
+    native.types.error = _NativePipeError
+    monkeypatch.setattr(windows, "read_frame", Mock(
+        return_value=b'{"operation":"status","candidate_id":"fixture"}',
+    ))
+    native.write.side_effect = _NativePipeError(5)
+    application = Mock()
+    application.handle.return_value = {}
+
+    with pytest.raises(_NativePipeError) as failure:
+        windows._listen_native(
+            native, config, application, "submission", threading.Event(),
+        )
+
+    assert failure.value.winerror == 5
+    retirement.wait.assert_not_called()
+    handles[0].Close.assert_not_called()
+
+
+def test_diagnostic_reports_unconfirmed_deferred_close(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native, config, stop, _handles = _listener_fixture()
+    native.__dict__["_pending_io"] = {}
+    retirement = Mock()
+    retirement.is_set.return_value = False
+    native.release_io_handle.return_value = retirement
+    monkeypatch.setattr(windows, "read_frame", Mock(
+        return_value=b'{"operation":"status","candidate_id":"fixture"}',
+    ))
+    native.write.side_effect = lambda *_args: stop.set()
+    diagnostic = windows._InitialSubmissionDiagnostic()
+    diagnostic.start(tmp_path)
+    application = Mock()
+    application.handle.return_value = {}
+
+    windows._listen_native(
+        native, config, application, "submission", stop, diagnostic,
+    )
+    diagnostic.finish()
+    diagnostic.worker.join(5)
+    records = [
+        json.loads(line)
+        for line in (
+            tmp_path / "authority-initial-submission-diagnostic.jsonl"
+        ).read_text(encoding="utf-8").splitlines()
+    ]
+    names = [record["event"] for record in records]
+    assert "connection_close_deferred" in names
+    assert "connection_closed" not in names
+    retirement.wait.assert_not_called()
 
 
 def test_expired_response_frame_deadline_does_not_start_another_write(
@@ -493,7 +839,22 @@ def test_failed_native_wait_is_fatal_not_a_connection_deadline() -> None:
     native.file = Mock()
     with pytest.raises(AuthorityError, match="wait failed"):
         native.finish_io(object(), Mock(), 1)
-    native.file.CancelIo.assert_not_called()
+    native.file.CancelIo.assert_called_once()
+    assert native.file.GetOverlappedResult.call_args.args[2] is False
+
+
+def test_native_wait_exception_cancels_before_preserving_original_error() -> None:
+    native = object.__new__(WindowsSecurity)
+    native.types = SimpleNamespace(error=_NativePipeError)
+    native.event = Mock()
+    native.event.WaitForSingleObject.side_effect = _NativePipeError(5)
+    native.file = Mock()
+
+    with pytest.raises(_NativePipeError) as failure:
+        native.finish_io(object(), Mock(), 1)
+
+    assert failure.value.winerror == 5
+    native.file.CancelIo.assert_called_once()
 
 
 def test_failed_deadline_cleanup_is_not_downgraded_to_peer_disconnect() -> None:
@@ -507,6 +868,51 @@ def test_failed_deadline_cleanup_is_not_downgraded_to_peer_disconnect() -> None:
     with pytest.raises(_NativePipeError) as error:
         native.finish_io(object(), Mock(), 1)
     assert error.value.winerror == 5
+
+
+def test_database_failure_returns_sanitized_response_and_listener_continues(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native, config, stop, handles = _listener_fixture()
+    monkeypatch.setattr(windows, "read_frame", Mock(side_effect=[
+        b'{"operation":"status","candidate_id":"first"}',
+        b'{"operation":"status","candidate_id":"second"}',
+    ]))
+    application = Mock()
+    application.handle.side_effect = [
+        sqlite3.OperationalError("database path and lock detail"),
+        {"available": True},
+    ]
+    frames = {handle: bytearray() for handle in handles}
+
+    def write(handle: Mock, data: bytes, _timeout: float) -> None:
+        frames[handle].extend(data)
+        if handle is handles[1]:
+            stop.set()
+        else:
+            assert not stop.is_set()
+
+    native.write.side_effect = write
+    windows._listen_native(native, config, application, "submission", stop)
+
+    first = json.loads(bytes(frames[handles[0]])[4:])
+    second = json.loads(bytes(frames[handles[1]])[4:])
+    assert first == {
+        "protocol_version": 1,
+        "ok": False,
+        "code": "AUTHORITY_UNAVAILABLE",
+        "error": "Authority storage operation failed",
+    }
+    assert "database" not in first["error"].lower()
+    assert second == {
+        "protocol_version": 1, "ok": True, "result": {"available": True},
+    }
+    assert not first["ok"] and second["ok"]
+    assert application.handle.call_count == 2
+    for handle in handles:
+        handle.Close.assert_called_once()
 
 
 @pytest.mark.parametrize("operation", ["read", "write"])
@@ -576,6 +982,27 @@ def test_failed_connection_wait_is_not_treated_as_a_peer_deadline(
     application.handle.assert_not_called()
     native.write.assert_not_called()
     handles[0].Close.assert_called_once()
+
+
+def test_failed_connection_wait_exception_cancels_before_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native, config, _stop, handles = _listener_fixture()
+    native.types.error = _NativePipeError
+    failure = _NativePipeError(5)
+    native.event.WaitForSingleObject.side_effect = failure
+    application = Mock()
+
+    with pytest.raises(_NativePipeError) as caught:
+        windows._listen_native(
+            native, config, application, "submission", threading.Event(),
+        )
+
+    assert caught.value is failure
+    native._cancel_io.assert_called_once_with(handles[0], native.types.OVERLAPPED.return_value)
+    application.handle.assert_not_called()
 
 
 def test_oversized_unicode_response_is_recoverable_and_next_request_succeeds(
@@ -982,6 +1409,141 @@ def test_client_refuses_forged_server_before_sending_candidate_bytes() -> None:
     native.write.assert_not_called()
     native.read.assert_not_called()
     native.file.CreateFile.return_value.Close.assert_called_once()
+
+
+@pytest.mark.parametrize("fields", [{}, {"ok": None}, {"ok": 0}, {"ok": "false"}])
+def test_malformed_storage_response_is_never_retryable(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, object],
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = Mock(spec=WindowsSecurity)
+    native.file = Mock()
+    response = {"protocol_version": 1, "code": "AUTHORITY_UNAVAILABLE", **fields}
+    monkeypatch.setattr(windows, "write_frame", Mock())
+    monkeypatch.setattr(windows, "read_frame", Mock(return_value=json.dumps(response).encode()))
+    with pytest.raises(AuthorityError) as caught:
+        windows._request_service(native, Mock(), "validator", {"operation": "claim"})
+    assert type(caught.value) is AuthorityError
+
+
+@pytest.mark.parametrize("code,exception", [
+    ("AUTHORITY_UNAVAILABLE", "_AuthorityStorageUnavailable"),
+    ("AUTHORITY_REFUSED", "AuthorityError"),
+])
+def test_client_preserves_storage_unavailable_protocol_code(
+    monkeypatch: pytest.MonkeyPatch, code: str, exception: str,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = Mock(spec=WindowsSecurity)
+    native.file = Mock()
+    config = Mock(authority_sid="S-1-5-80-104")
+    monkeypatch.setattr(windows, "write_frame", Mock())
+    monkeypatch.setattr(
+        windows, "read_frame",
+        Mock(return_value=json.dumps({
+            "protocol_version": 1, "ok": False, "code": code,
+            "error": "Authority storage operation failed",
+        }).encode()),
+    )
+
+    expected = getattr(windows, exception)
+    with pytest.raises(expected, match="storage operation") as caught:
+        windows._request_service(
+            native, config, "validator", {"operation": "claim"},
+        )
+    assert type(caught.value) is expected
+
+
+def test_validator_retries_only_explicit_storage_refusals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = Mock(spec=WindowsSecurity)
+    native.errors.return_value = nullcontext()
+    monkeypatch.setattr(windows, "load_config", Mock(return_value=Mock()))
+    monkeypatch.setattr(windows, "WindowsSecurity", Mock(return_value=native))
+    monkeypatch.setattr(windows, "verify_deployment", Mock())
+    request = Mock(side_effect=[
+        windows._AuthorityStorageUnavailable("rolled back"),
+        {"job": None},
+    ])
+    monkeypatch.setattr(windows, "request_service", request)
+    stop = Mock()
+    stop.is_set.side_effect = [False, True]
+    stop.wait.side_effect = [False, True]
+
+    windows.run_validator(stop)
+
+    assert request.call_count == 2
+    assert all(item.args[1:] == (
+        "validator", {"operation": "claim"},
+    ) for item in request.call_args_list)
+    assert stop.wait.call_args_list == [
+        call(windows.STORAGE_REFUSAL_RETRY_SECONDS),
+        call(0.5),
+    ]
+
+
+def test_validator_retries_inflight_evidence_only_after_explicit_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = Mock(spec=WindowsSecurity)
+    native.errors.return_value = nullcontext()
+    config = Mock()
+    monkeypatch.setattr(windows, "load_config", Mock(return_value=config))
+    monkeypatch.setattr(windows, "WindowsSecurity", Mock(return_value=native))
+    monkeypatch.setattr(windows, "verify_deployment", Mock())
+    bundle = Mock()
+    monkeypatch.setattr(windows.CandidateBundle, "model_validate", Mock(return_value=bundle))
+    evidence = Mock()
+    evidence.model_dump.return_value = {"job_id": "job"}
+    monkeypatch.setattr(windows, "validate_static_inventory", Mock(return_value=evidence))
+    request = Mock(side_effect=[
+        {
+            "job": {
+                "job_id": "job", "candidate": {}, "policy_digest": "sha256:fixture",
+            },
+        },
+        windows._AuthorityStorageUnavailable("rolled back"),
+        {"evidence_id": "accepted"},
+    ])
+    monkeypatch.setattr(windows, "request_service", request)
+    stop = Mock()
+    stop.is_set.side_effect = [False, True]
+    stop.wait.return_value = False
+
+    windows.run_validator(stop)
+
+    assert request.call_count == 3
+    assert request.call_args_list[1].args[2] == {
+        "operation": "evidence", "evidence": {"job_id": "job"},
+    }
+    assert request.call_args_list[2] == request.call_args_list[1]
+    stop.wait.assert_called_once_with(windows.STORAGE_REFUSAL_RETRY_SECONDS)
+
+
+def test_validator_does_not_replay_transport_or_generic_refusals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = Mock(spec=WindowsSecurity)
+    native.errors.return_value = nullcontext()
+    monkeypatch.setattr(windows, "load_config", Mock(return_value=Mock()))
+    monkeypatch.setattr(windows, "WindowsSecurity", Mock(return_value=native))
+    monkeypatch.setattr(windows, "verify_deployment", Mock())
+    failure = AuthorityError("ambiguous or unrelated failure")
+    monkeypatch.setattr(windows, "request_service", Mock(side_effect=failure))
+
+    with pytest.raises(AuthorityError) as caught:
+        windows.run_validator(Mock(is_set=Mock(return_value=False)))
+
+    assert caught.value is failure
 
 
 def test_pipe_descriptor_grants_only_service_and_configured_clients() -> None:
@@ -1606,7 +2168,44 @@ def test_authority_startup_query_setup_records_readback_failure(tmp_path: Path) 
     assert "readback unavailable" in retained["error"]
 
 
-def test_authority_startup_runs_query_setup_before_listener_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_authority_diagnostic_is_attached_to_every_listener(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    config = Mock(state_root=str(tmp_path))
+    native = Mock(spec=WindowsSecurity)
+    native.errors.return_value = nullcontext()
+    diagnostic = Mock()
+    captured = []
+
+    monkeypatch.setattr(windows, "load_config", lambda: config)
+    monkeypatch.setattr(windows, "WindowsSecurity", Mock(return_value=native))
+    monkeypatch.setattr(windows, "verify_deployment", Mock())
+    monkeypatch.setattr(windows, "AuthorityStore", Mock(return_value=Mock()))
+    monkeypatch.setattr(windows, "AuthorityApplication", Mock(return_value=Mock()))
+    monkeypatch.setattr(
+        windows,
+        "_listen",
+        lambda _config, _application, channel, _stop, active_diagnostic: (
+            captured.append((channel, active_diagnostic))
+        ),
+    )
+
+    windows.run_authority(threading.Event(), diagnostic)
+
+    assert len(captured) == 3
+    assert {channel for channel, _active in captured} == {
+        "submission", "reviewer", "validator",
+    }
+    assert all(active is diagnostic for _channel, active in captured)
+    diagnostic.start.assert_called_once_with(tmp_path)
+    diagnostic.finish.assert_called_once_with()
+
+
+def test_authority_startup_runs_query_setup_before_listener_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import universal_agent_control_plane.authority_windows as windows
 
     sequence: list[str] = []

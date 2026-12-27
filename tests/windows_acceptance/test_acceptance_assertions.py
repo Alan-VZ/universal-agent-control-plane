@@ -23,7 +23,7 @@ import native_probe as probe
 from universal_agent_control_plane import authority_windows as production
 
 SHA = "1" * 40
-APPROVED_SOURCE_REVISION = "07a09dfd6832f6c661e852de6c5aef9cfb1da9f9"
+APPROVED_SOURCE_REVISION = "191f70c33a59ee7c4dfe7b026eebb40222a3c3f2"
 
 
 def resolve_pinned_source_revision(
@@ -2884,6 +2884,10 @@ def test_fake_endpoint_connection_race_collects_only_issued_io(
         event=SimpleNamespace(OpenEvent=lambda *args: handle, CreateEvent=lambda *args: handle,
                               SetEvent=lambda *args: None, WaitForSingleObject=lambda *args: 0),
         finish_io=finish, read=read,
+        _begin_io=lambda: None,
+        _end_io=lambda: None,
+        release_io_event=lambda _handle, connection: connection.hEvent.Close(),
+        release_io_handle=lambda owned: owned.Close(),
     )
     monkeypatch.setattr(probe, "WindowsSecurity", lambda: native)
     monkeypatch.setattr(probe, "_prepare_owned_fake_query_security", lambda *args: setup)
@@ -3082,6 +3086,10 @@ def test_fake_endpoint_signals_readiness_only_after_owned_security_setup(
         ),
         finish_io=lambda *args: events.append("connect-completed"),
         read=lambda *args: (_ for _ in ()).throw(NativeError(109)),
+        _begin_io=lambda: None,
+        _end_io=lambda: None,
+        release_io_event=lambda *args: events.append("event-release"),
+        release_io_handle=lambda *args: events.append("pipe-release"),
     )
     monkeypatch.setattr(probe, "WindowsSecurity", lambda: native)
     monkeypatch.setattr(probe, "_prepare_owned_fake_query_security", prepare)
@@ -3101,6 +3109,91 @@ def test_fake_endpoint_signals_readiness_only_after_owned_security_setup(
         "ready-signaled",
     ]
     assert setup["cleanup_errors"] == []
+
+
+def test_fake_endpoint_pending_io_requires_bounded_handle_retirement() -> None:
+    retirement = Mock()
+    retirement.wait.return_value = False
+    native = SimpleNamespace(
+        release_io_event=Mock(),
+        release_io_handle=Mock(return_value=retirement),
+    )
+    evidence = {"cleanup_errors": []}
+
+    probe._release_fake_server_io(evidence, native, Mock(), Mock())
+
+    retirement.wait.assert_called_once_with(
+        probe.PENDING_IO_CLEANUP_SECONDS + 0.25,
+    )
+    assert evidence["cleanup_errors"] == [
+        "pipe retirement remained incomplete after the cleanup bound",
+    ]
+
+
+def test_client_exchange_reports_handle_retirement_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class NativeError(Exception):
+        pass
+
+    retirement = Mock()
+    retirement.wait.return_value = False
+    handle = Mock()
+    native = SimpleNamespace(
+        types=SimpleNamespace(error=NativeError),
+        verify_server=Mock(),
+        release_io_handle=Mock(return_value=retirement),
+    )
+    monkeypatch.setattr(probe, "WindowsSecurity", lambda: native)
+    monkeypatch.setattr(probe, "connect", Mock(return_value=handle))
+    monkeypatch.setattr(probe, "load_config", Mock(
+        return_value=SimpleNamespace(authority_sid="service"),
+    ))
+    monkeypatch.setattr(probe, "write_frame", Mock())
+    monkeypatch.setattr(probe, "read_frame", Mock(return_value=json.dumps({
+        "protocol_version": 1, "ok": True, "result": {},
+    }).encode()))
+
+    result = probe.exchange("validator", {"operation": "claim"})
+
+    assert result["stage"] == "cleanup"
+    assert result["request_sent"] is True
+    assert "retirement exceeded" in result["detail"]
+    retirement.wait.assert_called_once_with(
+        probe.PENDING_IO_CLEANUP_SECONDS + 0.25,
+    )
+
+
+def test_client_exchange_preserves_original_error_during_cleanup_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class NativeError(Exception):
+        pass
+
+    retirement = Mock()
+    retirement.wait.return_value = False
+    handle = Mock()
+    native = SimpleNamespace(
+        types=SimpleNamespace(error=NativeError),
+        verify_server=Mock(),
+        release_io_handle=Mock(return_value=retirement),
+    )
+    monkeypatch.setattr(probe, "WindowsSecurity", lambda: native)
+    monkeypatch.setattr(probe, "connect", Mock(return_value=handle))
+    monkeypatch.setattr(probe, "load_config", Mock(
+        return_value=SimpleNamespace(authority_sid="service"),
+    ))
+    monkeypatch.setattr(probe, "write_frame", Mock())
+    failure = probe.AuthorityError("original response timeout")
+    monkeypatch.setattr(probe, "read_frame", Mock(side_effect=failure))
+
+    result = probe.exchange("validator", {"operation": "claim"})
+
+    assert result["stage"] == "response"
+    assert result["error"] == "AuthorityError"
+    assert result["detail"] == "original response timeout"
+    assert result["cleanup_error"] == "AuthorityError"
+    assert "retirement exceeded" in result["cleanup_detail"]
 
 
 def test_fake_endpoint_setup_failure_never_signals_readiness(
