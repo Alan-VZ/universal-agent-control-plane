@@ -132,6 +132,11 @@ startup or updates.
 
 ## UACP Perplexity Agent API
 
+Read [Agent cost controls](AGENT_COST_CONTROLS.md) before enabling this tool.
+The default is two attempts per UTC day per data directory. Set
+`UACP_PERPLEXITY_DAILY_LIMIT` to `0` to block this route. A separate hosted
+Perplexity MCP connection has its own billing and bypasses this counter.
+
 The UACP server exposes `perplexity_answer` using the official Python SDK.
 Install the optional SDK with `python -m pip install -e ".[perplexity]"` from the checkout. The dev extra
 includes it too.

@@ -1,5 +1,10 @@
 # Changelog
 
+## Agent cost controls (unreleased)
+
+Added shared stop rules and [paid tool limits](docs/AGENT_COST_CONTROLS.md).
+The built-in Perplexity tool now defaults to two attempts per UTC day per data directory.
+
 <a href="README.md"><img align="right" src="docs/uacp-logo.png" width="64" alt="UACP home"></a>
 
 All notable changes to this project are documented in this file.

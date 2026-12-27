@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import sqlite3
 import sys
 from contextlib import closing
@@ -12,7 +13,7 @@ from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__
+from . import AGENT_INSTRUCTIONS, __version__
 from .config_paths import configured_path
 from .execution import SkillExecutor
 from .hooks import HookDispatcher
@@ -35,7 +36,7 @@ executor = SkillExecutor(registry, state)
 orchestrator = Orchestrator(executor)
 hooks = HookDispatcher(registry, executor, state)
 lifecycle = ComponentLifecycleStore(DATA_DIR)
-mcp = MCPServer("Universal Agent Control Plane")
+mcp = MCPServer("Universal Agent Control Plane", instructions=AGENT_INSTRUCTIONS)
 logger = logging.getLogger(__name__)
 
 
@@ -312,6 +313,28 @@ def registry_list_profiles(
                        next_offset=end if end < len(names) else None)
 
 
+def _reserve_paid_call() -> None:
+    """Charge one attempt before dispatch, shared by processes using this data root."""
+    raw = os.environ.get("UACP_PERPLEXITY_DAILY_LIMIT", "2")
+    if not (raw.isascii() and raw.isdecimal() and len(raw) <= 6):
+        raise ValueError("Invalid UACP_PERPLEXITY_DAILY_LIMIT. Paid request blocked.")
+    limit = int(raw)
+    if not limit:
+        raise ValueError("Paid requests disabled. Do not retry.")
+    try:
+        with closing(sqlite3.connect(DATA_DIR / "paid-calls.sqlite3", timeout=2)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS attempts (day TEXT PRIMARY KEY, used INTEGER NOT NULL)")
+            change = db.execute(
+                "INSERT INTO attempts VALUES (date('now'), 1) "
+                "ON CONFLICT(day) DO UPDATE SET used=used+1 WHERE used < ?",
+                (limit,),
+            )
+            if change.rowcount != 1:
+                raise ValueError("Daily Perplexity attempt limit reached. Do not retry.")
+    except sqlite3.Error as exc:
+        raise RuntimeError("Paid call counter unavailable. Request blocked.") from exc
+
+
 @mcp.tool(
     annotations=ToolAnnotations(
         read_only_hint=False,
@@ -338,10 +361,12 @@ def perplexity_answer(
 ) -> PerplexityAnswer:
     """Request a web-search-enabled answer from the paid Perplexity Agent API.
 
-    The question is sent to Perplexity, which may store conversation state.
+    Require explicit cost approval. Default two attempts per UTC day per data directory.
+    Do not retry automatically. The question is sent to Perplexity, which may store conversation state.
     Search is enabled but the provider decides whether to use it. Returns
     answer text, response ID, model, search sources and URL citations.
     """
+    _reserve_paid_call()
     return perplexity_agent_answer(question, effort, previous_response_id)
 
 
