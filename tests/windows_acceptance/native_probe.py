@@ -291,6 +291,7 @@ def exchange(channel: Channel, request: dict[str, Any]) -> dict[str, Any]:
     handle = None
     stage = "connect"
     sent = False
+    result = {}
     try:
         handle = connect(native, channel)
         stage = "server_identity"
@@ -301,13 +302,23 @@ def exchange(channel: Channel, request: dict[str, Any]) -> dict[str, Any]:
         stage = "response"
         response = json.loads(read_frame(native, handle))
         _require(isinstance(response, dict), "Native response must be an object")
-        return {"response": response, "request_sent": sent}
+        result = {"response": response, "request_sent": sent}
     except (native.types.error, AuthorityError, OSError, ValueError) as exc:
-        return {"error": type(exc).__name__, "winerror": getattr(exc, "winerror", None),
-                "detail": str(exc), "stage": stage, "request_sent": sent}
+        result = {
+            "error": type(exc).__name__, "winerror": getattr(exc, "winerror", None),
+            "detail": str(exc), "stage": stage, "request_sent": sent,
+        }
     finally:
         if handle is not None:
-            handle.Close()
+            try:
+                _retire_native_handle(native, handle)
+            except AuthorityError as exc:
+                result = {
+                    "error": type(exc).__name__,
+                    "winerror": getattr(exc, "winerror", None),
+                    "detail": str(exc), "stage": "cleanup", "request_sent": sent,
+                }
+    return result
 
 
 def accepted(channel: Channel, request: dict[str, Any]) -> dict[str, Any]:
@@ -671,7 +682,7 @@ def peer(plan: dict[str, Any]) -> dict[str, Any]:
                 finally:
                     arrival.Close()
     finally:
-        handle.Close()
+        _retire_native_handle(native, handle)
         if plan.get("closed"):
             closed = native.event.OpenEvent(2, False, plan["closed"])
             try:
@@ -679,6 +690,17 @@ def peer(plan: dict[str, Any]) -> dict[str, Any]:
             finally:
                 closed.Close()
     return {"received_bytes": received, "mode": plan["mode"], "passed": True}
+
+
+def _retire_native_handle(native: WindowsSecurity, handle: Any) -> None:
+    retirement = native.release_io_handle(handle)
+    if (
+        retirement is not None
+        and not retirement.wait(PENDING_IO_CLEANUP_SECONDS + 0.25)
+    ):
+        raise AuthorityError(
+            "Native pipe handle retirement exceeded the cleanup bound",
+        )
 
 
 def _configure_owned_fake_query_dacl(

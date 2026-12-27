@@ -130,6 +130,8 @@ class _PendingIo:
     handle_released: bool = False
     completed: bool = False
     worker_started: bool = False
+    handle_closed: bool = False
+    event_closed: bool = False
     retired: threading.Event = field(default_factory=threading.Event)
 
 
@@ -916,7 +918,7 @@ class WindowsSecurity:
 
     def _close_pending_io(
         self, key: int, pending: _PendingIo,
-    ) -> None:
+    ) -> bool:
         pending_io, pending_lock = self._pending_io_state()
         with pending_lock:
             if (
@@ -927,19 +929,21 @@ class WindowsSecurity:
             else:
                 close = False
         if not close:
-            return
+            return False
         errors = []
-        handle_closed = False
-        try:
-            pending.handle.Close()
-            handle_closed = True
-        except Exception as exc:
-            errors.append(type(exc).__name__)
-        try:
-            pending.overlapped.hEvent.Close()
-        except Exception as exc:
-            errors.append(type(exc).__name__)
-        if handle_closed:
+        if not pending.handle_closed:
+            try:
+                pending.handle.Close()
+                pending.handle_closed = True
+            except Exception as exc:
+                errors.append(type(exc).__name__)
+        if not pending.event_closed:
+            try:
+                pending.overlapped.hEvent.Close()
+                pending.event_closed = True
+            except Exception as exc:
+                errors.append(type(exc).__name__)
+        if pending.handle_closed and pending.event_closed:
             with pending_lock:
                 if pending_io.get(key) is pending:
                     del pending_io[key]
@@ -952,6 +956,7 @@ class WindowsSecurity:
                 "Deferred named-pipe cleanup failed after pending I/O completed: %s",
                 ", ".join(errors),
             )
+        return pending.handle_closed and pending.event_closed
 
     def _start_pending_io_reaper(self, key: int, pending: _PendingIo) -> None:
         with self._pending_io_state()[1]:
@@ -965,7 +970,7 @@ class WindowsSecurity:
                 target=self._reap_pending_io,
                 args=(key, pending),
                 name="uacp-pending-pipe-io",
-                daemon=True,
+                daemon=False,
             ).start()
         except Exception as exc:
             logger.error(
@@ -974,20 +979,21 @@ class WindowsSecurity:
             )
 
     def _reap_pending_io(self, key: int, pending: _PendingIo) -> None:
-        deadline = time.monotonic() + PENDING_IO_CLEANUP_SECONDS
-        while time.monotonic() < deadline:
+        while not pending.completed:
             try:
                 wait = self.event.WaitForSingleObject(pending.overlapped.hEvent, 100)
             except Exception as exc:
                 logger.error(
                     "Deferred named-pipe completion wait failed: %s", type(exc).__name__,
                 )
-                return
+                time.sleep(0.1)
+                continue
             if wait == 258:
                 continue
             if wait != 0:
                 logger.error("Deferred named-pipe completion wait returned %s", wait)
-                return
+                time.sleep(0.1)
+                continue
             try:
                 self.file.GetOverlappedResult(
                     pending.handle, pending.overlapped, False,
@@ -1002,9 +1008,8 @@ class WindowsSecurity:
                     )
             with self._pending_io_state()[1]:
                 pending.completed = True
-            self._close_pending_io(key, pending)
-            return
-        logger.warning("Deferred named-pipe I/O remained pending after the cleanup bound")
+        while not self._close_pending_io(key, pending):
+            time.sleep(0.1)
 
     def release_io_event(self, handle: Any, overlapped: Any) -> None:
         pending_io, pending_lock = self._pending_io_state()

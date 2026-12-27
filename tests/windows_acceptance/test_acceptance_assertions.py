@@ -3126,6 +3126,40 @@ def test_fake_endpoint_pending_io_requires_bounded_handle_retirement() -> None:
     ]
 
 
+def test_client_exchange_reports_handle_retirement_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class NativeError(Exception):
+        pass
+
+    retirement = Mock()
+    retirement.wait.return_value = False
+    handle = Mock()
+    native = SimpleNamespace(
+        types=SimpleNamespace(error=NativeError),
+        verify_server=Mock(),
+        release_io_handle=Mock(return_value=retirement),
+    )
+    monkeypatch.setattr(probe, "WindowsSecurity", lambda: native)
+    monkeypatch.setattr(probe, "connect", Mock(return_value=handle))
+    monkeypatch.setattr(probe, "load_config", Mock(
+        return_value=SimpleNamespace(authority_sid="service"),
+    ))
+    monkeypatch.setattr(probe, "write_frame", Mock())
+    monkeypatch.setattr(probe, "read_frame", Mock(return_value=json.dumps({
+        "protocol_version": 1, "ok": True, "result": {},
+    }).encode()))
+
+    result = probe.exchange("validator", {"operation": "claim"})
+
+    assert result["stage"] == "cleanup"
+    assert result["request_sent"] is True
+    assert "retirement exceeded" in result["detail"]
+    retirement.wait.assert_called_once_with(
+        probe.PENDING_IO_CLEANUP_SECONDS + 0.25,
+    )
+
+
 def test_fake_endpoint_setup_failure_never_signals_readiness(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

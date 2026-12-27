@@ -571,6 +571,39 @@ def test_cancel_failure_is_preserved_while_pending_io_is_retained() -> None:
         windows._PROCESS_PENDING_IO.remove(pending)
 
 
+def test_pending_io_retires_only_after_handle_and_event_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = object.__new__(WindowsSecurity)
+    native.types = SimpleNamespace(error=_NativePipeError)
+    native.event = Mock()
+    native.file = Mock()
+    native._pending_io = {}
+    native._pending_io_lock = threading.Lock()
+    handle = Mock()
+    event = Mock()
+    overlapped = SimpleNamespace(hEvent=event)
+    event.Close.side_effect = [_NativePipeError(5), None]
+    native._defer_pending_io(handle, overlapped, b"buffer")
+    pending = next(iter(native._pending_io.values()))
+    pending.completed = True
+    pending.event_released = True
+    pending.handle_released = True
+
+    assert native._close_pending_io(id(handle), pending) is False
+    assert pending.retired.is_set() is False
+    assert id(handle) in native._pending_io
+    assert pending in windows._PROCESS_PENDING_IO
+    assert native._close_pending_io(id(handle), pending) is True
+    assert pending.retired.is_set() is True
+    assert id(handle) not in native._pending_io
+    assert pending not in windows._PROCESS_PENDING_IO
+    handle.Close.assert_called_once_with()
+    assert event.Close.call_count == 2
+
+
 @pytest.mark.parametrize("retired", [False, True])
 def test_listener_recreation_waits_for_deferred_pipe_retirement(
     monkeypatch: pytest.MonkeyPatch, retired: bool,
