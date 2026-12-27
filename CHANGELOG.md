@@ -82,6 +82,13 @@ remains blocked. Generated approval, activation and execution stay disabled.
 
 ### Added
 
+- Portable `video-understanding` skill for multimodal video evidence, optional
+  local FFmpeg frame sampling and faster-whisper audio transcription, VSR
+  lip-reading integration guidance, and user-selected language translation.
+  Models and external providers remain separately provisioned and permissioned.
+- Portable `video-transcripts` skill and default instruction routing for
+  transcript-grounded YouTube research using available host tools, with
+  source attribution and explicit missing-caption handling.
 - Global installer support for OpenAI Codex CLI, on par with VS Code/Copilot and
   Claude Code: a managed `~/.codex/AGENTS.md` instructions block, a merged
   `[mcp_servers.universal-agent-control-plane]` table in `~/.codex/config.toml`
