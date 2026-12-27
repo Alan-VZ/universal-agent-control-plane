@@ -6,6 +6,8 @@ import anyio
 from mcp.server import MCPServer
 from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
 
+from . import AGENT_INSTRUCTIONS
+
 RESULT_SCHEMA = {
     "type": "object",
     "required": [
@@ -31,7 +33,7 @@ RESULT_SCHEMA = {
 
 class GatewayMCPServer(MCPServer):
     def __init__(self, gateway, name="Universal Tool Gateway"):
-        super().__init__(name, version=gateway.version)
+        super().__init__(name, version=gateway.version, instructions=AGENT_INSTRUCTIONS)
         self.gateway = gateway
 
     async def list_tools(self):

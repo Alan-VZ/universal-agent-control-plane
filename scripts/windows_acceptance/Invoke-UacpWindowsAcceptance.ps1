@@ -23,7 +23,7 @@ $Script:RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Script:InstallRoot = 'C:\Program Files\UACP'
 $Script:StateRoot = 'C:\ProgramData\UACP'
 $Script:HistoricalBaseline = '45e7d67ccd60909dc8bac25924b90845fb152c86'
-$Script:ApprovedSourceRevision = '7bb3e65483a6913b82630b098321df02550267ed'
+$Script:ApprovedSourceRevision = '910c6ac849b33ca8a7f9e04972e94e9ae175c9db'
 $Script:Nonce = [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $Script:Journal = [ordered]@{ roots = @(); users = @(); services = @(); processes = @(); events = @(); errors = @() }
 $Script:Identities = @{}
@@ -2538,10 +2538,9 @@ try {
     Copy-Item -LiteralPath $pipWheel -Destination $bootstrap -ErrorAction Stop
     $bootstrapCode = 'import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module("pip",run_name="__main__")'
     Invoke-UacpPython -Interpreter $Script:Python -Arguments @('-I', '-B', '-c', $bootstrapCode, $bootstrap, 'install', '--no-compile', '--require-hashes', '--only-binary=:all:', '--no-index', '--find-links', $wheelhouse, '-r', $lock) | Out-Null
-    $projectWheel = (Get-ChildItem -LiteralPath $wheelhouse -Filter 'universal_agent_control_plane-*.whl' -ErrorAction Stop).FullName
-    $projectHash = (Get-FileHash -LiteralPath $projectWheel -Algorithm SHA256).Hash.ToLowerInvariant()
     $manifest = Join-Path $Script:BuildRoot 'project.lock'
-    [System.IO.File]::WriteAllText($manifest, ('universal-agent-control-plane==0.1.0 --hash=sha256:' + $projectHash))
+    $lockBuilder = Join-Path $PSScriptRoot 'project_lock.py'
+    Invoke-UacpPython -Interpreter $buildPython -Arguments @('-I', '-B', $lockBuilder, $wheelhouse, (Join-Path $Script:RepositoryRoot 'pyproject.toml'), $manifest) | Out-Null
     Invoke-UacpPython -Interpreter $Script:Python -Arguments @('-I', '-B', '-m', 'pip', 'install', '--no-compile', '--no-deps', '--require-hashes', '--no-index', '--find-links', $wheelhouse, '-r', $manifest) | Out-Null
     Invoke-UacpPython -Interpreter $Script:Python -Arguments @('-I', '-B', '-m', 'pip', 'check') | Out-Null
     $Script:HelperRoot = Join-Path $Script:InstallRoot 'acceptance'

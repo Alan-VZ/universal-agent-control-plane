@@ -1,5 +1,16 @@
 # Changelog
 
+## Consolidation fixes (unreleased)
+
+- Check the built wheel version and hash before offline installation.
+- Reject linked candidate entries and clean incomplete quarantine copies.
+- Preserve failed local beta diagnostics. Use a shared cost ceiling and deadline.
+
+## Agent cost controls (unreleased)
+
+Added shared stop rules and [paid tool limits](docs/AGENT_COST_CONTROLS.md).
+The built-in Perplexity tool now defaults to two attempts per UTC day per data directory.
+
 <a href="README.md"><img align="right" src="docs/uacp-logo.png" width="64" alt="UACP home"></a>
 
 All notable changes to this project are documented in this file.

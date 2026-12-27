@@ -1,5 +1,37 @@
 # Repository Agent Instructions
 
+## Bounded work and cost control
+
+- For every change, search all documentation for affected claims, examples and
+  cross-references. Update every affected document, validate the examples and
+  links, and include documentation in the same publication as the code. Verify
+  the pushed revision before reporting completion. Preserve historical records.
+- Before working, define one outcome, a success check and a stopping point.
+  Record the task owner, attempts, reviews and spending allowance in the handoff.
+  All agents and sessions share these counts. Check prior work before resuming.
+- Do not start paid tools, cloud agents or automated reviews without explicit
+  authorization covering that activity and a finite limit. An API key is not consent.
+  Respect stricter limits. If cost cannot be bounded within the allowance, stop.
+- Batch changes. Run focused checks first, then one ordinary CI submission.
+  Allow at most one initial review and one follow-up limited to verified fixes.
+  Never request another review just because a commit, pin or comment changed.
+- Use a shared spending ceiling and UTC deadline. Prefer provider-reported cost,
+  then priced tokens or credits with known rates. Reserve the worst-case cost
+  before each paid action. Stop when usage is unknown or the next action could
+  exceed the allowance. Time alone cannot authorize spending.
+- Set a 15-minute checkpoint by default for active agent work. Stop at the
+  checkpoint unless the owner set a different deadline. Stop sooner if a retry
+  would repeat the same action without new evidence. Do not reset counts
+  by delegating, changing branches, restarting or renaming the task. No automatic
+  paid retries. Require separate authorization for each native acceptance run.
+- Record unrelated findings in the backlog. If a new safety issue blocks release,
+  hold the release. Do not expand the task to fix it without authorization.
+- On success or any limit, stop. Report the revision, checks, outstanding risks,
+  attempts and known cost (or unknown). Preserve work. Only the owner can extend
+  the scope or allowance explicitly. Do not ask again within an existing allowance.
+
+See [Agent cost controls](docs/AGENT_COST_CONTROLS.md).
+
 ## Task-owned temporary cleanup
 
 - Task work must not recursively clean a broad temp root or unrelated UACP folders.
