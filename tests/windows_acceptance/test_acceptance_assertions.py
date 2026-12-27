@@ -23,7 +23,7 @@ import native_probe as probe
 from universal_agent_control_plane import authority_windows as production
 
 SHA = "1" * 40
-APPROVED_SOURCE_REVISION = "191f70c33a59ee7c4dfe7b026eebb40222a3c3f2"
+APPROVED_SOURCE_REVISION = "7bb3e65483a6913b82630b098321df02550267ed"
 
 
 def resolve_pinned_source_revision(
@@ -3441,7 +3441,7 @@ def test_pinned_source_inventory_matches_installed_package_snapshot() -> None:
 
     installed = probe.package_source_inventory()
     assert assertions.canonical_source_inventory(installed) == assertions.canonical_source_inventory(approved)
-    assert len(installed) == 24
+    assert len(installed) == 26
 
     changed = dict(approved)
     changed[next(iter(changed))] = "0" * 64
@@ -3488,7 +3488,7 @@ print(json.dumps({'count': len(inventory), 'keys': sorted(inventory)}, sort_keys
     )
     assert result.returncode == 0, result.stdout + result.stderr
     receipt = json.loads(result.stdout)
-    assert receipt["count"] == 24
+    assert receipt["count"] == 26
     assert all(key.endswith(".py") and chr(92) not in key for key in receipt["keys"])
 
 
