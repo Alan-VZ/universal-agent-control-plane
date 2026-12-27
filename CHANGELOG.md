@@ -98,10 +98,11 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   handle, event, `OVERLAPPED` structure or native buffer while I/O is still
   pending. Preserve the original timeout/cancellation cause and continue
   processing the next connection after connection-local deadlines. Use one
-  deferred process-lifetime closer, preserve fatal errors, and distinguish
-  unconfirmed deferred closure from completed handle closure. Keep unresolved
-  native objects alive during shutdown and use deferred retirement for the
-  acceptance fake server and ordinary credentialed probes as well.
+  deferred closer established before native I/O, preserve fatal errors, and
+  distinguish unconfirmed deferred closure from completed handle closure.
+  Cancel failed waits, keep unresolved native objects alive during shutdown,
+  and use deferred retirement for the acceptance fake server and ordinary
+  credentialed probes as well.
 - Contain Authority SQLite request failures as sanitized protocol refusals, so
   normal transaction rollback occurs without unnecessarily stopping all
   listener threads, and remove the owned inventory left by a rolled-back

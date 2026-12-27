@@ -293,6 +293,8 @@ class WindowsSecurity:
             raise AuthorityError("Install the optional windows-service extra in the project environment") from exc
         self._pending_io: dict[int, _PendingIo] = {}
         self._pending_io_lock = threading.Lock()
+        self._pending_io_queue: Queue[tuple[int, _PendingIo] | None] = Queue()
+        self._pending_io_worker: threading.Thread | None = None
 
     @contextmanager
     def errors(self) -> Iterator[None]:
@@ -899,7 +901,37 @@ class WindowsSecurity:
         if not hasattr(self, "_pending_io"):
             self._pending_io = {}
             self._pending_io_lock = threading.Lock()
+            self._pending_io_queue = Queue()
+            self._pending_io_worker = None
         return self._pending_io, self._pending_io_lock
+
+    def _ensure_pending_io_worker(self) -> None:
+        pending_io, pending_lock = self._pending_io_state()
+        with pending_lock:
+            worker = self._pending_io_worker
+            if worker is not None and worker.is_alive():
+                return
+            worker = threading.Thread(
+                target=self._pending_io_worker_loop,
+                name="uacp-pending-pipe-io",
+                daemon=False,
+            )
+            self._pending_io_worker = worker
+        try:
+            worker.start()
+        except Exception as exc:
+            with pending_lock:
+                if self._pending_io_worker is worker:
+                    self._pending_io_worker = None
+            raise AuthorityError("Cannot establish pending named-pipe I/O owner") from exc
+
+    def _stop_idle_pending_io_worker(self) -> None:
+        pending_io, pending_lock = self._pending_io_state()
+        with pending_lock:
+            worker = self._pending_io_worker
+            if pending_io or worker is None or not worker.is_alive():
+                return
+            self._pending_io_queue.put(None)
 
     def _defer_pending_io(
         self, handle: Any, overlapped: Any, *retained: Any,
@@ -962,32 +994,14 @@ class WindowsSecurity:
             )
         return pending.handle_closed and pending.event_closed
 
-    def _start_pending_io_reaper(self, key: int, pending: _PendingIo) -> None:
+    def _queue_pending_io(self, key: int, pending: _PendingIo) -> None:
         with self._pending_io_state()[1]:
             if pending.worker_started or not (
                 pending.event_released and pending.handle_released
             ):
                 return
             pending.worker_started = True
-        try:
-            worker = threading.Thread(
-                target=self._reap_pending_io,
-                args=(key, pending),
-                name="uacp-pending-pipe-io",
-                daemon=False,
-            )
-            worker.start()
-        except Exception as exc:
-            with self._pending_io_state()[1]:
-                pending.worker_started = False
-            self._log_pending_io_error(
-                pending,
-                "Deferred named-pipe cleanup worker failed to start: %s; "
-                "draining synchronously: %s",
-                type(exc).__name__,
-                type(exc).__name__,
-            )
-            self._reap_pending_io(key, pending)
+        self._pending_io_queue.put((key, pending))
 
     def _log_pending_io_error(
         self, pending: _PendingIo, message: str, *values: Any,
@@ -1045,6 +1059,30 @@ class WindowsSecurity:
         while not self._close_pending_io(key, pending):
             time.sleep(0.1)
 
+    def _pending_io_worker_loop(self) -> None:
+        while True:
+            item = self._pending_io_queue.get()
+            if item is None:
+                self._pending_io_queue.task_done()
+                with self._pending_io_state()[1]:
+                    if self._pending_io_worker is threading.current_thread():
+                        self._pending_io_worker = None
+                return
+            key, pending = item
+            try:
+                self._reap_pending_io(key, pending)
+            finally:
+                self._pending_io_queue.task_done()
+            with self._pending_io_state()[1]:
+                if self._pending_io_queue.empty() and not any(
+                    item.worker_started and not item.retired.is_set()
+                    for item in self._pending_io.values()
+                    if not item.failed
+                ):
+                    if self._pending_io_worker is threading.current_thread():
+                        self._pending_io_worker = None
+                    return
+
     def release_io_event(self, handle: Any, overlapped: Any) -> None:
         pending_io, pending_lock = self._pending_io_state()
         key = id(handle)
@@ -1057,7 +1095,7 @@ class WindowsSecurity:
         if pending is None:
             overlapped.hEvent.Close()
             return
-        self._start_pending_io_reaper(key, pending)
+        self._queue_pending_io(key, pending)
 
     def release_io_handle(self, handle: Any) -> threading.Event | None:
         pending_io, pending_lock = self._pending_io_state()
@@ -1069,7 +1107,7 @@ class WindowsSecurity:
         if pending is None:
             handle.Close()
             return None
-        self._start_pending_io_reaper(key, pending)
+        self._queue_pending_io(key, pending)
         return pending.retired
 
     def _cancel_io(
@@ -1111,10 +1149,16 @@ class WindowsSecurity:
                     "Named-pipe operation exceeded its deadline",
                 ) from cancellation_error
             if wait != 0:
-                raise AuthorityError("Named-pipe operation wait failed")
+                failure = AuthorityError("Named-pipe operation wait failed")
+                try:
+                    self._cancel_io(handle, overlapped, *retained)
+                except BaseException as cleanup:
+                    raise failure from cleanup
+                raise failure
             return self.file.GetOverlappedResult(handle, overlapped, False)
 
     def read(self, handle: Any, size: int, timeout: float) -> bytes:
+        self._ensure_pending_io_worker()
         overlapped = self.types.OVERLAPPED()
         overlapped.hEvent = self.event.CreateEvent(None, True, False, None)
         try:
@@ -1125,9 +1169,13 @@ class WindowsSecurity:
                     raise _ConnectionFailure("Named-pipe peer closed before completing a frame")
                 return bytes(buffer[:count])
         finally:
-            _release_io_event(self, handle, overlapped)
+            try:
+                _release_io_event(self, handle, overlapped)
+            finally:
+                self._stop_idle_pending_io_worker()
 
     def write(self, handle: Any, data: bytes, timeout: float) -> None:
+        self._ensure_pending_io_worker()
         overlapped = self.types.OVERLAPPED()
         overlapped.hEvent = self.event.CreateEvent(None, True, False, None)
         try:
@@ -1136,7 +1184,10 @@ class WindowsSecurity:
                 if self.finish_io(handle, overlapped, timeout, data) != len(data):
                     raise _ConnectionFailure("Named-pipe write did not complete the frame")
         finally:
-            _release_io_event(self, handle, overlapped)
+            try:
+                _release_io_event(self, handle, overlapped)
+            finally:
+                self._stop_idle_pending_io_worker()
 
 
 def load_config(path: Path = CONFIG_PATH) -> AuthorityConfig:
@@ -1311,6 +1362,7 @@ def _listen_native(
     }[channel]
     trace = diagnostic
     sequence = 0
+    native._ensure_pending_io_worker()
     while not stop.is_set():
         sequence += 1
         stage = "accept"
@@ -1354,7 +1406,12 @@ def _listen_native(
                 if wait == 0:
                     break
                 if wait != 258:
-                    raise AuthorityError("Named-pipe connection wait failed")
+                    failure = AuthorityError("Named-pipe connection wait failed")
+                    try:
+                        native._cancel_io(handle, connection)
+                    except BaseException as cleanup:
+                        raise failure from cleanup
+                    raise failure
                 if stop.is_set():
                     native._cancel_io(handle, connection)
                     return
@@ -1474,9 +1531,9 @@ def _listen_native(
             except BaseException as exc:
                 if cleanup_error is None:
                     cleanup_error = exc
+            if cleanup_error is not None and trace:
+                trace.exception("close", cleanup_error, sequence, channel=channel)
             if cleanup_error is not None and not active_exception:
-                if trace:
-                    trace.exception("close", cleanup_error, sequence, channel=channel)
                 raise cleanup_error
             if (
                 retired is not None and not active_exception and not stop.is_set()
@@ -1489,13 +1546,17 @@ def _listen_native(
                     trace.exception("close", timeout, sequence, channel=channel)
                 raise timeout
             if trace:
-                if retired is None or retired.is_set():
+                if cleanup_error is None and (
+                    retired is None or retired.is_set()
+                ):
                     trace.record("connection_closed", channel=channel, connection=sequence)
                 else:
                     trace.record(
                         "connection_close_deferred",
                         channel=channel, connection=sequence,
                     )
+            native._stop_idle_pending_io_worker()
+    native._stop_idle_pending_io_worker()
 
 
 def run_authority(

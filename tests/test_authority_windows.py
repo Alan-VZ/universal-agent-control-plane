@@ -490,8 +490,8 @@ def test_connection_write_deadline_closes_only_that_connection(
 
 
 def test_incomplete_io_retains_handle_event_and_buffer_until_completion(
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from queue import Queue
     import universal_agent_control_plane.authority_windows as windows
 
     native = object.__new__(WindowsSecurity)
@@ -500,24 +500,15 @@ def test_incomplete_io_retains_handle_event_and_buffer_until_completion(
     native.file = Mock()
     native._pending_io = {}
     native._pending_io_lock = threading.Lock()
+    native._pending_io_queue = Queue()
+    native._pending_io_worker = Mock()
+    native._pending_io_worker.is_alive.return_value = True
     handle = Mock()
     event = Mock()
     overlapped = SimpleNamespace(hEvent=event)
     retained = bytearray(b"owned buffer")
     native.event.WaitForSingleObject.side_effect = [258, 0]
     native.file.GetOverlappedResult.side_effect = [_NativePipeError(996), 0]
-    workers = []
-
-    class Worker:
-        def __init__(self, **kwargs: Any) -> None:
-            self.target = kwargs["target"]
-            self.args = kwargs["args"]
-            workers.append(self)
-
-        def start(self) -> None:
-            pass
-
-    monkeypatch.setattr(windows.threading, "Thread", Worker)
     with pytest.raises(windows._ConnectionFailure, match="deadline") as failure:
         native.finish_io(handle, overlapped, 0.25, retained)
     assert isinstance(failure.value.__cause__, _NativePipeError)
@@ -534,9 +525,10 @@ def test_incomplete_io_retains_handle_event_and_buffer_until_completion(
     native.release_io_handle(handle)
     event.Close.assert_not_called()
     handle.Close.assert_not_called()
-    assert len(workers) == 1
 
-    workers[0].target(*workers[0].args)
+    key, queued = native._pending_io_queue.get_nowait()
+    assert queued is pending
+    native._reap_pending_io(key, queued)
     event.Close.assert_called_once_with()
     handle.Close.assert_called_once_with()
     assert native._pending_io == {}
@@ -604,22 +596,17 @@ def test_pending_io_retires_only_after_handle_and_event_close(
     assert event.Close.call_count == 2
 
 
-def test_pending_io_reaper_start_failure_drains_synchronously(
+def test_pending_io_worker_start_failure_blocks_new_native_io(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from queue import Queue
     import universal_agent_control_plane.authority_windows as windows
 
     native = object.__new__(WindowsSecurity)
     native._pending_io = {}
     native._pending_io_lock = threading.Lock()
-    handle = Mock()
-    overlapped = SimpleNamespace(hEvent=Mock())
-    native._defer_pending_io(handle, overlapped, b"buffer")
-    pending = next(iter(native._pending_io.values()))
-    pending.event_released = True
-    pending.handle_released = True
-    drain = Mock()
-    monkeypatch.setattr(native, "_reap_pending_io", drain)
+    native._pending_io_queue = Queue()
+    native._pending_io_worker = None
 
     class FailedWorker:
         def __init__(self, **_kwargs: Any) -> None:
@@ -630,10 +617,10 @@ def test_pending_io_reaper_start_failure_drains_synchronously(
 
     monkeypatch.setattr(windows.threading, "Thread", FailedWorker)
 
-    native._start_pending_io_reaper(id(handle), pending)
-
-    assert pending.worker_started is False
-    drain.assert_called_once_with(id(handle), pending)
+    with pytest.raises(AuthorityError, match="I/O owner"):
+        native._ensure_pending_io_worker()
+    assert native._pending_io_worker is None
+    assert native._pending_io == {}
 
 
 def test_listener_attempts_handle_release_when_event_close_fails(
@@ -811,7 +798,8 @@ def test_failed_native_wait_is_fatal_not_a_connection_deadline() -> None:
     native.file = Mock()
     with pytest.raises(AuthorityError, match="wait failed"):
         native.finish_io(object(), Mock(), 1)
-    native.file.CancelIo.assert_not_called()
+    native.file.CancelIo.assert_called_once()
+    assert native.file.GetOverlappedResult.call_args.args[2] is False
 
 
 def test_failed_deadline_cleanup_is_not_downgraded_to_peer_disconnect() -> None:

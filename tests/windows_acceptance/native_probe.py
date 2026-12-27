@@ -880,6 +880,7 @@ def fake_server(plan: dict[str, Any]) -> dict[str, Any]:
         connection.hEvent = native.event.CreateEvent(None, True, False, None)
         native.event.SetEvent(ready)
         already_connected = False
+        native._ensure_pending_io_worker()
         try:
             native.pipe.ConnectNamedPipe(handle, connection)
         except native.types.error as exc:

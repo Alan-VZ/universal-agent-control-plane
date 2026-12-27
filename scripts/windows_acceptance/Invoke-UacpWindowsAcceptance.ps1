@@ -1539,8 +1539,12 @@ function Receive-UacpProbe {
         if (Test-Path -LiteralPath $Probe.output -PathType Leaf) {
             try {
                 $candidate = Get-Content -LiteralPath $Probe.output -Raw -ErrorAction Stop
-                $data = $candidate | ConvertFrom-Json -ErrorAction Stop
-                break
+                $parsed = $candidate | ConvertFrom-Json -ErrorAction Stop
+                if ($null -ne $parsed) {
+                    $data = $parsed
+                    break
+                }
+                $lastReceiptError = 'Receipt is empty'
             } catch {
                 $lastReceiptError = $_.Exception.Message
             }

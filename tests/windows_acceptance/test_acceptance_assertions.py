@@ -2884,6 +2884,7 @@ def test_fake_endpoint_connection_race_collects_only_issued_io(
         event=SimpleNamespace(OpenEvent=lambda *args: handle, CreateEvent=lambda *args: handle,
                               SetEvent=lambda *args: None, WaitForSingleObject=lambda *args: 0),
         finish_io=finish, read=read,
+        _ensure_pending_io_worker=lambda: None,
         release_io_event=lambda _handle, connection: connection.hEvent.Close(),
         release_io_handle=lambda owned: owned.Close(),
     )
@@ -3084,6 +3085,7 @@ def test_fake_endpoint_signals_readiness_only_after_owned_security_setup(
         ),
         finish_io=lambda *args: events.append("connect-completed"),
         read=lambda *args: (_ for _ in ()).throw(NativeError(109)),
+        _ensure_pending_io_worker=lambda: None,
         release_io_event=lambda *args: events.append("event-release"),
         release_io_handle=lambda *args: events.append("pipe-release"),
     )
