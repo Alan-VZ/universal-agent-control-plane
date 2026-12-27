@@ -1,5 +1,7 @@
 # SkillSpector Installation and UACP Validation
 
+<a href="README.md"><img align="right" src="docs/uacp-logo.png" width="64" alt="UACP home"></a>
+
 ## Purpose
 
 SkillSpector is an NVIDIA open-source scanner for AI agent skills and plugins.

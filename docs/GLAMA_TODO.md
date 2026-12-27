@@ -1,5 +1,7 @@
 # Glama and workstation follow-up
 
+<a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
+
 - [x] Mark both path overrides optional, document defaults and blank values, add the [Inspector quick
   start](GLAMA_INSPECTOR.md) and handle empty and whitespace-only overrides consistently.
 - [ ] Bundle a small demonstration registry with public sample profiles and safe examples.

@@ -1,5 +1,7 @@
 # External MCP Servers
 
+<a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
+
 The workspace configuration in [`.vscode/mcp.json`](../.vscode/mcp.json) adds five
 official external Model Context Protocol (MCP) servers alongside the local Universal
 Agent Control Plane server:

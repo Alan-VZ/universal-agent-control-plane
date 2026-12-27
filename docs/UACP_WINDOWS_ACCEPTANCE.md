@@ -1,5 +1,7 @@
 # Disposable Windows deployment acceptance
 
+<a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
+
 ## Status
 
 Windows deployment remains unaccepted. [Run

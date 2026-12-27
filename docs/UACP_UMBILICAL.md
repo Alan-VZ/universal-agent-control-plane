@@ -1,5 +1,7 @@
 # UACP Umbilical - Integration Contract
 
+<a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
+
 ## Purpose
 
 This is the application-independent integration contract for projects that submit,

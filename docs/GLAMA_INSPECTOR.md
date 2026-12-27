@@ -1,5 +1,7 @@
 # Try UACP in Glama Inspector
 
+<a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
+
 Use public examples and disposable data only. The sandbox runs separately from
 your computer. Keep API keys, personal files and real agent history out of it.
 

@@ -1,5 +1,7 @@
 # Local Beta quick start for Windows
 
+<a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
+
 Try UACP in a separate folder with its own SQLite database. Local Beta 1 is a
 source build for evaluation. It does not replace your current MCP
 installation. No administrator rights, model keys, Windows services or HTTP

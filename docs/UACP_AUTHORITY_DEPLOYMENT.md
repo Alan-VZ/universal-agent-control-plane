@@ -1,5 +1,7 @@
 # UACP Native Authority: Development and Provisioning Plan
 
+<a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
+
 ## Status and scope
 
 Step 2 provides development code for a Windows Authority service, a separate

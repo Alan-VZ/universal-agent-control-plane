@@ -1,5 +1,7 @@
 # Local Beta release checklist
 
+<a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
+
 Start with the [Windows installation guide](LOCAL_BETA_QUICKSTART.md).
 See [project status and resumption steps](PROJECT_HANDOFF.md) for remaining blockers.
 

@@ -1,5 +1,7 @@
 # UACP project status and resumption
 
+<a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
+
 **Checkpoint after PR #18 · Local evaluation only.** Resume on
 `integration/uacp-release`. The combined source is on GitHub. Windows deployment
 is blocked. Local Beta 1 targets stdio only. Installed MCP and Playpen remain unchanged.

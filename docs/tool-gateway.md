@@ -1,5 +1,7 @@
 # Universal tool execution and MCP transport
 
+<a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
+
 The reusable tool_gateway.py, tool_mcp.py and tool_client.py modules extend the existing control-plane
 registry/skills architecture with explicit contracts for arbitrary host-registered tools. Agent Playpen
 is the first integration; it is not a dependency of this package. The existing instructions/skills/hooks

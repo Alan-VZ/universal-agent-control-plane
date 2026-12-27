@@ -1,5 +1,7 @@
 # Firecrawl connections
 
+<a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
+
 Firecrawl is an external web-data service connected through MCP. UACP remains
 independent of it. Each host owns its connection and credentials; configuring a
 host does not make every UACP tool call pass through that host.

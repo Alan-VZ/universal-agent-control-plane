@@ -1,5 +1,9 @@
 # Universal Agent Control Plane (UACP)
 
+<p align="center">
+  <img src="docs/uacp-logo.png" width="160" alt="UACP control tower coordinating four agents">
+</p>
+
 ## The KISS Principle
 
 **Keep It Simple, Shithead!**

@@ -1,5 +1,7 @@
 # Security Policy
 
+<a href="README.md"><img align="right" src="docs/uacp-logo.png" width="64" alt="UACP home"></a>
+
 ## Supported versions
 
 Local Beta 1 is for single-user stdio evaluation. Keep the HTTP gateway private.

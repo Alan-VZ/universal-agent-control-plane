@@ -1,5 +1,7 @@
 # UACP MCP tool reference
 
+<a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
+
 Start with `registry_validate` and then `registry_resolve` for the default profile.
 Use `registry_search` when you know a phrase but don't know which document contains it.
 All three are read-only.

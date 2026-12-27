@@ -1,5 +1,7 @@
 # UACP Component Lifecycle Design
 
+<a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
+
 ## Submission and revocation safeguards
 
 A source directory containing its quarantine destination is rejected before

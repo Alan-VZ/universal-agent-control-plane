@@ -1,5 +1,7 @@
 # Testing UACP on GitHub Actions
 
+<a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
+
 GitHub Actions gives this public repository disposable Windows and Linux test
 machines without running a VM on the developer's laptop. It is suitable for
 automated tests and short-lived deployment experiments. It is not a permanent
