@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 BASELINE = "45e7d67ccd60909dc8bac25924b90845fb152c86"
-APPROVED_SOURCE = "0f08ab91e90eb1ea00a2216349d493bbd245dafc"
+APPROVED_SOURCE = "905c8af402d0e3693e26ff4d5985ea124ef6b0f5"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 SID = re.compile(r"S-\d-(?:\d+-)*\d+\Z")
