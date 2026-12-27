@@ -1,4 +1,11 @@
-# Universal Agent Instructions and Skills
+# Universal Agent Control Plane (UACP)
+
+<p align="center">
+  <img src="assets/UACP%20Logo.png" width="128" alt="UACP control tower coordinating four agents">
+</p>
+
+[Local Beta 1](https://github.com/Alan-VZ/universal-agent-control-plane/releases/tag/v0.2.0-beta.1)
+provides the tagged local stdio release. This checkout contains preserved development work.
 
 <p align="center">
   <a href="https://github.com/Alan-VZ/universal-agent-control-plane/actions/workflows/ci.yml"><img src="https://github.com/Alan-VZ/universal-agent-control-plane/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -14,7 +21,7 @@ The project has one core goal:
 host's supported mechanism without pretending every host has identical semantics.**
 
 > [!IMPORTANT]
-> This project is an alpha-stage local developer tool. Review generated user-level
+> Review generated user-level
 > configuration before using it on a production workstation, and do not expose the HTTP
 > gateway beyond localhost without adding authentication and transport security.
 
