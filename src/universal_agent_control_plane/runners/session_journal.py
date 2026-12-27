@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
+from ..config_paths import configured_path
 from ..storage import StateStore
 
 _MIN_SUMMARY_LENGTH = 200
@@ -11,7 +11,7 @@ _MIN_SUMMARY_LENGTH = 200
 
 def _store() -> StateStore:
     project_root = Path(__file__).resolve().parents[3]
-    return StateStore(Path(os.environ.get("UACP_DATA_DIR", project_root / ".data")))
+    return StateStore(configured_path("UACP_DATA_DIR", project_root / ".data"))
 
 
 def load_context(payload: dict[str, Any]) -> dict[str, Any]:

@@ -30,3 +30,4 @@ Thumbs.db
 
 # Private UACP recovery snapshots
 /backups/
+/.mcp.json

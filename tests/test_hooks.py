@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -151,11 +152,28 @@ def test_cli_hook_reports_errors_without_failing(
 ) -> None:
     import subprocess
     import sys
+    import site
+
+    package_paths = [str(PROJECT_ROOT / "src"), site.getusersitepackages()]
+    package_paths.extend(site.getsitepackages())
+    executable_paths = [os.environ.get("PATH", "")]
+    for site_package in site.getsitepackages():
+        pywin32_system = Path(site_package) / "pywin32_system32"
+        if pywin32_system.is_dir():
+            executable_paths.insert(0, str(pywin32_system))
+            package_paths.append(str(pywin32_system))
+    user_site = Path(site.getusersitepackages())
+    win32_package = user_site / "win32"
+    if win32_package.is_dir():
+        package_paths.append(str(win32_package))
+    pywin32_lib = user_site / "win32" / "lib"
+    if pywin32_lib.is_dir():
+        package_paths.append(str(pywin32_lib))
 
     environment = {
-        "PATH": "",
+        "PATH": os.pathsep.join(path for path in executable_paths if path),
         "SYSTEMROOT": "C:\\Windows",
-        "PYTHONPATH": str(PROJECT_ROOT / "src"),
+        "PYTHONPATH": os.pathsep.join(package_paths),
         "UACP_DATA_DIR": str(tmp_path),
         "UACP_REGISTRY_ROOT": str(PROJECT_ROOT / "registry"),
     }

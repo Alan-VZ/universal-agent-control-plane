@@ -1,5 +1,7 @@
 # Code of Conduct
 
+<a href="README.md"><img align="right" src="docs/uacp-logo.png" width="64" alt="UACP home"></a>
+
 ## Our commitment
 
 We are committed to a welcoming, respectful, and harassment-free community for everyone,
