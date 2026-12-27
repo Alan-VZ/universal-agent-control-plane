@@ -58,6 +58,8 @@ PEER_DISCONNECT_ERRORS = {109, 232, 233}
 PENDING_IO_CLEANUP_SECONDS = 5.0
 DIAGNOSTIC_EVENT_LIMIT = 16384
 DIAGNOSTIC_FORCED_EVENT_RESERVE = 32
+STORAGE_REFUSAL_RETRY_LIMIT = 3
+STORAGE_REFUSAL_RETRY_SECONDS = 0.5
 logger = logging.getLogger(__name__)
 
 
@@ -113,6 +115,10 @@ class _FrameSizeError(AuthorityError):
 
 class _ConnectionFailure(AuthorityError):
     """The peer disconnected or its connection deadline expired."""
+
+
+class _AuthorityStorageUnavailable(AuthorityError):
+    """The Authority explicitly refused an operation after storage rollback."""
 
 
 @dataclass
@@ -1237,7 +1243,10 @@ def _request_service(
         if not isinstance(response, dict) or response.get("protocol_version") != 1:
             raise AuthorityError("Authority response has an unsupported schema")
         if response.get("ok") is not True:
-            raise AuthorityError(str(response.get("error") or "Authority refused the operation"))
+            detail = str(response.get("error") or "Authority refused the operation")
+            if response.get("code") == "AUTHORITY_UNAVAILABLE":
+                raise _AuthorityStorageUnavailable(detail)
+            raise AuthorityError(detail)
         result = response.get("result")
         if not isinstance(result, dict):
             raise AuthorityError("Authority response result is not an object")
@@ -1485,17 +1494,36 @@ def run_validator(stop: threading.Event) -> None:
     native = WindowsSecurity()
     with native.errors():
         verify_deployment(config, native, "validator", require_identity=True)
+    def storage_request(request: dict[str, Any]) -> dict[str, Any] | None:
+        for attempt in range(STORAGE_REFUSAL_RETRY_LIMIT):
+            try:
+                return request_service(config, "validator", request)
+            except _AuthorityStorageUnavailable:
+                if attempt + 1 == STORAGE_REFUSAL_RETRY_LIMIT:
+                    logger.warning(
+                        "Authority storage refusal persisted after %s attempts",
+                        STORAGE_REFUSAL_RETRY_LIMIT,
+                    )
+                    raise
+                if stop.wait(STORAGE_REFUSAL_RETRY_SECONDS):
+                    return None
+        raise AssertionError("Validator storage retry loop exhausted without a result")
+
     while not stop.is_set():
-        result = request_service(config, "validator", {"operation": "claim"})
+        result = storage_request({"operation": "claim"})
+        if result is None:
+            break
         job = result.get("job")
         if job is None:
             stop.wait(0.5)
             continue
         bundle = CandidateBundle.model_validate(job["candidate"])
         evidence = validate_static_inventory(job["job_id"], bundle, job["policy_digest"])
-        request_service(config, "validator", {
+        accepted = storage_request({
             "operation": "evidence", "evidence": evidence.model_dump(mode="json"),
         })
+        if accepted is None:
+            break
 
 
 def _service_host(role: str, *, diagnose_initial_submission: bool = False) -> None:

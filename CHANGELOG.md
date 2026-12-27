@@ -102,7 +102,9 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   normal transaction rollback occurs without unnecessarily stopping all
   listener threads, and remove the owned inventory left by a rolled-back
   submission. Keep authentication, identity-cleanup and unrelated native
-  integrity failures fatal.
+  integrity failures fatal. Preserve the explicit storage-refusal code so the
+  Validator can make a small bounded, stop-aware attempt to recover the same
+  rolled-back claim or evidence operation without replaying ambiguous failures.
 - Extend the opt-in, payload-free Authority P05 diagnostic across submission,
   reviewer and Validator stage events, and stop the bounded capture after the
   reviewer sequence or during failure cleanup.

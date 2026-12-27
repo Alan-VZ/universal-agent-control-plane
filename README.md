@@ -128,8 +128,10 @@ is still pending remain owned until completion can be observed safely. A
 per-request SQLite failure returns a sanitized refusal without stopping the
 Authority listener or partially committing the transaction. A rolled-back
 submission removes its run-owned inventory before the error is returned.
-Operations and partial responses are not retried; completed records are not
-rolled back.
+The Validator recovers only from this explicit rolled-back storage refusal,
+with a bounded number of stop-aware attempts for its retained claim/evidence
+operation. Transport ambiguity and all other refusals are not retried.
+Completed records are not rolled back.
 Identity cleanup and unexpected service-integrity failures remain fatal.
 
 Service-backed MCP `authority_*` tools and `/authority/...` REST routes submit

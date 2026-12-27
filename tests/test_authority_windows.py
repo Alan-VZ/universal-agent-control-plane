@@ -1162,6 +1162,123 @@ def test_client_refuses_forged_server_before_sending_candidate_bytes() -> None:
     native.file.CreateFile.return_value.Close.assert_called_once()
 
 
+@pytest.mark.parametrize("code,exception", [
+    ("AUTHORITY_UNAVAILABLE", "_AuthorityStorageUnavailable"),
+    ("AUTHORITY_REFUSED", "AuthorityError"),
+])
+def test_client_preserves_storage_unavailable_protocol_code(
+    monkeypatch: pytest.MonkeyPatch, code: str, exception: str,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = Mock(spec=WindowsSecurity)
+    native.file = Mock()
+    config = Mock(authority_sid="S-1-5-80-104")
+    monkeypatch.setattr(windows, "write_frame", Mock())
+    monkeypatch.setattr(
+        windows, "read_frame",
+        Mock(return_value=json.dumps({
+            "protocol_version": 1, "ok": False, "code": code,
+            "error": "Authority storage operation failed",
+        }).encode()),
+    )
+
+    with pytest.raises(getattr(windows, exception), match="storage operation"):
+        windows._request_service(
+            native, config, "validator", {"operation": "claim"},
+        )
+
+
+def test_validator_retries_only_explicit_storage_refusals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = Mock(spec=WindowsSecurity)
+    native.errors.return_value = nullcontext()
+    monkeypatch.setattr(windows, "load_config", Mock(return_value=Mock()))
+    monkeypatch.setattr(windows, "WindowsSecurity", Mock(return_value=native))
+    monkeypatch.setattr(windows, "verify_deployment", Mock())
+    request = Mock(side_effect=[
+        windows._AuthorityStorageUnavailable("rolled back"),
+        {"job": None},
+    ])
+    monkeypatch.setattr(windows, "request_service", request)
+    stop = Mock()
+    stop.is_set.side_effect = [False, True]
+    stop.wait.side_effect = [False, True]
+
+    windows.run_validator(stop)
+
+    assert request.call_count == 2
+    assert all(item.args[1:] == (
+        "validator", {"operation": "claim"},
+    ) for item in request.call_args_list)
+    assert stop.wait.call_args_list == [
+        call(windows.STORAGE_REFUSAL_RETRY_SECONDS),
+        call(0.5),
+    ]
+
+
+def test_validator_retries_inflight_evidence_only_after_explicit_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = Mock(spec=WindowsSecurity)
+    native.errors.return_value = nullcontext()
+    config = Mock()
+    monkeypatch.setattr(windows, "load_config", Mock(return_value=config))
+    monkeypatch.setattr(windows, "WindowsSecurity", Mock(return_value=native))
+    monkeypatch.setattr(windows, "verify_deployment", Mock())
+    bundle = Mock()
+    monkeypatch.setattr(windows.CandidateBundle, "model_validate", Mock(return_value=bundle))
+    evidence = Mock()
+    evidence.model_dump.return_value = {"job_id": "job"}
+    monkeypatch.setattr(windows, "validate_static_inventory", Mock(return_value=evidence))
+    request = Mock(side_effect=[
+        {
+            "job": {
+                "job_id": "job", "candidate": {}, "policy_digest": "sha256:fixture",
+            },
+        },
+        windows._AuthorityStorageUnavailable("rolled back"),
+        {"evidence_id": "accepted"},
+    ])
+    monkeypatch.setattr(windows, "request_service", request)
+    stop = Mock()
+    stop.is_set.side_effect = [False, True]
+    stop.wait.return_value = False
+
+    windows.run_validator(stop)
+
+    assert request.call_count == 3
+    assert request.call_args_list[1].args[2] == {
+        "operation": "evidence", "evidence": {"job_id": "job"},
+    }
+    assert request.call_args_list[2] == request.call_args_list[1]
+    stop.wait.assert_called_once_with(windows.STORAGE_REFUSAL_RETRY_SECONDS)
+
+
+def test_validator_does_not_replay_transport_or_generic_refusals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = Mock(spec=WindowsSecurity)
+    native.errors.return_value = nullcontext()
+    monkeypatch.setattr(windows, "load_config", Mock(return_value=Mock()))
+    monkeypatch.setattr(windows, "WindowsSecurity", Mock(return_value=native))
+    monkeypatch.setattr(windows, "verify_deployment", Mock())
+    failure = AuthorityError("ambiguous or unrelated failure")
+    monkeypatch.setattr(windows, "request_service", Mock(side_effect=failure))
+
+    with pytest.raises(AuthorityError) as caught:
+        windows.run_validator(Mock(is_set=Mock(return_value=False)))
+
+    assert caught.value is failure
+
+
 def test_pipe_descriptor_grants_only_service_and_configured_clients() -> None:
     native = object.__new__(WindowsSecurity)
     native.security = Mock()
