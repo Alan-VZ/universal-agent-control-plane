@@ -49,14 +49,20 @@ host's supported mechanism without pretending every host has identical semantics
 ## Architecture map
 
 <p align="center">
-  <a href="docs/universal-agent-control-plane.html">
+  <a href="docs/universal-agent-control-plane.svg">
     <img src="docs/universal-agent-control-plane.svg" alt="Universal Agent Control Plane architecture showing the canonical registry, MCP runtime services, global installer, hook dispatcher, and agent hosts" width="1200" />
   </a>
 </p>
 
-The diagram is embedded as SVG so GitHub can display it directly. Open the
-[self-contained interactive architecture map](docs/universal-agent-control-plane.html)
-for the full browser view.
+[Open the full-size map for main](docs/universal-agent-control-plane.svg) ·
+[Downloadable HTML source](docs/universal-agent-control-plane.html)
+
+This map shows the 10 tools on the default branch. For the interactive version,
+download the HTML file from GitHub and open it in a browser.
+
+**Using Local Beta 1?** See the [full-size beta map](https://github.com/Alan-VZ/universal-agent-control-plane/blob/v0.2.0-beta.1/docs/universal-agent-control-plane.png)
+and [26-tool reference](https://github.com/Alan-VZ/universal-agent-control-plane/blob/v0.2.0-beta.1/docs/MCP_TOOLS.md). The beta diagram includes the optional
+Perplexity integration and the experimental Windows Authority and Validator.
 
 The design uses two complementary delivery paths:
 
@@ -208,6 +214,12 @@ prevent the others from executing. Use `skill_run` when a specific agent
 target does not matter; use `orchestration_route` when it does, or to
 broadcast to every known agent.
 
+## Universal tool execution
+
+The reusable ToolGateway provides typed per-tool contracts, validation-before-execution, readiness, execution records/status, bounded output, concurrency/deadline handling and restricted replay. GatewayMCPServer exposes those same contracts as individual MCP tools. MCPConnection supports persistent explicit connections to external stdio/public HTTP servers. Host applications register tools through the library API separately from the built-in MCP tools.
+
+[Agent Playpen](https://github.com/Alan-VZ/Agent-Playpen) integrates the gateway across its selected tools and adds the model adapters/UI. See [API examples, limits, integration evidence and credits](docs/tool-gateway.md). A common interface does not guarantee identical model decisions, reliable final prose, killable Python threads or unchanged live web data. ToolGateway execution limits apply to its handlers. SkillExecutor runs skills synchronously.
+
 ## Configuration model
 
 The registry manifest should describe both content and compatibility:
@@ -281,7 +293,7 @@ Status reflects what is in the code today, not what is planned.
 | `Origin` validation and authentication for HTTP connections | Planned | no auth layer exists; localhost binding is the only control |
 | Environment or secret-store credentials | Planned | no credentials are consumed yet |
 | Per-client authorization and least-privilege scopes | Planned | all clients share one permission level |
-| Execution time and concurrency limits | Planned | runners are not yet time-bounded |
+| Skill execution time and concurrency limits | Planned | SkillExecutor runs synchronously |
 
 A shared `memory.json` file is not sufficient for concurrent clients, access control, or crash-safe writes. SQLite is a reasonable local MVP; a pluggable store can follow.
 
@@ -625,7 +637,7 @@ before reporting a vulnerability.
   3.10-3.13 test matrix on both Ubuntu and Windows automatically.
 - See [CHANGELOG.md](CHANGELOG.md) for release history.
 
-## Definition of done for the first release
+## Goals for a stable release
 
 - One canonical registry can be consumed by current VS Code/Copilot, Claude Code, and
   Codex CLI.
@@ -678,10 +690,3 @@ This project is licensed under the **MIT License**. See the [LICENSE](LICENSE) f
 Copyright © 2026 Alan Van Zandt
 
 You are free to use, modify, and distribute this software in accordance with the terms of the MIT License.
-
-
-## Universal tool execution (November 17)
-
-The reusable ToolGateway now provides typed per-tool contracts, validation-before-execution, readiness, execution records/status, bounded output, concurrency/deadline handling and restricted replay. GatewayMCPServer exposes those same contracts as individual MCP tools. MCPConnection supports persistent explicit connections to external stdio/public HTTP servers. The existing guidance/skills/hooks server is unchanged; host applications register their tools through the new library API.
-
-[Agent Playpen](https://github.com/Alan-VZ/Agent-Playpen) integrates the gateway across its selected tools and adds the model adapters/UI. See [API examples, limits, integration evidence and credits](docs/tool-gateway.md). A common interface does not guarantee identical model decisions, reliable final prose, killable Python threads or unchanged live web data. The new execution limits apply to ToolGateway handlers; the older SkillExecutor's synchronous execution limitations remain as documented above.
