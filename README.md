@@ -1,7 +1,7 @@
 # Universal Agent Control Plane (UACP)
 
 <p align="center">
-  <img src="docs/uacp-logo.png" width="128" alt="UACP control tower coordinating four agents">
+  <img src="assets/UACP%20Logo.png" width="128" alt="UACP control tower coordinating four agents">
 </p>
 
 **Local Beta 1 is available.** [Get the beta](https://github.com/Alan-VZ/universal-agent-control-plane/releases/tag/v0.2.0-beta.1)
