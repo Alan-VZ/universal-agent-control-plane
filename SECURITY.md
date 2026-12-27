@@ -2,7 +2,11 @@
 
 ## Supported versions
 
-This project is currently in alpha. Security fixes are applied to the latest code on the
+Local Beta 1 (`v0.2.0-beta.1`) covers single-user local stdio use.
+The default branch still contains 0.1.0. Neither version is approved for
+remote HTTP access or production Windows service deployment.
+
+Security fixes are applied to the latest code on the
 `main` branch and the most recent release.
 
 ## Reporting a vulnerability

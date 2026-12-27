@@ -27,3 +27,6 @@ build/
 .DS_Store
 Thumbs.db
 *.code-workspace
+
+# Private UACP recovery snapshots
+/backups/

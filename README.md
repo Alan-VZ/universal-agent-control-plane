@@ -1,4 +1,15 @@
-# Universal Agent Instructions and Skills
+# Universal Agent Control Plane (UACP)
+
+<p align="center">
+  <img src="assets/UACP%20Logo.png" width="128" alt="UACP control tower coordinating four agents">
+</p>
+
+**Local Beta 1 is available.** [Get the beta](https://github.com/Alan-VZ/universal-agent-control-plane/releases/tag/v0.2.0-beta.1)
+or follow the [Windows quick start](https://github.com/Alan-VZ/universal-agent-control-plane/blob/v0.2.0-beta.1/docs/LOCAL_BETA_QUICKSTART.md).
+
+The beta provides 26 MCP tools for one user on one workstation over stdio.
+A default clone of `main` still installs the older 0.1.0 code. Use the tagged
+beta for the new tools. The setup instructions below describe this branch.
 
 ## The KISS Principle
 
@@ -32,9 +43,8 @@ The project has one core goal:
 host's supported mechanism without pretending every host has identical semantics.**
 
 > [!IMPORTANT]
-> This project is an alpha-stage local developer tool. Review generated user-level
-> configuration before using it on a production workstation, and do not expose the HTTP
-> gateway beyond localhost without adding authentication and transport security.
+> Review generated user settings before applying them. Keep the HTTP gateway
+> on localhost. Native Windows service deployment is still under review.
 
 ## Architecture map
 
@@ -322,6 +332,45 @@ A shared `memory.json` file is not sufficient for concurrent clients, access con
   executes one skill independently for each target recipient (or all
   recipients on `broadcast`) and reports a per-recipient result; it does not
   spawn agents, let recipients negotiate, or coordinate cross-host state.
+
+## Small local models with LM Studio or Ollama
+
+UACP supplies tools over local stdio. The chat application runs the model or
+connects to its provider. Pick a model that supports tool calls. Start with
+one read-only tool and keep approval prompts enabled.
+
+- **[LM Studio](https://lmstudio.ai/docs/app/mcp)** — In Program, choose Install
+  → Edit mcp.json. Merge the entry below into the existing `mcpServers` object.
+  Replace the example paths with absolute paths for the same installed checkout.
+  Keep other server definitions. Use an empty, disposable data directory for testing.
+- **[Ollama with VS Code](https://docs.ollama.com/integrations/vscode)** — Select a
+  downloaded local model through the Ollama extension. In VS Code's
+  [MCP configuration](https://code.visualstudio.com/docs/agent-customization/mcp-servers),
+  use the same server entry under `servers` instead of `mcpServers`. Reuse an existing
+  UACP entry if it already points to the intended installation. VS Code connects
+  to both Ollama and UACP. Do not put UACP settings in Ollama's model configuration.
+
+```json
+{
+  "mcpServers": {
+    "uacp": {
+      "command": "C:/Projects/UACP/.venv/Scripts/python.exe",
+      "args": ["-m", "universal_agent_control_plane.server"],
+      "env": {
+        "UACP_REGISTRY_ROOT": "C:/Projects/UACP/registry",
+        "UACP_DATA_DIR": "C:/Projects/UACP/.data-local-test"
+      }
+    }
+  }
+}
+```
+
+After [installing the local beta](https://github.com/Alan-VZ/universal-agent-control-plane/blob/v0.2.0-beta.1/docs/LOCAL_BETA_QUICKSTART.md),
+confirm the host lists UACP tools. Ask it to call `registry_validate` with `{}`
+and inspect the actual tool result. A chat reply alone does not verify the connection.
+If the model struggles, enable fewer tools or choose another tool-capable model.
+These are setup examples. Host and model compatibility still needs local testing.
+Neither setup requires exposing UACP over HTTP.
 
 ## Workspace MCP configuration
 
