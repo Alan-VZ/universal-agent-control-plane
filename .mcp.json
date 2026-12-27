@@ -1,0 +1,55 @@
+{
+	"mcpServers": {
+		"chrome-devtools": {
+			"type": "stdio",
+			"command": "npx",
+			"args": [
+				"-y",
+				"chrome-devtools-mcp@latest"
+			],
+			"tools": [
+				"*"
+			]
+		},
+		"higgsfield": {
+			"type": "http",
+			"url": "https://mcp.higgsfield.ai/mcp",
+			"tools": [
+				"*"
+			]
+		},
+		"playwright": {
+			"type": "stdio",
+			"command": "npx",
+			"args": [
+				"@playwright/mcp@latest"
+			],
+			"tools": [
+				"*"
+			]
+		},
+		"universal-agent-control-plane": {
+			"type": "stdio",
+			"command": "C:\\Users\\alanv\\OneDrive\\VSC Programs\\universal-agent-control-plane\\.venv\\Scripts\\python.exe",
+			"args": [
+				"-m",
+				"universal_agent_control_plane.server"
+			],
+			"tools": [
+				"*"
+			],
+			"env": {
+				"PYTHONPATH": "C:\\Users\\alanv\\OneDrive\\VSC Programs\\universal-agent-control-plane\\src",
+				"UACP_REGISTRY_ROOT": "C:\\Users\\alanv\\OneDrive\\VSC Programs\\universal-agent-control-plane\\registry",
+				"UACP_DATA_DIR": "C:\\Users\\alanv\\OneDrive\\VSC Programs\\universal-agent-control-plane\\.data"
+			}
+		},
+		"firecrawl": {
+			"type": "http",
+			"url": "https://mcp.firecrawl.dev/v2/mcp-oauth",
+			"tools": [
+				"*"
+			]
+		}
+	}
+}

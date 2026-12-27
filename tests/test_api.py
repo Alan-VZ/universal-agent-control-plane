@@ -1,4 +1,5 @@
 import pytest
+from pathlib import Path
 from fastapi.testclient import TestClient
 
 from universal_agent_control_plane.api import app
@@ -46,3 +47,57 @@ def test_unknown_skill_is_a_client_error(client: TestClient) -> None:
         json={"skill": "not-installed", "payload": {}},
     )
     assert response.status_code == 400
+
+
+def test_lifecycle_submit_and_status(
+    tmp_path: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import universal_agent_control_plane.api as api_module
+    import universal_agent_control_plane.server as server_module
+    from universal_agent_control_plane.component_lifecycle import (
+        ComponentLifecycleStore,
+    )
+
+    source = tmp_path / "candidate"
+    source.mkdir()
+    (source / "runner.py").write_text(
+        "def run(payload):\n    return {'ok': True}\n",
+        encoding="utf-8",
+    )
+    isolated_lifecycle = ComponentLifecycleStore(
+        tmp_path / "lifecycle-data",
+        restriction_verifier=lambda _: False,
+    )
+    monkeypatch.setattr(api_module, "lifecycle", isolated_lifecycle)
+    monkeypatch.setattr(server_module, "lifecycle", isolated_lifecycle)
+
+    candidate = client.post(
+        "/lifecycle/candidates",
+        json={
+            "name": "probe",
+            "source_path": str(source),
+            "source_revision": "test",
+            "runner_module": "runner.py",
+            "runner_function": "run",
+        },
+    )
+    assert candidate.status_code == 200
+    candidate_id = candidate.json()["id"]
+    status = client.get(f"/lifecycle/candidates/{candidate_id}")
+    assert status.status_code == 200
+    assert status.json()["candidate"]["state"] == "Quarantined"
+    assert status.json()["generatedLifecycle"]["enabled"] is False
+    report = client.post(
+        "/lifecycle/validate",
+        json={"candidate_id": candidate_id, "status": "Passed", "evidence": {}},
+    )
+    assert report.status_code == 200
+    assert report.json()["validation"]["status"] == "Incomplete"
+    assert report.json()["validation"]["approvalEligible"] is False
+    for endpoint in ("activate", "execute"):
+        refused = client.post(
+            f"/lifecycle/{endpoint}",
+            json={"candidate_id": candidate_id},
+        )
+        assert refused.status_code == 400
+        assert "disabled" in refused.json()["detail"]

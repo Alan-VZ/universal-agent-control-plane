@@ -13,8 +13,15 @@ from .execution import SkillExecutor
 from .hooks import HookDispatcher
 from .logging_config import configure_logging
 from .orchestration import AgentTarget, Orchestrator
+from .perplexity_agent import Effort, PerplexityAnswer, answer as perplexity_agent_answer
 from .registry import Registry, RegistryError
 from .storage import StateStore
+from .component_lifecycle import (
+    ComponentLifecycleStore,
+    LifecycleError,
+)
+from .authority_models import CandidateBundle
+from .authority_windows import submission_request
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_ROOT = Path(os.environ.get("UACP_REGISTRY_ROOT", PROJECT_ROOT / "registry"))
@@ -25,6 +32,7 @@ state = StateStore(DATA_DIR)
 executor = SkillExecutor(registry, state)
 orchestrator = Orchestrator(executor)
 hooks = HookDispatcher(registry, executor, state)
+lifecycle = ComponentLifecycleStore(DATA_DIR)
 mcp = MCPServer("Universal Agent Control Plane")
 logger = logging.getLogger(__name__)
 
@@ -117,6 +125,39 @@ class StatePutResult(BaseModel):
     status: str
     namespace: str
     key: str
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
+    )
+)
+def perplexity_answer(
+    question: Annotated[
+        str, Field(min_length=1, max_length=16000, description="Question to send to Perplexity.")
+    ],
+    effort: Annotated[
+        Effort, Field(description="Perplexity research effort level.")
+    ] = "low",
+    previous_response_id: Annotated[
+        str | None,
+        Field(
+            min_length=1,
+            max_length=256,
+            description="Optional completed Perplexity response ID for a follow-up.",
+        ),
+    ] = None,
+) -> PerplexityAnswer:
+    """Request a web-search-enabled answer from the paid Perplexity Agent API.
+
+    The question is sent to Perplexity, which may store conversation state.
+    Search is enabled but the provider decides whether to use it. Returns
+    answer text, response ID, model, search sources and URL citations.
+    """
+    return perplexity_agent_answer(question, effort, previous_response_id)
 
 
 @mcp.resource("registry://manifest")
@@ -616,6 +657,136 @@ def state_put(
         extra={"fields": {"namespace": namespace, "key": key}},
     )
     return StatePutResult.model_validate(result)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
+def lifecycle_submit_candidate(
+    name: Annotated[str, Field(min_length=1, max_length=128)],
+    source_path: Annotated[str, Field(min_length=1)],
+    source_revision: Annotated[str, Field(min_length=1)] = "local",
+    runner_module: Annotated[str | None, Field()] = None,
+    runner_function: Annotated[str | None, Field()] = None,
+    environment_identity: Annotated[dict[str, Any], Field()] = {},
+    requested_capabilities: Annotated[dict[str, Any], Field()] = {},
+) -> dict[str, Any]:
+    """Submit a runner candidate to UACP quarantine."""
+    candidate = lifecycle.create_candidate(
+        name=name,
+        component_type="runner",
+        source_revision=source_revision,
+        source_path=Path(source_path),
+        environment_identity=environment_identity,
+        requested_capabilities=requested_capabilities,
+        runner_module=runner_module,
+        runner_function=runner_function,
+    )
+    return candidate.to_dict()
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
+def lifecycle_record_validation(
+    candidate_id: Annotated[str, Field(min_length=1)],
+    status: Annotated[
+        str,
+        Field(description="Unverified claim: Passed, Failed, Incomplete, Not run, or Not applicable"),
+    ],
+    evidence: Annotated[dict[str, Any], Field()] = {},
+) -> dict[str, Any]:
+    """Submit unverified evidence; the report remains Incomplete and ineligible."""
+    return lifecycle.store_validation(candidate_id, status, evidence)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
+def lifecycle_status(
+    candidate_id: Annotated[str, Field(min_length=1)],
+) -> dict[str, Any]:
+    """Read candidate, report, approval and activation status."""
+    return lifecycle.status(candidate_id)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
+def lifecycle_activate(
+    candidate_id: Annotated[str, Field(min_length=1)],
+) -> dict[str, Any]:
+    """Disabled: generated publication and activation are unconditionally refused."""
+    return lifecycle.publish(candidate_id, lifecycle.restriction_verifier).to_dict()
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
+    )
+)
+def lifecycle_execute(
+    candidate_id: Annotated[str, Field(min_length=1)],
+    payload: Annotated[dict[str, Any], Field()],
+) -> dict[str, Any]:
+    """Disabled: generated execution is unconditionally refused."""
+    return lifecycle.execute(candidate_id, payload)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
+def lifecycle_revoke(
+    candidate_id: Annotated[str, Field(min_length=1)],
+) -> dict[str, Any]:
+    """Revoke an active lifecycle candidate."""
+    return lifecycle.revoke(candidate_id)
+
+
+@mcp.tool()
+def authority_submit_candidate(candidate: CandidateBundle) -> dict[str, Any]:
+    """Submit bounded file bytes to the separately installed authority service."""
+    return submission_request({"operation": "submit", "candidate": candidate.model_dump(mode="json")})
+
+
+@mcp.tool()
+def authority_request_validation(candidate_id: str) -> dict[str, Any]:
+    """Request service-generated static evidence; does not accept caller passing claims."""
+    return submission_request({"operation": "validate", "candidate_id": candidate_id})
+
+
+@mcp.tool()
+def authority_status(candidate_id: str) -> dict[str, Any]:
+    """Inspect service-owned evidence; never creates approval or activation authority."""
+    return submission_request({"operation": "status", "candidate_id": candidate_id})
 
 
 def main() -> None:

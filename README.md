@@ -1,4 +1,11 @@
-# Universal Agent Instructions and Skills
+# Universal Agent Control Plane (UACP)
+
+<p align="center">
+  <img src="assets/UACP%20Logo.png" width="128" alt="UACP control tower coordinating four agents">
+</p>
+
+[Local Beta 1](https://github.com/Alan-VZ/universal-agent-control-plane/releases/tag/v0.2.0-beta.1)
+provides the tagged local stdio release. This checkout contains preserved development work.
 
 ## The KISS Principle
 
@@ -32,21 +39,26 @@ The project has one core goal:
 host's supported mechanism without pretending every host has identical semantics.**
 
 > [!IMPORTANT]
-> This project is an alpha-stage local developer tool. Review generated user-level
+> Review generated user-level
 > configuration before using it on a production workstation, and do not expose the HTTP
 > gateway beyond localhost without adding authentication and transport security.
 
 ## Architecture map
 
 <p align="center">
-  <a href="docs/universal-agent-control-plane.html">
-    <img src="docs/universal-agent-control-plane.svg" alt="Universal Agent Control Plane architecture showing the canonical registry, MCP runtime services, global installer, hook dispatcher, and agent hosts" width="1200" />
+  <a href="docs/universal-agent-control-plane.svg">
+    <img src="docs/universal-agent-control-plane.svg" alt="Universal Agent Control Plane current architecture" width="1200" />
   </a>
 </p>
 
-The diagram is embedded as SVG so GitHub can display it directly. Open the
-[self-contained interactive architecture map](docs/universal-agent-control-plane.html)
-for the full browser view.
+- [Rendered architecture page - deployment pending](https://alan-vz.github.io/universal-agent-control-plane/universal-agent-control-plane.html)
+- [Open the full-size SVG](docs/universal-agent-control-plane.svg)
+- [View the HTML source](docs/universal-agent-control-plane.html)
+
+The architecture page has separate **Implemented** and **Planned** views. The
+SVG remains a static GitHub-renderable overview. GitHub Pages publishing is
+provided by this repository's Pages workflow; a link is not considered published
+until the deployed page has been checked.
 
 The design uses two complementary delivery paths:
 
@@ -71,6 +83,80 @@ The original concept is valid, but several assumptions have changed:
 
 This repository therefore aims for **shared source, explicit adapters, and honest capability negotiation** rather than claiming that all agents behave identically.
 
+## Component design documents
+
+- [SkillSpector installation and validation](skillspector_Install.md) — scanner
+  setup, privacy, interpretation and planned UACP adapter behavior.
+- [UACP Umbilical integration contract](docs/UACP_UMBILICAL.md) — planned
+  consumer-independent connection, identity, capability and conformance rules.
+- [UACP component lifecycle](docs/UACP_COMPONENT_LIFECYCLE.md) — planned internal
+  quarantine, approval, publication, worker isolation and recovery design.
+
+## Component lifecycle status
+
+The lifecycle slice is **containment only**, not a completed runner lifecycle:
+
+- runner candidates can be copied into quarantine and hashed for inspection;
+- caller-submitted validation is always **Unverified**, with effective status
+  **Incomplete** and no approval eligibility; missing effects and comparison
+  evidence are explicitly unknown (`null`), not empty findings;
+- generated approval, publication/activation and execution are unconditionally
+  refused through CLI, MCP, REST and the direct worker entry point;
+- environment flags, matching caller-supplied approval credentials and injected
+  restriction verifiers cannot enable these operations;
+- existing records remain inspectable, including historical approvals and
+  activations; their presence does not authorize execution.
+
+MCP and REST retain submission, evidence, status and record-only revocation
+surfaces. Activation and execution names remain available but return errors.
+Approval is not exposed as a model-callable tool, and the CLI approval command
+also refuses. Lifecycle CLI failures exit nonzero; host hook failures retain
+their existing error-as-data behavior.
+Existing `skill_run`, hook, API, and orchestration paths remain on the existing
+allow-listed behavior; they are not silently converted to lifecycle enforcement.
+
+No trusted approval deployment, authoritative scanner execution or restricted
+Windows launch has been verified. Transactional activation/recovery and
+running-worker cancellation have not been implemented. Record-only revocation does not stop processes or undo
+effects from an earlier release. This change does not terminate workers already
+started by older code. Generated execution must stay disabled until those
+boundaries and the independent-consumer lifecycle are implemented and verified.
+It does not provision accounts, ACLs or firewall rules. Pages publication remains
+independent and pending.
+
+### Step 2 authority development
+
+Native Authority/Validator service code, strict schemas, content-bound static
+evidence and an authenticated reviewer-client path are available for development.
+**No native deployment has been provisioned or accepted.** Positive generated
+approval, publication and execution remain disabled. Reviewer rejection/change
+requests are separate records, never activation authorization.
+
+The optional `windows-service` extra declares pywin32. Use a dedicated project
+environment if needed; no dependency, account or service provisioning occurs at
+startup. Windows CI explicitly installs `[dev,windows-service]`; native
+impersonation fixtures fail rather than skip if pywin32 is missing on Windows.
+Read-only preflight is available through
+`python -m universal_agent_control_plane.authority_windows preflight` and refuses
+unprovisioned installations.
+
+Authority/administrative preflight inspects private state; Validator startup
+checks its identity and protected installation without enumerating authority
+records, and authenticates Authority over IPC. Combined environment/capability
+metadata is limited to 16 KiB of ASCII-escaped UTF-8 JSON. Complete responses
+must fit the 1 MiB frame; oversized responses return a bounded error without
+stopping the listener. Expected peer disconnects and connection deadlines close
+only that connection, including during fallback delivery. Operations and partial
+responses are not retried; completed records are not rolled back. Identity cleanup
+and unexpected service-integrity failures remain fatal.
+
+Service-backed MCP `authority_*` tools and `/authority/...` REST routes submit
+bytes/request validation/read status through the fixed native endpoint. Ordinary
+`lifecycle-*` records remain an untrusted inspection surface. Local validation
+parses inventory/Python syntax only; scanner, behavior and runtime checks remain
+unperformed. See the [authority development and explicit provisioning plan](docs/UACP_AUTHORITY_DEPLOYMENT.md)
+for identity assumptions, protocol limits and separate-account acceptance gates.
+
 ## Repository map
 
 ```text
@@ -94,6 +180,10 @@ universal-agent-control-plane/
 │   └── pull_request_template.md
 ├── docs/
 │   ├── external-mcp-servers.md
+│   ├── tool-gateway.md
+│   ├── UACP_UMBILICAL.md
+│   ├── UACP_COMPONENT_LIFECYCLE.md
+│   ├── UACP_AUTHORITY_DEPLOYMENT.md
 │   ├── universal-agent-control-plane.html
 │   └── universal-agent-control-plane.svg
 ├── registry/
@@ -108,7 +198,11 @@ universal-agent-control-plane/
 ├── src/
 │   └── universal_agent_control_plane/
 │       ├── api.py
+│       ├── authority.py
+│       ├── authority_models.py
+│       ├── authority_windows.py
 │       ├── cli.py
+│       ├── component_validation.py
 │       ├── execution.py
 │       ├── global_install.py
 │       ├── hooks.py
@@ -117,11 +211,16 @@ universal-agent-control-plane/
 │       ├── server.py
 │       ├── registry.py
 │       ├── storage.py
+│       ├── tool_client.py
+│       ├── tool_gateway.py
+│       ├── tool_mcp.py
 │       └── runners/
 │           ├── greeting.py
 │           └── session_journal.py
 └── tests/
     ├── test_api.py
+    ├── test_authority.py
+    ├── test_authority_windows.py
     ├── test_execution.py
     ├── test_global_install.py
     ├── test_hook_install.py
@@ -138,13 +237,18 @@ skill and prompt, SQLite-backed shared state, VS Code configuration, and focused
 
 | Component | Responsibility |
 | --- | --- |
+| Native authority (development) | Separate Windows identity/IPC and service-owned evidence/review records; unprovisioned, with positive approval and activation disabled |
+| Static validator (development) | Content-bound inventory/Python syntax checks without candidate execution; scanner, behavior and runtime checks remain unperformed |
 | Canonical registry | Versioned source for instructions, skills, prompt templates, manifests, and compatibility metadata |
-| Registry resolver | Validates schemas, resolves scope and precedence, and produces a deterministic effective configuration |
+| Registry resolver | Loads manifests and profiles, validates instruction/skill/prompt paths, and resolves the default profile; host-native project precedence remains outside UACP |
 | MCP gateway | Exposes standard MCP tools, prompts, and resources over `stdio` and Streamable HTTP |
 | Global installer | Merges user MCP configuration, adds managed instruction projections, writes managed hook configuration, and creates live links to canonical skills |
 | Hook dispatcher | Normalizes host lifecycle events onto canonical names, enforces anti-recursion and anti-bloat rules, and journals session history |
-| Policy and state | Applies authorization and capability rules; stores optional namespaced state and append-only audit events |
+| State and audit | Stores namespaced SQLite state and append-only execution/hook audit events |
+| Policy enforcement | Planned; current code does not yet authenticate clients or enforce per-client least-privilege scopes |
 | Agent hosts | Consume MCP capabilities and/or native files according to host behavior and user approval |
+| Independent consumers | Use UACP through the reusable Umbilical contract; Playpen is one consumer, not UACP's owner |
+| ToolGateway | Provides reusable typed tool contracts, validation, execution records, limits, replay controls and external MCP connections |
 
 ## Implemented MCP surface
 
@@ -153,7 +257,6 @@ Prefer standard MCP primitives instead of inventing REST-like endpoint names.
 ### Resources
 
 ```text
-instructions://catalog
 instructions://effective/{profile}
 skills://catalog
 skills://{name}/manifest
@@ -183,7 +286,16 @@ state_put
 hook_list
 hook_emit
 journal_recent
+perplexity_answer
 ```
+
+`perplexity_answer` uses the Perplexity Agent API and the official Python SDK with
+web search enabled. It sends the question to Perplexity, may incur charges, and
+returns the answer, response ID, model, search sources and URL citations when
+available. Search is enabled but the provider decides whether to use it. Perplexity
+can persist conversation state. Set `PERPLEXITY_API_KEY` in the UACP server
+process environment; see the [setup guide](docs/external-mcp-servers.md#uacp-perplexity-agent-api)
+for native MCP environment forwarding and an example invocation.
 
 Tool schemas must be explicit and validated. Every parameter carries an MCP
 `description`, and every tool declares `readOnlyHint`/`destructiveHint`/
@@ -197,6 +309,16 @@ for `broadcast`) and returns `executions` keyed by recipient plus
 prevent the others from executing. Use `skill_run` when a specific agent
 target does not matter; use `orchestration_route` when it does, or to
 broadcast to every known agent.
+
+### Universal tool execution
+
+The reusable [ToolGateway](docs/tool-gateway.md) adds typed, host-registered tools
+with JSON Schema validation, readiness checks, deadlines, execution records,
+concurrency controls, replay policy and optional persistent SQLite storage.
+`GatewayMCPServer` exposes those contracts through MCP; `MCPConnection` maintains
+explicit connections to trusted stdio or public HTTPS/loopback HTTP servers.
+The gateway is reusable in-process and by independent applications. Agent
+Playpen is one integration, not a dependency or the owner of UACP's contract.
 
 ## Configuration model
 
@@ -239,7 +361,8 @@ The resolver should fail clearly when a target cannot represent a requested feat
    Use MCP and the Agent Skills standard directly where supported. Add adapters only for real semantic gaps.
 
 3. **Deterministic resolution**
-   Scope, precedence, inheritance, and conflicts must produce repeatable output with an explainable resolution trace.
+   Profiles, instructions, manifests, paths, and allow-listed runners must produce
+   repeatable results with explicit validation errors.
 
 4. **Least privilege**
    Separate read-only resources from mutating tools. Require explicit grants for filesystem, process, network, secret, and state access.
@@ -266,8 +389,8 @@ Status reflects what is in the code today, not what is planned.
 | Input and output schema validation | Implemented | Pydantic models on REST and concrete MCP output envelopes, with explicitly open-ended skill payload fields |
 | Namespaced, concurrency-safe state storage | Implemented | SQLite with WAL and namespaced keys |
 | Append-only audit records for mutations and skill execution | Implemented | `state.put`, `hook.event`, and `skill.run` rows |
-| Runner source hashing recorded with each execution | Implemented | closes the hot-reload time-of-check/time-of-use gap |
-| Resource size limits | Implemented | 64 KiB caps on payloads, summaries, and state values |
+| Runner source hashing recorded with each execution | Implemented | supplies an audit digest for the loaded source; it does not perform pre-import approval |
+| Resource size limits | Implemented | Legacy skill/state surfaces cap payloads, summaries, and state values at 64 KiB; ToolGateway uses different limits documented in its guide |
 | `Origin` validation and authentication for HTTP connections | Planned | no auth layer exists; localhost binding is the only control |
 | Environment or secret-store credentials | Planned | no credentials are consumed yet |
 | Per-client authorization and least-privilege scopes | Planned | all clients share one permission level |
@@ -299,9 +422,10 @@ A shared `memory.json` file is not sufficient for concurrent clients, access con
 
 ### Phase 4 — Execution and state (implemented locally)
 
-- Add permission-declared, allow-listed skill execution.
+- Add allow-listed skill execution.
 - Add namespaced SQLite state and audit events.
-- Add contract tests against installed VS Code and Claude Code clients.
+- Add unit and integration tests for local MCP/REST behavior; installed-host
+  end-to-end evidence must be listed separately and does not replace server tests.
 
 ### Phase 5 — Packaging (in progress)
 
@@ -322,6 +446,45 @@ A shared `memory.json` file is not sufficient for concurrent clients, access con
   executes one skill independently for each target recipient (or all
   recipients on `broadcast`) and reports a per-recipient result; it does not
   spawn agents, let recipients negotiate, or coordinate cross-host state.
+
+## Small local models with LM Studio or Ollama
+
+UACP supplies tools over local stdio. The chat application runs the model or
+connects to its provider. Pick a model that supports tool calls. Start with
+one read-only tool and keep approval prompts enabled.
+
+- **[LM Studio](https://lmstudio.ai/docs/app/mcp)** — In Program, choose Install
+  → Edit mcp.json. Merge the entry below into the existing `mcpServers` object.
+  Replace the example paths with absolute paths for the same installed checkout.
+  Keep other server definitions. Use an empty, disposable data directory for testing.
+- **[Ollama with VS Code](https://docs.ollama.com/integrations/vscode)** — Select a
+  downloaded local model through the Ollama extension. In VS Code's
+  [MCP configuration](https://code.visualstudio.com/docs/agent-customization/mcp-servers),
+  use the same server entry under `servers` instead of `mcpServers`. Reuse an existing
+  UACP entry if it already points to the intended installation. VS Code connects
+  to both Ollama and UACP. Do not put UACP settings in Ollama's model configuration.
+
+```json
+{
+  "mcpServers": {
+    "uacp": {
+      "command": "C:/Projects/UACP/.venv/Scripts/python.exe",
+      "args": ["-m", "universal_agent_control_plane.server"],
+      "env": {
+        "UACP_REGISTRY_ROOT": "C:/Projects/UACP/registry",
+        "UACP_DATA_DIR": "C:/Projects/UACP/.data-local-test"
+      }
+    }
+  }
+}
+```
+
+After [installing the local beta](https://github.com/Alan-VZ/universal-agent-control-plane/blob/v0.2.0-beta.1/docs/LOCAL_BETA_QUICKSTART.md),
+confirm the host lists UACP tools. Ask it to call `registry_validate` with `{}`
+and inspect the actual tool result. A chat reply alone does not verify the connection.
+If the model struggles, enable fewer tools or choose another tool-capable model.
+These are setup examples. Host and model compatibility still needs local testing.
+Neither setup requires exposing UACP over HTTP.
 
 ## Workspace MCP configuration
 
@@ -573,7 +736,9 @@ before reporting a vulnerability.
 - Use [GitHub Issues](https://github.com/Alan-VZ/universal-agent-control-plane/issues)
   for reproducible bugs and focused feature requests.
 - Use pull requests for reviewed changes; the CI workflow runs the supported Python
-  3.10-3.13 test matrix on both Ubuntu and Windows automatically.
+  3.10, 3.12, and 3.13 test matrix on both Ubuntu and Windows automatically.
+- See [GitHub Actions testing](docs/GITHUB_ACTIONS_TESTING.md) for verified cloud
+  access, manual runs, authorization, and the separate Windows deployment-test plan.
 - See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## Definition of done for the first release
@@ -584,9 +749,12 @@ before reporting a vulnerability.
 - Standard MCP discovery works for tools, prompts, and resources.
 - Installation is idempotent and supports dry-run, status, sync, and managed-only rollback.
 - Mutating actions are authenticated, authorized, validated, and audited.
-- Contract and security tests cover both supported clients.
+- Contract and security tests cover implemented surfaces, while host-specific
+  Copilot, Claude, and Codex evidence is recorded separately by feature.
 
 ## References
+
+- [Firecrawl connection setup and verified host status](docs/FIRECRAWL_SETUP.md)
 
 - [VS Code: custom instructions](https://code.visualstudio.com/docs/agent-customization/custom-instructions)
 - [VS Code: Agent Skills](https://code.visualstudio.com/docs/agent-customization/agent-skills)
@@ -629,10 +797,3 @@ This project is licensed under the **MIT License**. See the [LICENSE](LICENSE) f
 Copyright © 2026 Alan Van Zandt
 
 You are free to use, modify, and distribute this software in accordance with the terms of the MIT License.
-
-
-## Universal tool execution (November 17)
-
-The reusable ToolGateway now provides typed per-tool contracts, validation-before-execution, readiness, execution records/status, bounded output, concurrency/deadline handling and restricted replay. GatewayMCPServer exposes those same contracts as individual MCP tools. MCPConnection supports persistent explicit connections to external stdio/public HTTP servers. The existing guidance/skills/hooks server is unchanged; host applications register their tools through the new library API.
-
-[Agent Playpen](https://github.com/Alan-VZ/Agent-Playpen) integrates the gateway across its selected tools and adds the model adapters/UI. See [API examples, limits, integration evidence and credits](docs/tool-gateway.md). A common interface does not guarantee identical model decisions, reliable final prose, killable Python threads or unchanged live web data. The new execution limits apply to ToolGateway handlers; the older SkillExecutor's synchronous execution limitations remain as documented above.

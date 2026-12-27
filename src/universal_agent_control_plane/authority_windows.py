@@ -1,0 +1,575 @@
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import logging
+import os
+import sqlite3
+import struct
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from .authority import AuthorityApplication, AuthorityError, AuthorityStore, Channel
+from .authority_models import AuthorityConfig, CandidateBundle, MAX_FRAME_BYTES, REQUEST_ADAPTER
+from .component_validation import validate_static_inventory, validator_toolchain_digest
+
+CONFIG_PATH = Path(r"C:\ProgramData\UACP\authority.json")
+INSTALL_ROOT = Path(r"C:\Program Files\UACP")
+PIPE_NAMES: dict[Channel, str] = {
+    "submission": r"\\.\pipe\UACP.Authority.Submission.v1",
+    "reviewer": r"\\.\pipe\UACP.Authority.Reviewer.v1",
+    "validator": r"\\.\pipe\UACP.Authority.Validator.v1",
+}
+SYSTEM_SID = "S-1-5-18"
+ADMIN_SID = "S-1-5-32-544"
+WRITE_RIGHTS = 0x40000000 | 0x10000000 | 0x10000 | 0x40000 | 0x80000 | 0x2 | 0x4 | 0x10 | 0x40 | 0x100
+READ_RIGHTS = 0x80000000 | 0x10000000 | 0x1
+ANCESTOR_RIGHTS = 0x10000000 | 0x10000 | 0x40000 | 0x80000 | 0x40
+CLIENT_PIPE_RIGHTS = 0x1 | 0x2 | 0x100000
+PEER_DISCONNECT_ERRORS = {109, 232, 233}
+logger = logging.getLogger(__name__)
+
+
+class IdentityCleanupError(RuntimeError):
+    """A failed revert must stop the listener, not continue handling requests."""
+
+
+class _FrameSizeError(AuthorityError):
+    """An encoded frame is too large; no bytes have been written."""
+
+
+class _ConnectionFailure(AuthorityError):
+    """The peer disconnected or its connection deadline expired."""
+
+
+class WindowsSecurity:
+    def __init__(self) -> None:
+        if os.name != "nt":
+            raise AuthorityError("Native authority requires Windows")
+        try:
+            self.security = importlib.import_module("win32security")
+            self.api = importlib.import_module("win32api")
+            self.file = importlib.import_module("win32file")
+            self.pipe = importlib.import_module("win32pipe")
+            self.event = importlib.import_module("win32event")
+            self.types = importlib.import_module("pywintypes")
+        except ImportError as exc:
+            raise AuthorityError("Install the optional windows-service extra in the project environment") from exc
+
+    @contextmanager
+    def errors(self) -> Iterator[None]:
+        try:
+            yield
+        except self.types.error as exc:
+            raise AuthorityError(f"Windows security/IPC operation failed ({exc.winerror})") from exc
+
+    @contextmanager
+    def _connection_errors(self) -> Iterator[None]:
+        try:
+            yield
+        except self.types.error as exc:
+            if exc.winerror not in PEER_DISCONNECT_ERRORS:
+                raise
+            raise _ConnectionFailure(f"Named-pipe peer disconnected ({exc.winerror})") from exc
+
+    def current_sid(self) -> str:
+        token = self.security.OpenProcessToken(self.api.GetCurrentProcess(), 0x8)
+        try:
+            return self.security.ConvertSidToStringSid(
+                self.security.GetTokenInformation(token, self.security.TokenUser)[0],
+            )
+        finally:
+            token.Close()
+
+    def service_sid(self, name: str) -> str:
+        sid, _, _ = self.security.LookupAccountName(None, "NT SERVICE\\" + name)
+        return self.security.ConvertSidToStringSid(sid)
+
+    def protected_path(
+        self, path: Path, writers: set[str], *, ancestor: bool = False,
+        readers: set[str] | None = None,
+    ) -> None:
+        if not path.exists() or path.is_symlink():
+            raise AuthorityError("Protected path is missing or is a link")
+        if path.lstat().st_file_attributes & 0x400:
+            raise AuthorityError("Protected paths cannot be reparse points")
+        descriptor = self.security.GetFileSecurity(str(path), 0x1 | 0x4)
+        owner = self.security.ConvertSidToStringSid(descriptor.GetSecurityDescriptorOwner())
+        if owner not in writers:
+            raise AuthorityError("Protected path has an unauthorized owner")
+        control, _ = descriptor.GetSecurityDescriptorControl()
+        if not ancestor and not control & 0x1000:
+            raise AuthorityError("Protected path must have inheritance disabled")
+        dacl = descriptor.GetSecurityDescriptorDacl()
+        if dacl is None:
+            raise AuthorityError("Protected path has a NULL DACL")
+        for index in range(dacl.GetAceCount()):
+            header, mask, sid = dacl.GetAce(index)
+            ace_type, flags = header
+            if flags & 0x8:
+                continue
+            if ace_type not in {0, 1}:
+                raise AuthorityError("Unsupported ACL entry; protection cannot be verified")
+            if ace_type == 0 and mask & (ANCESTOR_RIGHTS if ancestor else WRITE_RIGHTS):
+                if self.security.ConvertSidToStringSid(sid) not in writers:
+                    raise AuthorityError("Protected path grants write/control rights to another identity")
+            if ace_type == 0 and readers is not None and mask & READ_RIGHTS:
+                if self.security.ConvertSidToStringSid(sid) not in readers:
+                    raise AuthorityError("Protected records grant direct read rights to another identity")
+
+    def authenticated_client_sid(self, handle: Any) -> str:
+        with self.errors():
+            return self._client_sid(handle)
+
+    def _client_sid(self, handle: Any) -> str:
+        try:
+            self.security.ImpersonateNamedPipeClient(handle)
+        except self.types.error as exc:
+            raise AuthorityError("Windows client impersonation failed") from exc
+        try:
+            token = self.security.OpenThreadToken(self.api.GetCurrentThread(), 0x8, True)
+            try:
+                level = self.security.GetTokenInformation(token, self.security.TokenImpersonationLevel)
+                if level < self.security.SecurityIdentification:
+                    raise AuthorityError("Anonymous client token is not accepted")
+                groups = self.security.GetTokenInformation(token, self.security.TokenGroups)
+                if any(self.security.ConvertSidToStringSid(sid) == ADMIN_SID for sid, _ in groups):
+                    raise AuthorityError("Application clients must not use an administrator account")
+                return self.security.ConvertSidToStringSid(
+                    self.security.GetTokenInformation(token, self.security.TokenUser)[0],
+                )
+            finally:
+                token.Close()
+        finally:
+            try:
+                self.security.RevertToSelf()
+            except self.types.error as exc:
+                raise IdentityCleanupError("Cannot revert client identity; listener must stop") from exc
+
+    def verify_server(self, handle: Any, expected_sid: str) -> None:
+        pid = self.pipe.GetNamedPipeServerProcessId(handle)
+        process = self.api.OpenProcess(0x1000, False, pid)
+        try:
+            token = self.security.OpenProcessToken(process, 0x8)
+            try:
+                actual_sid = self.security.ConvertSidToStringSid(
+                    self.security.GetTokenInformation(token, self.security.TokenUser)[0],
+                )
+                if actual_sid != expected_sid:
+                    raise AuthorityError("Named-pipe server has an unexpected Windows identity")
+            finally:
+                token.Close()
+        finally:
+            process.Close()
+
+    def pipe_descriptor(self, service_sid: str, client_sids: list[str]) -> Any:
+        dacl = self.security.ACL()
+        dacl.AddAccessAllowedAce(
+            2, 0x1F01FF, self.security.ConvertStringSidToSid(service_sid),
+        )
+        for sid in client_sids:
+            dacl.AddAccessAllowedAce(2, CLIENT_PIPE_RIGHTS, self.security.ConvertStringSidToSid(sid))
+        descriptor = self.security.SECURITY_DESCRIPTOR()
+        descriptor.SetSecurityDescriptorDacl(True, dacl, False)
+        attributes = self.types.SECURITY_ATTRIBUTES()
+        attributes.SECURITY_DESCRIPTOR = descriptor
+        attributes.bInheritHandle = False
+        return attributes
+
+    def finish_io(self, handle: Any, overlapped: Any, timeout: float) -> int:
+        with self._connection_errors():
+            wait = self.event.WaitForSingleObject(overlapped.hEvent, max(1, int(timeout * 1000)))
+            if wait == 258:
+                self.file.CancelIo(handle)
+                try:
+                    self.file.GetOverlappedResult(handle, overlapped, True)
+                except self.types.error as exc:
+                    if exc.winerror != 995:
+                        raise
+                    raise _ConnectionFailure("Named-pipe operation exceeded its deadline") from exc
+                raise _ConnectionFailure("Named-pipe operation exceeded its deadline")
+            if wait != 0:
+                raise AuthorityError("Named-pipe operation wait failed")
+            return self.file.GetOverlappedResult(handle, overlapped, False)
+
+    def read(self, handle: Any, size: int, timeout: float) -> bytes:
+        overlapped = self.types.OVERLAPPED()
+        overlapped.hEvent = self.event.CreateEvent(None, True, False, None)
+        try:
+            with self._connection_errors():
+                _, buffer = self.file.ReadFile(handle, size, overlapped)
+                count = self.finish_io(handle, overlapped, timeout)
+                if not count:
+                    raise _ConnectionFailure("Named-pipe peer closed before completing a frame")
+                return bytes(buffer[:count])
+        finally:
+            overlapped.hEvent.Close()
+
+    def write(self, handle: Any, data: bytes, timeout: float) -> None:
+        overlapped = self.types.OVERLAPPED()
+        overlapped.hEvent = self.event.CreateEvent(None, True, False, None)
+        try:
+            with self._connection_errors():
+                self.file.WriteFile(handle, data, overlapped)
+                if self.finish_io(handle, overlapped, timeout) != len(data):
+                    raise _ConnectionFailure("Named-pipe write did not complete the frame")
+        finally:
+            overlapped.hEvent.Close()
+
+
+def load_config(path: Path = CONFIG_PATH) -> AuthorityConfig:
+    native = WindowsSecurity()
+    with native.errors():
+        native.protected_path(path, {SYSTEM_SID, ADMIN_SID})
+        for parent in path.parents:
+            native.protected_path(parent, {SYSTEM_SID, ADMIN_SID}, ancestor=True)
+        if path.stat().st_size > MAX_FRAME_BYTES:
+            raise AuthorityError("Authority configuration exceeds its size limit")
+        return AuthorityConfig.model_validate_json(path.read_bytes())
+
+
+def verify_deployment(
+    config: AuthorityConfig, native: WindowsSecurity, role: str, *, require_identity: bool,
+) -> None:
+    if role not in {"authority", "validator"}:
+        raise AuthorityError("Unsupported service role")
+    if Path(config.state_root) != CONFIG_PATH.parent or Path(config.install_root) != INSTALL_ROOT:
+        raise AuthorityError("Deployment roots must match the fixed machine installation")
+    if native.service_sid("UACPAuthority") != config.authority_sid:
+        raise AuthorityError("Configured authority SID is not the installed service identity")
+    if native.service_sid("UACPValidator") != config.validator_sid:
+        raise AuthorityError("Configured validator SID is not the installed service identity")
+    expected = config.authority_sid if role == "authority" else config.validator_sid
+    if require_identity and native.current_sid() != expected:
+        raise AuthorityError("Service process is not running as its dedicated identity")
+    state_root = Path(config.state_root)
+    roots = [Path(config.install_root)]
+    if role == "authority":
+        roots.insert(0, state_root)
+    writers = {SYSTEM_SID, ADMIN_SID, config.authority_sid}
+    for root in roots:
+        native.protected_path(
+            root, writers if root == state_root else {SYSTEM_SID, ADMIN_SID},
+            readers=writers if root == state_root else None,
+        )
+        for parent in root.parents:
+            native.protected_path(parent, {SYSTEM_SID, ADMIN_SID}, ancestor=True)
+        pending = [root]
+        while pending:
+            for child in pending.pop().iterdir():
+                native.protected_path(
+                    child, writers if root == state_root and child != CONFIG_PATH
+                    else {SYSTEM_SID, ADMIN_SID}, ancestor=True,
+                    readers=writers if root == state_root and child != CONFIG_PATH else None,
+                )
+                if child.is_dir():
+                    pending.append(child)
+    if role == "authority" and not (state_root / "inventories").is_dir():
+        raise AuthorityError("Protected inventory root has not been provisioned")
+    code = Path(__file__).resolve()
+    interpreter = Path(sys.executable).resolve()
+    if INSTALL_ROOT not in code.parents or INSTALL_ROOT not in interpreter.parents:
+        raise AuthorityError("Service code/interpreter must be installed outside user-writable paths")
+    if not sys.flags.isolated:
+        raise AuthorityError("The dedicated service interpreter must use Python isolated mode")
+    for entry in sys.path:
+        dependency_path = Path(entry).resolve()
+        if dependency_path != INSTALL_ROOT and INSTALL_ROOT not in dependency_path.parents:
+            raise AuthorityError("Service import paths must remain inside the protected installation")
+    if validator_toolchain_digest() != config.validator_toolchain_digest:
+        raise AuthorityError("Installed validator toolchain does not match protected configuration")
+
+
+def preflight(path: Path = CONFIG_PATH) -> dict[str, Any]:
+    """Inspect only: never create services/accounts or repair permissions."""
+    try:
+        config = load_config(path)
+        native = WindowsSecurity()
+        with native.errors():
+            verify_deployment(config, native, "authority", require_identity=False)
+    except (AuthorityError, OSError, ValidationError, ValueError) as exc:
+        return {"ready": False, "deployment_accepted": False, "error": str(exc)}
+    return {
+        "ready": True, "deployment_accepted": False,
+        "note": "Read-only configuration checks passed; separate-account IPC acceptance is still required",
+    }
+
+
+def _read_exact(native: WindowsSecurity, handle: Any, size: int, deadline: float) -> bytes:
+    result = bytearray()
+    while len(result) < size:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _ConnectionFailure("Named-pipe frame deadline exceeded")
+        result.extend(native.read(handle, min(65536, size - len(result)), remaining))
+    return bytes(result)
+
+
+def read_frame(native: WindowsSecurity, handle: Any) -> bytes:
+    deadline = time.monotonic() + 5
+    size = struct.unpack("<I", _read_exact(native, handle, 4, deadline))[0]
+    if size == 0 or size > MAX_FRAME_BYTES:
+        raise AuthorityError("Named-pipe frame exceeds the supported size")
+    return _read_exact(native, handle, size, deadline)
+
+
+def write_frame(native: WindowsSecurity, handle: Any, result: dict[str, Any]) -> None:
+    raw = json.dumps(result, ensure_ascii=True, allow_nan=False).encode("utf-8")
+    if not raw or len(raw) > MAX_FRAME_BYTES:
+        raise _FrameSizeError("Named-pipe response exceeds the supported size")
+    deadline = time.monotonic() + 5
+    data = struct.pack("<I", len(raw)) + raw
+    for offset in range(0, len(data), 65536):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _ConnectionFailure("Named-pipe frame deadline exceeded")
+        native.write(handle, data[offset:offset + 65536], remaining)
+
+
+def request_service(config: AuthorityConfig, channel: Channel, request: dict[str, Any]) -> dict[str, Any]:
+    native = WindowsSecurity()
+    with native.errors():
+        return _request_service(native, config, channel, request)
+
+
+def submission_request(request: dict[str, Any]) -> dict[str, Any]:
+    """Ordinary consumers use only the fixed installed submission endpoint."""
+    return request_service(load_config(), "submission", request)
+
+
+def _request_service(
+    native: WindowsSecurity, config: AuthorityConfig, channel: Channel, request: dict[str, Any],
+) -> dict[str, Any]:
+    REQUEST_ADAPTER.validate_python(request)
+    handle = native.file.CreateFile(
+        PIPE_NAMES[channel], CLIENT_PIPE_RIGHTS, 0, None, 3, 0x40000000, None,
+    )
+    try:
+        native.verify_server(handle, config.authority_sid)
+        write_frame(native, handle, request)
+        response = json.loads(read_frame(native, handle))
+        if not isinstance(response, dict) or response.get("protocol_version") != 1:
+            raise AuthorityError("Authority response has an unsupported schema")
+        if response.get("ok") is not True:
+            raise AuthorityError(str(response.get("error") or "Authority refused the operation"))
+        result = response.get("result")
+        if not isinstance(result, dict):
+            raise AuthorityError("Authority response result is not an object")
+        return result
+    finally:
+        handle.Close()
+
+
+def _listen(
+    config: AuthorityConfig, application: AuthorityApplication, channel: Channel,
+    stop: threading.Event,
+) -> None:
+    native = WindowsSecurity()
+    with native.errors():
+        _listen_native(native, config, application, channel, stop)
+
+
+def _listen_native(
+    native: WindowsSecurity, config: AuthorityConfig, application: AuthorityApplication,
+    channel: Channel, stop: threading.Event,
+) -> None:
+    clients = {
+        "submission": config.submitter_sids, "reviewer": config.reviewer_sids,
+        "validator": [config.validator_sid],
+    }[channel]
+    while not stop.is_set():
+        handle = native.pipe.CreateNamedPipe(
+            PIPE_NAMES[channel], 0x3 | 0x40000000 | 0x80000, 0x8, 1,
+            65536, 65536, 5000, native.pipe_descriptor(config.authority_sid, clients),
+        )
+        connection = native.types.OVERLAPPED()
+        connection.hEvent = native.event.CreateEvent(None, True, False, None)
+        try:
+            try:
+                native.pipe.ConnectNamedPipe(handle, connection)
+            except native.types.error as exc:
+                if exc.winerror != 535:
+                    if exc.winerror in PEER_DISCONNECT_ERRORS:
+                        raise _ConnectionFailure(
+                            f"Named-pipe peer disconnected ({exc.winerror})",
+                        ) from exc
+                    raise
+                native.event.SetEvent(connection.hEvent)
+            while True:
+                wait = native.event.WaitForSingleObject(connection.hEvent, 250)
+                if wait == 0:
+                    break
+                if wait != 258:
+                    raise AuthorityError("Named-pipe connection wait failed")
+                if stop.is_set():
+                    native.file.CancelIo(handle)
+                    try:
+                        native.file.GetOverlappedResult(handle, connection, True)
+                    except native.types.error as exc:
+                        if exc.winerror != 995:
+                            raise
+                    return
+            try:
+                raw = read_frame(native, handle)
+                sid = native.authenticated_client_sid(handle)
+                request = REQUEST_ADAPTER.validate_json(raw)
+                result = application.handle(channel, sid, request)
+                response = {"protocol_version": 1, "ok": True, "result": result}
+            except _ConnectionFailure:
+                raise
+            except (AuthorityError, ValidationError, ValueError, OSError, RecursionError) as exc:
+                logger.warning("Authority request refused: %s", type(exc).__name__)
+                response = {"protocol_version": 1, "ok": False,
+                            "code": "AUTHORITY_REFUSED", "error": str(exc)[:4096]}
+            try:
+                try:
+                    write_frame(native, handle, response)
+                except _FrameSizeError:
+                    logger.warning("Authority response exceeds the supported size")
+                    write_frame(native, handle, {
+                        "protocol_version": 1, "ok": False, "code": "RESPONSE_TOO_LARGE",
+                        "error": "Authority response exceeds the supported size",
+                    })
+            except native.types.error as exc:
+                if exc.winerror not in PEER_DISCONNECT_ERRORS:
+                    raise
+                raise _ConnectionFailure(f"Named-pipe peer disconnected ({exc.winerror})") from exc
+        except _ConnectionFailure as exc:
+            logger.warning("Authority connection closed: %s", exc)
+        finally:
+            connection.hEvent.Close()
+            handle.Close()
+
+
+def run_authority(stop: threading.Event) -> None:
+    config = load_config()
+    native = WindowsSecurity()
+    with native.errors():
+        verify_deployment(config, native, "authority", require_identity=True)
+    application = AuthorityApplication(AuthorityStore(config))
+    errors: list[BaseException] = []
+
+    def listen(channel: Channel) -> None:
+        try:
+            _listen(config, application, channel, stop)
+        except (AuthorityError, IdentityCleanupError, OSError, ValueError, RecursionError, sqlite3.Error) as exc:
+            logger.exception("Authority pipe listener stopped")
+            errors.append(exc)
+            stop.set()
+
+    threads = [
+        threading.Thread(target=listen, args=(channel,), daemon=False)
+        for channel in PIPE_NAMES
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    if errors:
+        raise AuthorityError("Authority listener failed; service stopped") from errors[0]
+
+
+def run_validator(stop: threading.Event) -> None:
+    config = load_config()
+    native = WindowsSecurity()
+    with native.errors():
+        verify_deployment(config, native, "validator", require_identity=True)
+    while not stop.is_set():
+        result = request_service(config, "validator", {"operation": "claim"})
+        job = result.get("job")
+        if job is None:
+            stop.wait(0.5)
+            continue
+        bundle = CandidateBundle.model_validate(job["candidate"])
+        evidence = validate_static_inventory(job["job_id"], bundle, job["policy_digest"])
+        request_service(config, "validator", {
+            "operation": "evidence", "evidence": evidence.model_dump(mode="json"),
+        })
+
+
+def _service_host(role: str) -> None:
+    import servicemanager
+    import win32serviceutil
+
+    class NativeAuthorityService(win32serviceutil.ServiceFramework):
+        _svc_name_ = "UACPAuthority" if role == "authority" else "UACPValidator"
+        _svc_display_name_ = _svc_name_
+
+        def __init__(self, args: list[str]) -> None:
+            super().__init__(args)
+            self.stop = threading.Event()
+
+        def SvcStop(self) -> None:
+            self.ReportServiceStatus(3)
+            self.stop.set()
+
+        def SvcDoRun(self) -> None:
+            if role == "authority":
+                run_authority(self.stop)
+            else:
+                run_validator(self.stop)
+
+    servicemanager.Initialize()
+    servicemanager.PrepareToHostSingle(NativeAuthorityService)
+    servicemanager.StartServiceCtrlDispatcher()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Native UACP authority; no automatic provisioning")
+    commands = parser.add_subparsers(dest="command", required=True)
+    check = commands.add_parser("preflight", help="Read-only deployment checks")
+    check.add_argument("--config", type=Path, default=CONFIG_PATH)
+    commands.add_parser("toolchain-digest", help="Read-only validator/interpreter digest")
+    request = commands.add_parser("request", help="Call the installed authority with Windows identity")
+    request.add_argument("channel", choices=list(PIPE_NAMES))
+    request.add_argument("request_json")
+    host = commands.add_parser("service-host", help="SCM entry point; does not install a service")
+    host.add_argument("role", choices=["authority", "validator"])
+    arguments = parser.parse_args()
+    try:
+        if arguments.command == "preflight":
+            result = preflight(arguments.config)
+            print(json.dumps(result, ensure_ascii=True))
+            if not result["ready"]:
+                raise SystemExit(1)
+            return
+        if arguments.command == "toolchain-digest":
+            print(validator_toolchain_digest())
+            return
+        if arguments.command == "service-host":
+            with WindowsSecurity().errors():
+                _service_host(arguments.role)
+            return
+        config = load_config()
+        result = request_service(config, arguments.channel, json.loads(arguments.request_json))
+    except (AuthorityError, OSError, ValidationError, ValueError, ImportError, RecursionError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=True))
+        raise SystemExit(1) from exc
+    print(json.dumps(result, ensure_ascii=True))
+
+
+def reviewer_main() -> None:
+    parser = argparse.ArgumentParser(description="Protected UACP reviewer client; Windows identity required")
+    parser.add_argument("request_json", help="review_report or explicit review decision JSON")
+    arguments = parser.parse_args()
+    try:
+        request = REQUEST_ADAPTER.validate_json(arguments.request_json)
+        if request.operation not in {"review_report", "review"}:
+            raise AuthorityError("Reviewer client supports only report preparation and review decisions")
+        result = request_service(load_config(), "reviewer", request.model_dump(mode="json"))
+    except (AuthorityError, OSError, ValidationError, ValueError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=True))
+        raise SystemExit(1) from exc
+    print(json.dumps(result, ensure_ascii=True))
+
+
+if __name__ == "__main__":
+    main()
