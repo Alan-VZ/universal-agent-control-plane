@@ -1497,3 +1497,7 @@ These commands do not run the coordinator or provision anything. Local fixture
 passes do not settle any of the native gates. If the disposable harness exposes a
 production incompatibility, stop that portion and request a separately reviewed
 correction; do not modify production code in this milestone.
+
+## Development branch safeguards
+
+The offline installer requires one project wheel. The lock builder checks its metadata and filename against pyproject.toml and pins its SHA-256 before installation. Missing, duplicate or mismatched wheels stop setup.

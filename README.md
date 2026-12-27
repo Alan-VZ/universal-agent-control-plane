@@ -34,7 +34,7 @@
 ## Agent cost controls
 
 [Review limits and setup](docs/AGENT_COST_CONTROLS.md) apply to shared agent guidance.
-Stop after two failed attempts at the same defect. Batch CI and limit reviews to
+Use a shared spending ceiling and deadline. Batch CI and limit reviews to
 one initial pass and one verification. UACP caps its own paid Perplexity tool at
 two attempts per UTC day by default. Copilot and other provider billing require
 separate controls.

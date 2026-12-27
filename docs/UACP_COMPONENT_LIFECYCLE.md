@@ -535,3 +535,7 @@ change:
 This lifecycle design is authoritative for internal behavior. The Umbilical
 document is authoritative for consumer semantics, and the scanner guide is
 authoritative for scanner setup and evidence interpretation.
+
+## Development branch safeguards
+
+Submit a stable local directory. Staging rejects symlinks, Windows reparse points and special files. A failed copy, digest or database insert triggers cleanup of the newly created candidate directory. Check the server error log for its ID, path and cleanup result. Preserve retained paths for ownership review. Do not submit concurrently modified trees.

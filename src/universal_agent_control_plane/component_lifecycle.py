@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import shutil
+import stat
 import sqlite3
 import uuid
 from collections.abc import Callable
@@ -43,6 +46,33 @@ def _sha256_file(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def _checked_entry(path: Path) -> os.stat_result:
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or (
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise LifecycleError(f"Candidate contains a symlink or reparse point: {path}")
+    if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+        raise LifecycleError(f"Unsupported inventory entry: {path}")
+    return info
+
+
+def _copy_inventory(source: Path, target: Path) -> None:
+    _checked_entry(source)
+    for item in source.iterdir():
+        info = _checked_entry(item)
+        dest = target / item.name
+        if stat.S_ISDIR(info.st_mode):
+            dest.mkdir()
+            _copy_inventory(item, dest)
+        else:
+            with item.open("rb") as src:
+                if not os.path.samestat(info, os.fstat(src.fileno())):
+                    raise LifecycleError("Candidate changed during staging")
+                with dest.open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
 
 
 def inventory_digest(path: Path) -> str:
@@ -185,58 +215,76 @@ class ComponentLifecycleStore:
             raise LifecycleError("Candidate name must be 1-128 characters")
         if component_type != "runner":
             raise LifecycleError(f"Unsupported component type: {component_type}")
-        source_path = source_path.resolve()
         if not source_path.is_dir():
             raise LifecycleError(f"Candidate source is not a directory: {source_path}")
+        _checked_entry(source_path)
+        _checked_entry(self.quarantine_root)
+        source_path = source_path.resolve()
 
         candidate_id = str(uuid.uuid4())
         quarantine = self.quarantine_root / candidate_id
         if quarantine.resolve().is_relative_to(source_path):
             raise LifecycleError("Candidate source contains the quarantine destination")
-        shutil.copytree(source_path, quarantine, symlinks=False)
-        digest = inventory_digest(quarantine)
-        timestamp = _now()
-        candidate = ComponentCandidate(
-            id=candidate_id,
-            name=name,
-            component_type=component_type,
-            source_revision=source_revision,
-            quarantine_path=str(quarantine),
-            content_digest=digest,
-            environment_identity=environment_identity,
-            requested_capabilities=requested_capabilities,
-            runner_module=runner_module,
-            runner_function=runner_function,
-            state="Quarantined",
-            created_at=timestamp,
-            updated_at=timestamp,
-        )
-        with self._connect() as connection:
-            connection.execute(
-                """
-                INSERT INTO candidates(
-                    id,name,component_type,source_revision,quarantine_path,
-                    content_digest,environment_identity_json,
-                    requested_capabilities_json,runner_module,runner_function,
-                    state,created_at,updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    candidate.id,
-                    candidate.name,
-                    candidate.component_type,
-                    candidate.source_revision,
-                    candidate.quarantine_path,
-                    candidate.content_digest,
-                    _json(candidate.environment_identity),
-                    _json(candidate.requested_capabilities),
-                    candidate.runner_module,
-                    candidate.runner_function,
-                    candidate.state,
-                    candidate.created_at,
-                    candidate.updated_at,
-                ),
+        quarantine.mkdir()
+        owned = quarantine.lstat()
+        try:
+            _copy_inventory(source_path, quarantine)
+            digest = inventory_digest(quarantine)
+            timestamp = _now()
+            candidate = ComponentCandidate(
+                id=candidate_id,
+                name=name,
+                component_type=component_type,
+                source_revision=source_revision,
+                quarantine_path=str(quarantine),
+                content_digest=digest,
+                environment_identity=environment_identity,
+                requested_capabilities=requested_capabilities,
+                runner_module=runner_module,
+                runner_function=runner_function,
+                state="Quarantined",
+                created_at=timestamp,
+                updated_at=timestamp,
             )
+            with self._connect() as connection:
+                connection.execute(
+                    """
+                    INSERT INTO candidates(
+                        id,name,component_type,source_revision,quarantine_path,
+                        content_digest,environment_identity_json,
+                        requested_capabilities_json,runner_module,runner_function,
+                        state,created_at,updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        candidate.id,
+                        candidate.name,
+                        candidate.component_type,
+                        candidate.source_revision,
+                        candidate.quarantine_path,
+                        candidate.content_digest,
+                        _json(candidate.environment_identity),
+                        _json(candidate.requested_capabilities),
+                        candidate.runner_module,
+                        candidate.runner_function,
+                        candidate.state,
+                        candidate.created_at,
+                        candidate.updated_at,
+                    ),
+                )
+        except BaseException as error:
+            try:
+                if not os.path.samestat(owned, _checked_entry(quarantine)):
+                    raise LifecycleError("Quarantine ownership changed")
+                shutil.rmtree(quarantine)
+                outcome = "removed"
+            except Exception as cleanup:
+                outcome = f"retained ({type(cleanup).__name__})"
+            logging.getLogger(__name__).error(
+                "Staging failed id=%s path=%s error=%s cleanup=%s",
+                candidate_id, quarantine, type(error).__name__, outcome,
+            )
+            raise
         self._audit("candidate.submit", candidate.id, candidate.id, {"state": candidate.state})
         return candidate
 

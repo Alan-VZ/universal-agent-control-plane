@@ -11,7 +11,7 @@ from universal_agent_control_plane.tool_mcp import GatewayMCPServer
 def test_shared_stop_rules():
     gateway = GatewayMCPServer(SimpleNamespace(version="1"))
     assert gateway.instructions == server.mcp.instructions == AGENT_INSTRUCTIONS
-    assert "two unsuccessful attempts" in AGENT_INSTRUCTIONS
+    assert "priced-token ceiling" in AGENT_INSTRUCTIONS
     repo = Path(__file__).resolve().parents[1]
     rules = (repo / "AGENTS.md").read_text(encoding="utf8")
     section = rules.split("## Bounded work and cost control")[1].split("See [Agent cost")[0]

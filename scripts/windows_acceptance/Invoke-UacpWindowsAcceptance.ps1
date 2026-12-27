@@ -2538,10 +2538,9 @@ try {
     Copy-Item -LiteralPath $pipWheel -Destination $bootstrap -ErrorAction Stop
     $bootstrapCode = 'import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module("pip",run_name="__main__")'
     Invoke-UacpPython -Interpreter $Script:Python -Arguments @('-I', '-B', '-c', $bootstrapCode, $bootstrap, 'install', '--no-compile', '--require-hashes', '--only-binary=:all:', '--no-index', '--find-links', $wheelhouse, '-r', $lock) | Out-Null
-    $projectWheel = (Get-ChildItem -LiteralPath $wheelhouse -Filter 'universal_agent_control_plane-*.whl' -ErrorAction Stop).FullName
-    $projectHash = (Get-FileHash -LiteralPath $projectWheel -Algorithm SHA256).Hash.ToLowerInvariant()
     $manifest = Join-Path $Script:BuildRoot 'project.lock'
-    [System.IO.File]::WriteAllText($manifest, ('universal-agent-control-plane==0.1.0 --hash=sha256:' + $projectHash))
+    $lockBuilder = Join-Path $PSScriptRoot 'project_lock.py'
+    Invoke-UacpPython -Interpreter $buildPython -Arguments @('-I', '-B', $lockBuilder, $wheelhouse, (Join-Path $Script:RepositoryRoot 'pyproject.toml'), $manifest) | Out-Null
     Invoke-UacpPython -Interpreter $Script:Python -Arguments @('-I', '-B', '-m', 'pip', 'install', '--no-compile', '--no-deps', '--require-hashes', '--no-index', '--find-links', $wheelhouse, '-r', $manifest) | Out-Null
     Invoke-UacpPython -Interpreter $Script:Python -Arguments @('-I', '-B', '-m', 'pip', 'check') | Out-Null
     $Script:HelperRoot = Join-Path $Script:InstallRoot 'acceptance'

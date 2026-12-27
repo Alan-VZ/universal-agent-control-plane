@@ -55,6 +55,13 @@ For a local smoke test without a chat provider, run this from the clone:
 The script starts the server twice with temporary data. Expect two tool counts
 and four passed checks, including a read after restart.
 
+On the development branch, successful checks remove their disposable data.
+Failure or timeout prints the retained temporary directory on stderr. Keep
+its databases, bounded stage log (`check.log`) and `failure.json` private. The manifest
+records the exception type and timeout only. After reviewing it, remove
+only the reported directory once the test processes have exited.
+The original Beta 1 tag predates this retention change.
+
 ## 3. Connect VS Code
 
 1. Open the new **UACP-Local-Beta** folder in its own VS Code window.

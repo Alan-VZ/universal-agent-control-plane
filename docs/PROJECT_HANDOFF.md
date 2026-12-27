@@ -11,6 +11,15 @@ video skills, optional Perplexity support and the Windows corrections through
 The Windows review run at 1c525ee failed. Native acceptance remains open.
 Keep generated operations disabled and HTTP on localhost.
 
+## Operator checks
+
+Before resuming, read [cost limits](AGENT_COST_CONTROLS.md). Verify both the
+installed server path and the shared instructions. The development source
+includes the [wheel lock check](UACP_WINDOWS_ACCEPTANCE.md#development-branch-safeguards),
+[quarantine safeguards](UACP_COMPONENT_LIFECYCLE.md#development-branch-safeguards)
+and [failure retention](LOCAL_BETA_QUICKSTART.md). These fixes do not establish
+native Windows acceptance. Recheck all affected documentation before publication.
+
 ## Resume in order
 
 1. Verify the checkout and ordinary CI against the same commit.

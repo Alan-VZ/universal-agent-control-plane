@@ -12,7 +12,8 @@ every agent. A subscription, API key or connected server alone grants no budget.
 | --- | --- |
 | Paid work, cloud delegation or automated review | No launch without explicit approval and a finite allowance |
 | Review, when authorized | One initial review and one follow-up verifying prior fixes |
-| Same defect | Stop after two unsuccessful attempts across all agents |
+| Active agent work | Default 15 minutes from task start unless the owner sets a different deadline |
+| Same defect | Stop before repeating a failure without new evidence |
 | Ordinary CI | Test locally first and batch one submission. Account for automatic checks before pushing. |
 | Native acceptance | Separate authorization for each run |
 | Unrelated findings | Record for later. Hold release for an unresolved safety blocker. |
@@ -21,10 +22,34 @@ The first limit reached wins. Stop on success even if budget remains. Do not
 split work into new tasks, change branches or restart a conversation to reset
 counts. Only the owner may extend the allowance. Never retry paid calls automatically.
 
+## Budget before retries
+
+Choose a hard spending limit in the provider account where available. Record the
+task ID, owner, start and deadline in UTC, currency or credit unit, approved
+total, amount spent and outstanding reservations. Include independent reviewers.
+Their judgment is useful. Give each reviewer a separate question and a share
+of the same allowance. Never let an automated review trigger another review.
+
+Use the provider's billable total when available. Otherwise price input,
+cached input, output and any separately billed tokens at their respective
+rates. Include tool fees, minimum charges and other billable services.
+Do not double-count usage already included in a reported total.
+
+For example, with a hypothetical $2 allowance, $1.20 spent and $0.40 reserved
+for a second reviewer, only $0.40 is free. A call with a $0.50 maximum must
+stop before dispatch. If the price or maximum is unknown, pause paid activity.
+A raw token count cannot be compared across providers without pricing.
+
+The host must reserve funds before dispatch and reconcile actual usage
+afterwards. These are operating instructions. UACP does not receive a live
+Copilot invoice, enforce a host timer or maintain a shared dollar ledger.
+For a local model, use elapsed time or a token ceiling to limit resource use.
+Never assume a local model makes a connected cloud tool free.
+
 ## Example handoff
 
 > Task PR-21, owner Alan. Verify a shutdown fix with focused tests.
-> Two attempts used, one review and one verification completed. CI submitted once.
+> Deadline reached, one review and one verification completed. CI submitted once.
 > Native run unauthorized. Cost unknown. Stop. Preserve logs and commit IDs.
 > Record the remaining timeout separately and wait for the owner.
 

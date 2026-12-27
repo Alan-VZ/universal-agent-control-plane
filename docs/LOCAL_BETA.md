@@ -82,3 +82,9 @@ Loopback limits network reachability. It does not authenticate local callers.
 Keep HTTP outside the production scope. Before considering broader use, enforce
 Host and Origin checks across the app, authenticate callers, authorize operations,
 protect transport and test refusal paths.
+
+## Development branch verification
+
+Use the [local check](LOCAL_BETA_QUICKSTART.md) and review retained diagnostics
+after a failed run. Confirm the [agent budget instructions](AGENT_COST_CONTROLS.md)
+before enabling paid tools. The published Beta 1 tag remains unchanged.

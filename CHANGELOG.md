@@ -1,5 +1,11 @@
 # Changelog
 
+## Consolidation fixes (unreleased)
+
+- Check the built wheel version and hash before offline installation.
+- Reject linked candidate entries and clean incomplete quarantine copies.
+- Preserve failed local beta diagnostics. Use a shared cost ceiling and deadline.
+
 ## Agent cost controls (unreleased)
 
 Added shared stop rules and [paid tool limits](docs/AGENT_COST_CONTROLS.md).
