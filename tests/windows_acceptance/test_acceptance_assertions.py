@@ -23,7 +23,7 @@ import native_probe as probe
 from universal_agent_control_plane import authority_windows as production
 
 SHA = "1" * 40
-APPROVED_SOURCE_REVISION = "d62767cdd1596829fe324433e155b34fc130631a"
+APPROVED_SOURCE_REVISION = "191f70c33a59ee7c4dfe7b026eebb40222a3c3f2"
 
 
 def resolve_pinned_source_revision(
