@@ -643,7 +643,10 @@ def test_stale_worker_stop_does_not_strand_later_io() -> None:
     native._begin_io()
     native._end_io()
     native._begin_io()
+    first_worker = native._pending_io_worker
     native._end_io()
+    first_worker.join(5)
+    assert not first_worker.is_alive()
 
     deadline = time.monotonic() + 5
     while native._pending_io_worker is not None and time.monotonic() < deadline:
