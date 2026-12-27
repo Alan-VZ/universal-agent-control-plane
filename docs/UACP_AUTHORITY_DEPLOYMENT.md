@@ -99,7 +99,12 @@ the listener accepts the next request. If a pipe handle cannot retire within
 the cleanup bound, that first-instance endpoint is not recreated and the
 listener fails closed rather than freeing pending native memory. Identity
 cleanup, unexpected native integrity failures and listener setup failures remain
-fatal. The Validator preserves a received `AUTHORITY_UNAVAILABLE` code and may
+fatal. The listener ends its I/O lease after both release attempts even on cleanup
+failure or retirement timeout. Pending operations retain their separate ownership.
+An idle worker clears its stop request on exit so a replacement can retire.
+
+The Validator requires a Boolean `ok`. Only an explicit `false` with
+`AUTHORITY_UNAVAILABLE` permits a retry. The Validator may
 make a small bounded, stop-aware set of attempts for that same rolled-back
 claim or in-flight evidence operation. It never retries ambiguous transport
 failures, ordinary refusals, identity failures or other protocol errors. The

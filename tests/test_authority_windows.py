@@ -650,6 +650,15 @@ def test_stale_worker_stop_does_not_strand_later_io() -> None:
         time.sleep(0.01)
     assert native._pending_io_worker is None
     assert native._active_io == 0
+    assert not native._worker_stop_requested
+
+    # Start a replacement only after the previous worker fully retired.
+    native._begin_io()
+    replacement = native._pending_io_worker
+    native._end_io()
+    replacement.join(5)
+    assert not replacement.is_alive()
+    assert native._pending_io_worker is None
 
 
 def test_listener_attempts_handle_release_when_event_close_fails(
@@ -674,6 +683,7 @@ def test_listener_attempts_handle_release_when_event_close_fails(
         )
 
     native.release_io_handle.assert_called_once()
+    native._end_io.assert_called_once_with()
 
 
 def test_deferred_io_unexpected_completion_error_fails_closed() -> None:
@@ -735,6 +745,7 @@ def test_listener_recreation_waits_for_deferred_pipe_retirement(
         ):
             windows._listen_native(native, config, application, "submission", stop)
         assert native.pipe.CreateNamedPipe.call_count == 1
+    assert native._end_io.call_count == native._begin_io.call_count == (2 if retired else 1)
     retirement.wait.assert_called_once_with(
         windows.PENDING_IO_CLEANUP_SECONDS + 0.25,
     )
@@ -1395,6 +1406,22 @@ def test_client_refuses_forged_server_before_sending_candidate_bytes() -> None:
     native.write.assert_not_called()
     native.read.assert_not_called()
     native.file.CreateFile.return_value.Close.assert_called_once()
+
+
+@pytest.mark.parametrize("fields", [{}, {"ok": None}, {"ok": 0}, {"ok": "false"}])
+def test_malformed_storage_response_is_never_retryable(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, object],
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native = Mock(spec=WindowsSecurity)
+    native.file = Mock()
+    response = {"protocol_version": 1, "code": "AUTHORITY_UNAVAILABLE", **fields}
+    monkeypatch.setattr(windows, "write_frame", Mock())
+    monkeypatch.setattr(windows, "read_frame", Mock(return_value=json.dumps(response).encode()))
+    with pytest.raises(AuthorityError) as caught:
+        windows._request_service(native, Mock(), "validator", {"operation": "claim"})
+    assert type(caught.value) is AuthorityError
 
 
 @pytest.mark.parametrize("code,exception", [

@@ -1092,6 +1092,7 @@ class WindowsSecurity:
                     ):
                         continue
                     if self._pending_io_worker is threading.current_thread():
+                        self._worker_stop_requested = False
                         self._pending_io_worker = None
                 return
             key, pending = item
@@ -1371,7 +1372,9 @@ def _request_service(
         response = json.loads(read_frame(native, handle))
         if not isinstance(response, dict) or response.get("protocol_version") != 1:
             raise AuthorityError("Authority response has an unsupported schema")
-        if response.get("ok") is not True:
+        if not isinstance(response.get("ok"), bool):
+            raise AuthorityError("Authority response has an unsupported schema")
+        if response["ok"] is False:
             detail = str(response.get("error") or "Authority refused the operation")
             if response.get("code") == "AUTHORITY_UNAVAILABLE":
                 raise _AuthorityStorageUnavailable(detail)
@@ -1581,6 +1584,8 @@ def _listen_native(
             except BaseException as exc:
                 if cleanup_error is None:
                     cleanup_error = exc
+            if io_started:
+                native._end_io()
             if cleanup_error is not None and trace:
                 trace.exception("close", cleanup_error, sequence, channel=channel)
             if cleanup_error is not None and not active_exception:
@@ -1605,8 +1610,6 @@ def _listen_native(
                         "connection_close_deferred",
                         channel=channel, connection=sequence,
                     )
-            if io_started:
-                native._end_io()
 
 
 def run_authority(

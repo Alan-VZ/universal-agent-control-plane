@@ -7,6 +7,10 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Clear idle pipe worker stop requests on exit and balance listener I/O leases
+  on cleanup failures and retirement timeouts. Reject malformed storage replies
+  before deciding whether to retry.
+
 ### Changed
 
 - Cache controlled Authority scheduling plans by file identity and reopen them
