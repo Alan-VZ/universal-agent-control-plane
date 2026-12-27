@@ -607,6 +607,9 @@ def test_pending_io_worker_start_failure_blocks_new_native_io(
     native._pending_io_lock = threading.Lock()
     native._pending_io_queue = Queue()
     native._pending_io_worker = None
+    native._active_io = 0
+    native._worker_stop_requested = False
+    native._worker_stop_generation = 0
 
     class FailedWorker:
         def __init__(self, **_kwargs: Any) -> None:
@@ -618,9 +621,35 @@ def test_pending_io_worker_start_failure_blocks_new_native_io(
     monkeypatch.setattr(windows.threading, "Thread", FailedWorker)
 
     with pytest.raises(AuthorityError, match="I/O owner"):
-        native._ensure_pending_io_worker()
+        native._begin_io()
     assert native._pending_io_worker is None
+    assert native._active_io == 0
     assert native._pending_io == {}
+
+
+def test_stale_worker_stop_does_not_strand_later_io() -> None:
+    import time
+
+    native = object.__new__(WindowsSecurity)
+    native._pending_io = {}
+    native._pending_io_lock = threading.Lock()
+    from queue import Queue
+    native._pending_io_queue = Queue()
+    native._pending_io_worker = None
+    native._active_io = 0
+    native._worker_stop_requested = False
+    native._worker_stop_generation = 0
+
+    native._begin_io()
+    native._end_io()
+    native._begin_io()
+    native._end_io()
+
+    deadline = time.monotonic() + 5
+    while native._pending_io_worker is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert native._pending_io_worker is None
+    assert native._active_io == 0
 
 
 def test_listener_attempts_handle_release_when_event_close_fails(
@@ -669,9 +698,7 @@ def test_deferred_io_unexpected_completion_error_fails_closed() -> None:
 
     assert pending.failed is True
     assert pending.retired.is_set() is False
-    assert pending in windows._PROCESS_PENDING_IO
-    with windows._PROCESS_PENDING_IO_LOCK:
-        windows._PROCESS_PENDING_IO.remove(pending)
+    assert pending not in windows._PROCESS_PENDING_IO
     native._pending_io.clear()
 
 
@@ -802,6 +829,20 @@ def test_failed_native_wait_is_fatal_not_a_connection_deadline() -> None:
     assert native.file.GetOverlappedResult.call_args.args[2] is False
 
 
+def test_native_wait_exception_cancels_before_preserving_original_error() -> None:
+    native = object.__new__(WindowsSecurity)
+    native.types = SimpleNamespace(error=_NativePipeError)
+    native.event = Mock()
+    native.event.WaitForSingleObject.side_effect = _NativePipeError(5)
+    native.file = Mock()
+
+    with pytest.raises(_NativePipeError) as failure:
+        native.finish_io(object(), Mock(), 1)
+
+    assert failure.value.winerror == 5
+    native.file.CancelIo.assert_called_once()
+
+
 def test_failed_deadline_cleanup_is_not_downgraded_to_peer_disconnect() -> None:
     native = object.__new__(WindowsSecurity)
     native.types = Mock()
@@ -927,6 +968,27 @@ def test_failed_connection_wait_is_not_treated_as_a_peer_deadline(
     application.handle.assert_not_called()
     native.write.assert_not_called()
     handles[0].Close.assert_called_once()
+
+
+def test_failed_connection_wait_exception_cancels_before_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import universal_agent_control_plane.authority_windows as windows
+
+    native, config, _stop, handles = _listener_fixture()
+    native.types.error = _NativePipeError
+    failure = _NativePipeError(5)
+    native.event.WaitForSingleObject.side_effect = failure
+    application = Mock()
+
+    with pytest.raises(_NativePipeError) as caught:
+        windows._listen_native(
+            native, config, application, "submission", threading.Event(),
+        )
+
+    assert caught.value is failure
+    native._cancel_io.assert_called_once_with(handles[0], native.types.OVERLAPPED.return_value)
+    application.handle.assert_not_called()
 
 
 def test_oversized_unicode_response_is_recoverable_and_next_request_succeeds(

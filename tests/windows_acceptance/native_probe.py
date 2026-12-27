@@ -866,6 +866,7 @@ def fake_server(plan: dict[str, Any]) -> dict[str, Any]:
     ready = None
     stop = None
     connection = None
+    io_started = False
     count = 0
     operation_error: Exception | None = None
     try:
@@ -880,7 +881,8 @@ def fake_server(plan: dict[str, Any]) -> dict[str, Any]:
         connection.hEvent = native.event.CreateEvent(None, True, False, None)
         native.event.SetEvent(ready)
         already_connected = False
-        native._ensure_pending_io_worker()
+        native._begin_io()
+        io_started = True
         try:
             native.pipe.ConnectNamedPipe(handle, connection)
         except native.types.error as exc:
@@ -912,6 +914,8 @@ def fake_server(plan: dict[str, Any]) -> dict[str, Any]:
             )
         _close_fake_server_resource(security, "stop_gate", stop)
         _close_fake_server_resource(security, "ready_gate", ready)
+        if io_started:
+            native._end_io()
     if operation_error is not None:
         raise FakeEndpointSetupError(
             f"Fake endpoint failed: {operation_error}", security,
