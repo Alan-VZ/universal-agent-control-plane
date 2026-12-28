@@ -4,7 +4,7 @@
 scope, order and status. The [enhancement backlog](UACP-TODO.md) is parked until
 Alan accepts the original work. A task here never authorizes spend or deployment.
 
-**Current task: PLAN01** — Alan and Codex. Confirm original scope and reviewer before implementation.
+**Current task: FLOW02** — Alan and Codex. Verify the quick win rule.
 [Completed work](COMPLETED.md) · [Mandatory workflow](WORKFLOW.md)
 
 ## Basis and decision rights
@@ -54,6 +54,7 @@ PLAN01  Confirm original scope with Alan
 Only unfinished tasks live here. [Completed work](COMPLETED.md) preserves the original criteria.
 A local pass cannot qualify a desktop client or Windows service.
 
+- [ ] **FLOW02** Allow documented quick wins during planned work.
 - [ ] **PLAN01** Confirm or amend this reconstruction. Record owner, reviewer, date and any missing requirements.
 - [ ] **P4B** Demonstrate the original installed VS Code and Claude Code contracts. Capture host versions, revision and results separately. Playpen alone cannot close this.
 - [ ] **P5A** Install the wheel and registry outside the source checkout. Verify a reproducible launcher and publish the approved package. A wheel build alone is partial.
@@ -109,3 +110,4 @@ States: open, active, progress, failed, blocked, done. A failed task stays open.
 | 2026-12-28 | FLOW01 | Codex | failed | Formatting isolation matched a table suffix and omitted the new To-do from staging. Hook rejected inconsistent IDs. | Match whole rows and recheck index |
 | 2026-12-28 | FLOW01 | Codex | done | Local commit 39a810d passed staged hook after whole-row isolation. Thirteen transition tests passed. | Verify publication separately. Alan reviews server policy |
 | 2026-12-28 | PLAN01 | Codex | blocked | Awaiting owner decision on original host and lifecycle scope | Confirm scope and independent reviewer with Alan |
+| 2026-12-28 | FLOW02 | Codex | active | Alan requested small improvements during planned work | Test linked promotions and preserve release scope |
