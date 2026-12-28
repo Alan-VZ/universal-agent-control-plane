@@ -24,3 +24,4 @@ Local verification does not imply publication or native deployment approval.
 - [x] **FLOW01** Enforce the three-document workflow with staged Git checks, failure history and transition tests.
 - [x] **FLOW02** Allow documented quick wins during planned work.
 - [x] **DOC01** Put the README overview first and record SQLite tool reuse requirements.
+- [x] **DOC02** Define search, comparison, isolation and adoption criteria for shared tools.

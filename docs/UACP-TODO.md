@@ -145,6 +145,21 @@ These 12 follow-ups are ordered from easiest to hardest within the controller wo
 - [ ] **TC14** On the third matching task across agents, open one shared tool request. Count distinct tasks, excluding retries and duplicate events. Reuse or extend an existing tool first.
 - [ ] **TC15** Route the request through the development plan. Build, test and review the tool, publish it in the shared registry and verify discovery by all compatible agents. Preserve each agent's execution permissions. Link the published version and reuse outcomes to the request in SQLite.
 
+#### Search before building
+
+An explicit need starts discovery immediately. TC14 also detects needs agents miss.
+Use one request per capability. Run TC16 through TC18 before TC15.
+
+- [ ] **TC16** Search the approved UACP catalog first. If needed, use authorized web search tools to compare maintained alternatives. Keep queries generic, exclude private data and spend $0 extra. Build only if no suitable option exists.
+- [ ] **TC17** Check source, license, dependencies and known vulnerabilities. Pin the candidate version and digest. Test in verified isolation with synthetic data, no secrets and restricted network and file access. Reject unexpected behavior or excessive privileges. Block adoption if isolation or evidence is missing.
+- [ ] **TC18** Benchmark eligible versions on identical tasks in isolation. Rank correct results by cost per success, median runtime and peak memory. Record failures, measurements, sources, security evidence and selection reasons in SQLite. Never trade security for speed.
+- [ ] **TC19** After review and authorization, register the exact tested version, use it on the original task and record the outcome. Verify discovery across hosts and rollback on failure. Recheck changed versions before use.
+
+[Current lifecycle limits](UACP_COMPONENT_LIFECYCLE.md) apply. Generated execution remains disabled.
+
+**Selection test.** Reject a faster candidate that fails isolation checks.
+Reuse the passing alternative and confirm a second agent finds it without another web search.
+
 **Acceptance example.** Agent 1 checks documentation links once. Agent 2 does it twice on separate tasks. The third task triggers one request. A retry creates none. After publication, both agents and a newly connected agent can discover the same approved link checker.
 
 **First demonstration.** Two agents share one development profile. Show two live sessions and one active profile. Flag overlapping planned edits, then expire one heartbeat. The remaining session stays active, the abandoned work is flagged and the briefing identifies what needs attention.

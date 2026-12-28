@@ -2,6 +2,8 @@
 
 ## Development planning (unreleased)
 
+Specify search, security checks and efficiency comparisons for future shared tools.
+
 Lead the README with benefits and quick links. Record SQLite tool reuse as planned work.
 
 Allow small, verified [quick wins](docs/WORKFLOW.md#quick-wins) during planned work.
