@@ -4,9 +4,8 @@
 scope, order and status. The [enhancement backlog](UACP-TODO.md) is parked until
 Alan accepts the original work. A task here never authorizes spend or deployment.
 
-**Current task: PLAN01** — Alan and the implementing agent review the reconstructed
-scope below. Confirm the five phases, release criteria and Windows boundary.
-Record decisions before changing scope. No feature work is in progress.
+**Current task: FLOW01** — Codex. Install and verify local plan enforcement.
+[Completed work](COMPLETED.md) · [Mandatory workflow](WORKFLOW.md)
 
 ## Basis and decision rights
 
@@ -52,14 +51,11 @@ PLAN01  Confirm original scope with Alan
 
 ## Original five phases
 
-A check means the named deliverable has evidence. A check for local behavior
-cannot qualify a desktop client or Windows service. Open items remain unchecked.
+Only unfinished tasks live here. [Completed work](COMPLETED.md) preserves the original criteria.
+A local pass cannot qualify a desktop client or Windows service.
 
+- [ ] **FLOW01** Enforce the three-document workflow with staged Git checks, failure history and transition tests.
 - [ ] **PLAN01** Confirm or amend this reconstruction. Record owner, reviewer, date and any missing requirements.
-- [x] **P1** Define the registry, load instructions, prompts and skills, validate conflicts and resolve a profile. See [registry tests](../tests/test_registry.py) and [live check](VERIFICATION.md).
-- [x] **P2** Implement user-scope install, linked skills, managed host configuration, dry run, conflict checks, sync and uninstall. [Installer tests](../tests/test_global_install.py) cover implementation. R4 covers installed clients.
-- [x] **P3** Expose stdio, tools, prompts, resources and loopback HTTP. See [schemas](../tests/test_server_schema.py) and [API tests](../tests/test_api.py). Remote exposure is excluded.
-- [x] **P4A** Implement local allow-listed execution and namespaced SQLite state with audit. See [execution](../tests/test_execution.py), [storage](../tests/test_storage.py) and [restart evidence](VERIFICATION.md).
 - [ ] **P4B** Demonstrate the original installed VS Code and Claude Code contracts. Capture host versions, revision and results separately. Playpen alone cannot close this.
 - [ ] **P5A** Install the wheel and registry outside the source checkout. Verify a reproducible launcher and publish the approved package. A wheel build alone is partial.
 - [ ] **P5B** Install desktop configuration via CLI. Document and test migration and recovery for existing .github, .claude and .agents content.
@@ -79,7 +75,6 @@ a published local beta and a production release.
 
 ## Later Windows and lifecycle requirements
 
-- [x] **W1** Reconcile the latest retained [native run 52055943371](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/52055943371) at 1c525ee. Four passed, three failed, 43 blocked. P05-consumer timed out. C01 and C03 failed. This closes evidence collection only.
 - [ ] **W2** Compare client response consumption and Authority shutdown with the [proposal](UACP_WINDOWS_ACCEPTANCE_PROPOSAL.md). Reproduce the first failure or identify the precise missing observation. Preserve existing restrictions.
 - [ ] **W3** After separate approval and verified zero overage, follow the [native guide](UACP_WINDOWS_ACCEPTANCE.md) on the eligible reviewed SHA. Require all 50 passes and proven cleanup. No automatic rerun.
 - [ ] **L1** Compare [lifecycle conformance](UACP_COMPONENT_LIFECYCLE.md#conformance-milestone) and [the integration contract](UACP_UMBILICAL.md) with the release scope. Record what is required or deferred. Generated activation and execution remain disabled.
@@ -87,23 +82,12 @@ a published local beta and a production release.
 
 ## How to work the plan
 
-1. Read this file and the latest activity. Verify branch and commit. Claim one
-   open ID in the current-task line with owner and next check. No parallel writers.
-2. Agree on the pass condition with the reviewer. Link the requirement, expected
-   files, test and deadline. Compare independent assessments before accepting work.
-3. Add newly discovered blockers as unchecked tasks here, with an ID, dependency
-   and test. Add optional work only to [UACP-TODO](UACP-TODO.md). Never silently
-   expand scope, remove an ID or turn an unresolved dependency into a pass.
-4. Append an activity row, including evidence and next action, in the same
-   change. Mark done only after verification. If reopening, uncheck and explain.
-   Complete [documentation sign-off](VERIFICATION.md). Update the current task.
-5. Run `python scripts/check_plan.py --base origin/main` before submitting.
-   The PR check compares against its actual base. It checks records and IDs.
-   The reviewer must verify the evidence and Alan decides release readiness.
-   Only after RELEASE may the owner select a new maintenance or enhancement task.
-
-Append one line per decision. Use ISO date, task, owner, state, evidence and
-next action. States are open, active, blocked and done. Never rewrite history.
+Follow [the workflow](WORKFLOW.md). Before editing, move approved work here
+with its original ID and acceptance test. Log every milestone, failure, blocker,
+handoff and verification immediately. Keep this activity history append-only.
+Move verified items to [completed](COMPLETED.md) and select the next task.
+The release decision requires Alan's acceptance and all original requirements.
+States: open, active, progress, failed, blocked, done. A failed task stays open.
 
 ## Activity
 
@@ -115,3 +99,11 @@ next action. States are open, active, blocked and done. Never rewrite history.
 | 2026-12-27 | P4A | Codex | done | Local Playpen restart in docs/VERIFICATION.md | Preserve scope and recheck at release |
 | 2026-12-27 | W1 | Codex | done | Native report 52055943371 reconciled, deployment failed | Preserve scope and recheck at release |
 | 2026-12-27 | PLAN01 | Codex | active | Alan confirmed UACP-TODO is deferred. Recovered README 4803139 and PR 21 evidence. | Alan to confirm scope and independent reviewer before implementation |
+| 2026-12-28 | PLAN01 | Codex | blocked | Owner requested workflow controls before scope review | Resume with Alan after FLOW01 |
+| 2026-12-28 | GL01 | Codex | done | Imported prior completion from 8031e48. Path override tests and docs/GLAMA_INSPECTOR.md | Retain historical scope |
+| 2026-12-28 | B01 | Codex | done | Imported prior completion from 8031e48. Checklist and route review in docs/LOCAL_BETA.md | Retain historical scope |
+| 2026-12-28 | 02 | Codex | done | Imported prior completion from 8031e48. README routing and profile guidance at 8031e48 | Retain historical scope |
+| 2026-12-28 | 03 | Codex | done | Imported prior completion from 8031e48. Tool definitions and docs/MCP_TOOLS.md at 8031e48 | Retain historical scope |
+| 2026-12-28 | FLOW01 | Codex | active | Owner requested local checks and separate completion history | Verify promotion, failures and archiving |
+| 2026-12-28 | FLOW01 | Codex | failed | Sandbox denied Git shell startup. Outside it the missing archive was rejected with a traceback. | Report missing staged records clearly and retest |
+| 2026-12-28 | FLOW01 | Codex | progress | Thirteen workflow tests passed. Nine completed checkboxes migrated. | Verify installed hook rejects unstaged activity and accepts staged updates |

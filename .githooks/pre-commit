@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+# The primary checkout owns this hook. Linked worktrees share Git metadata.
+if [ "$(git rev-parse --absolute-git-dir)" != "$(git rev-parse --path-format=absolute --git-common-dir)" ]; then
+    echo "Commit UACP work in the primary local checkout." >&2
+    exit 1
+fi
+exec python -B scripts/check_plan.py --staged

@@ -2,6 +2,9 @@
 
 ## Development planning (unreleased)
 
+Require local staged plan updates, preserve failure history and move finished
+work to the [completion register](docs/COMPLETED.md). See [workflow](docs/WORKFLOW.md).
+
 Reconstructed the original [release plan](docs/DEVELOPMENT_PLAN.md), separated
 future enhancements and added a PR check for task history and evidence.
 

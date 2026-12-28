@@ -1,5 +1,11 @@
 # Repository Agent Instructions
 
+Local work only. Follow [the mandatory workflow](docs/WORKFLOW.md).
+Move approved ideas from To-do to Plan before implementation. Record progress,
+failed attempts, blockers and handoffs immediately. Archive verified work in
+docs/COMPLETED.md and retain its evidence. Stage and test locally before every
+commit. Install the repository hook on fresh clones. Never bypass a failed check.
+
 Read [the development plan](docs/DEVELOPMENT_PLAN.md) before editing. Claim one
 open ID and append evidence in the same change. Run
 `python scripts/check_plan.py --base origin/main` before submission. Keep [enhancements](docs/UACP-TODO.md)

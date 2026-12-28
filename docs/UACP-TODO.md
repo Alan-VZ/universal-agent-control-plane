@@ -4,6 +4,9 @@
 list is for **after the original work is finished**. Keep new ideas here.
 Existing zero-overage and safety rules apply immediately, regardless of order.
 
+Keep only unstarted ideas here. Follow the [promotion rule](WORKFLOW.md).
+See [completed work](COMPLETED.md) for historical results.
+
 ## Proposed additions in dependency order
 
 These are proposals for review. Each item needs an owner, acceptance evidence
@@ -32,20 +35,18 @@ plan for current work. Add new enhancement IDs at the end.
 
 ## Glama and workstation follow-up
 
-- [x] Mark both path overrides optional, document defaults and blank values, add the [Inspector quick start](GLAMA_INSPECTOR.md) and handle empty and whitespace-only overrides consistently.
-- [ ] Bundle a small demonstration registry with public sample profiles and safe examples.
-- [ ] Verify packaged registry availability in CI by installing the wheel outside the checkout and validating the registry.
-- [ ] Test a clean second-laptop installation, VS Code discovery, restart, recovery and uninstall without relying on developer paths.
-- [ ] Add a disposable demonstration mode with isolated sample state and cleanup, without credentials or access to real agent history.
-- [ ] Design authenticated multi-computer operation with encrypted transport, per-agent authorization, revocation and audit records. Keep loopback defaults.
+- [ ] **GL02** Bundle a small demonstration registry with public sample profiles and safe examples.
+- [ ] **GL03** Verify packaged registry availability in CI by installing the wheel outside the checkout and validating the registry.
+- [ ] **GL04** Test a clean second-laptop installation, VS Code discovery, restart, recovery and uninstall without relying on developer paths.
+- [ ] **GL05** Add a disposable demonstration mode with isolated sample state and cleanup, without credentials or access to real agent history.
+- [ ] **GL06** Design authenticated multi-computer operation with encrypted transport, per-agent authorization, revocation and audit records. Keep loopback defaults.
 
-**Historical status at import.** Checked items are implemented locally. Deployment requires separate review and authorization. Partial items remain unchecked.
+**Historical status at import.** Deployment requires separate review and authorization. Partial items remain unchecked.
 
 ## Local release readiness
 
-- [x] Update README warning and security matrix, define Local Beta criteria, document platform and installation targets, add release checklist and audit HTTP routes. Local commit `b47f052`, nine checks passed. [Release checklist](LOCAL_BETA.md).
-- [ ] Apply consistent Host and Origin validation across REST and documentation routes. All 27 method/path combinations reached inert handlers with unexpected headers.
-- [ ] Verify packaged installation, VS Code stdio behavior and recovery on Windows 11. Complete native acceptance before review-branch promotion. PR #17 reached 47/50 with N02-read failed and two blocked.
+- [ ] **B02** Apply consistent Host and Origin validation across REST and documentation routes. All 27 method/path combinations reached inert handlers with unexpected headers.
+- [ ] **B03** Verify packaged installation, VS Code stdio behavior and recovery on Windows 11. Complete native acceptance before review-branch promotion. PR #17 reached 47/50 with N02-read failed and two blocked.
 
 ## MCP discovery progress through `e7c2ef6`
 
@@ -64,19 +65,17 @@ Items 05–10 cover the SQLite who's who. Active-session tracking and the traffi
 
 ## Quick wins · documentation and discovery
 
-- [ ] **01 · Record the actual MCP inventory.** Compare the installed VS Code server, GitHub main, release candidate and [Glama listing](https://glama.ai/mcp/servers/Alan-VZ/universal-agent-control-plane). Capture revision, tools, resources, resource templates and prompts separately. Record unavailable and disabled capabilities.
-- [x] **02 · Correct the README and examples.** Document the move from `orchestrate` to `orchestration_route`, separate gateway entry points, broadcast behavior and the difference between a profile and an active session.
-- [x] **03 · Improve tool descriptions.** Cover state writes, skill input examples, routing, lifecycle and Authority tools. Document prerequisites, limits, outputs, errors, audit effects and retries. Correct retry hints and identify disabled operations.
-- [ ] **04 · Add ordinary CI checks.** Compare the advertised MCP schema with a reviewed snapshot. Check parameter descriptions, behavior hints, output contracts and documentation drift. After release, request a fresh Glama inspection and compare results.
+- [ ] **01** Record the actual MCP inventory. Compare the installed VS Code server, GitHub main, release candidate and [Glama listing](https://glama.ai/mcp/servers/Alan-VZ/universal-agent-control-plane). Capture revision, tools, resources, resource templates and prompts separately. Record unavailable and disabled capabilities.
+- [ ] **04** Add ordinary CI checks. Compare the advertised MCP schema with a reviewed snapshot. Check parameter descriptions, behavior hints, output contracts and documentation drift. After release, request a fresh Glama inspection and compare results.
 
 ## Small to medium · SQLite profile catalog and active roster
 
-- [ ] **05 · Define the identifiers.** Give each profile a stable, unique `profile_id` that survives renames and catalog rebuilds. Give each agent installation an `agent_id` and each active use of a profile a new `session_id`. Keep host, display name and verified identity separate. Never reuse a display name as proof of identity.
-- [ ] **06 · Build a local SQLite profile catalog.** Index validated Git definitions with profile ID, name, description, revision, enabled status and validation status. Start with one-way import, migrations, uniqueness checks and transactional rebuilds. Keep runtime history intact when rebuilding. Keep Authority records separate.
-- [ ] **07 · Add read-only profile discovery.** Expose `registry_list_profiles` with no required arguments, bounded results and filters. Return names usable by `registry_resolve`. Add `registry_status` for source revision, freshness and validation errors. List available profiles even when nobody is using them.
-- [ ] **08 · Track active sessions.** Register session start, last heartbeat, clean end and expiry. Associate each session with a profile, agent and host. Record a bounded task summary, task ID, status and last activity time. Only the owning session or authorized coordinator may update it. Mark unsupported hosts as untracked. Never infer active use from a profile lookup.
-- [ ] **09 · Show who's who and the tally.** Add a read-only roster with per-profile counts and authorized drill-down. Group by stable IDs. Show distinct active profiles, distinct agents and live sessions separately. Derive counts from live rows in one SQLite read transaction. Do not maintain a counter that can drift after a crash.
-- [ ] **10 · Verify the roster.** Test shared profiles, duplicate heartbeats, clean stops, crashed clients, reconnects, profile renames, concurrent writes and access restrictions. Confirm an expired session leaves the live tally while its permitted history remains available.
+- [ ] **05** Define the identifiers. Give each profile a stable, unique `profile_id` that survives renames and catalog rebuilds. Give each agent installation an `agent_id` and each active use of a profile a new `session_id`. Keep host, display name and verified identity separate. Never reuse a display name as proof of identity.
+- [ ] **06** Build a local SQLite profile catalog. Index validated Git definitions with profile ID, name, description, revision, enabled status and validation status. Start with one-way import, migrations, uniqueness checks and transactional rebuilds. Keep runtime history intact when rebuilding. Keep Authority records separate.
+- [ ] **07** Add read-only profile discovery. Expose `registry_list_profiles` with no required arguments, bounded results and filters. Return names usable by `registry_resolve`. Add `registry_status` for source revision, freshness and validation errors. List available profiles even when nobody is using them.
+- [ ] **08** Track active sessions. Register session start, last heartbeat, clean end and expiry. Associate each session with a profile, agent and host. Record a bounded task summary, task ID, status and last activity time. Only the owning session or authorized coordinator may update it. Mark unsupported hosts as untracked. Never infer active use from a profile lookup.
+- [ ] **09** Show who's who and the tally. Add a read-only roster with per-profile counts and authorized drill-down. Group by stable IDs. Show distinct active profiles, distinct agents and live sessions separately. Derive counts from live rows in one SQLite read transaction. Do not maintain a counter that can drift after a crash.
+- [ ] **10** Verify the roster. Test shared profiles, duplicate heartbeats, clean stops, crashed clients, reconnects, profile renames, concurrent writes and access restrictions. Confirm an expired session leaves the live tally while its permitted history remains available.
 
 ### First roster acceptance example
 
@@ -94,24 +93,24 @@ Use a configurable heartbeat expiry. Show last contact and distinguish waiting f
 
 ## Medium · usability and maintenance
 
-- [ ] **11 · Expose system health, version and capabilities.** Report running revision, installation, catalog freshness, state availability, Authority connectivity and disabled operations without leaking secrets.
-- [ ] **12 · Make skills discoverable.** Provide per-skill input and output schemas, examples, compatibility, version and approval requirements. Reuse gateway contracts where available.
-- [ ] **13 · Extend catalog search.** Index instructions, skills, prompts, hosts and dependencies. Add category and capability filters, result limits, ranking, dependency lookups and revision comparisons. Evaluate full-text search before semantic search.
-- [ ] **14 · Improve registry diagnostics.** Return structured errors with component, location and suggested correction. Add incremental synchronization, rollback on invalid input, stale warnings and recovery tests.
-- [ ] **15 · Add housekeeping and audit views.** Inventory task-owned artifacts, preview cleanup, search audit events and export redacted diagnostics. Respect retention settings and preserve failed evidence. Never sweep shared temp folders or follow links during cleanup.
-- [ ] **16 · Add shared-state management.** Support scoped key listing, audited deletion, expiration and quotas. Distinguish absent keys from stored null values. Require explicit scope for destructive actions.
+- [ ] **11** Expose system health, version and capabilities. Report running revision, installation, catalog freshness, state availability, Authority connectivity and disabled operations without leaking secrets.
+- [ ] **12** Make skills discoverable. Provide per-skill input and output schemas, examples, compatibility, version and approval requirements. Reuse gateway contracts where available.
+- [ ] **13** Extend catalog search. Index instructions, skills, prompts, hosts and dependencies. Add category and capability filters, result limits, ranking, dependency lookups and revision comparisons. Evaluate full-text search before semantic search.
+- [ ] **14** Improve registry diagnostics. Return structured errors with component, location and suggested correction. Add incremental synchronization, rollback on invalid input, stale warnings and recovery tests.
+- [ ] **15** Add housekeeping and audit views. Inventory task-owned artifacts, preview cleanup, search audit events and export redacted diagnostics. Respect retention settings and preserve failed evidence. Never sweep shared temp folders or follow links during cleanup.
+- [ ] **16** Add shared-state management. Support scoped key listing, audited deletion, expiration and quotas. Distinguish absent keys from stored null values. Require explicit scope for destructive actions.
 
 ## Harder · coordination and recovery
 
-- [ ] **17 · Protect concurrent state updates.** Add versions, conditional writes, conflict responses, bounded history, recovery and tested export/import. Preserve compatibility with existing callers.
-- [ ] **18 · Integrate the roster with Agent Playpen.** Show live counts, agent details, assignments, freshness and evidence links. Verify two real host integrations. Clearly mark disconnected or untracked agents.
-- [ ] **19 · Add durable task coordination.** Implement submission, exclusive claims, renewal, dependencies, cancellation, recovery, completion receipts and independent review. Prevent duplicate execution on retries.
-- [ ] **20 · Add authenticated agent communication.** Implement scoped inboxes, acknowledgements, timeouts and human escalation. Distinguish delivery to an actual agent from routing a local skill result. For multiple machines, use an authenticated service boundary.
+- [ ] **17** Protect concurrent state updates. Add versions, conditional writes, conflict responses, bounded history, recovery and tested export/import. Preserve compatibility with existing callers.
+- [ ] **18** Integrate the roster with Agent Playpen. Show live counts, agent details, assignments, freshness and evidence links. Verify two real host integrations. Clearly mark disconnected or untracked agents.
+- [ ] **19** Add durable task coordination. Implement submission, exclusive claims, renewal, dependencies, cancellation, recovery, completion receipts and independent review. Prevent duplicate execution on retries.
+- [ ] **20** Add authenticated agent communication. Implement scoped inboxes, acknowledgements, timeouts and human escalation. Distinguish delivery to an actual agent from routing a local skill result. For multiple machines, use an authenticated service boundary.
 
 ## Highest effort · controlled publication
 
-- [ ] **21 · Add governed registry changes.** Support proposals, diffs, independent validation, scoped approvals, conflict checks, audit history and rollback. Keep direct registry mutation unavailable to untrusted agents.
-- [ ] **22 · Review controlled component activation separately.** Require independent security review, native acceptance, revocation and rollback evidence before any enablement decision. Generated activation and execution remain disabled.
+- [ ] **21** Add governed registry changes. Support proposals, diffs, independent validation, scoped approvals, conflict checks, audit history and rollback. Keep direct registry mutation unavailable to untrusted agents.
+- [ ] **22** Review controlled component activation separately. Require independent security review, native acceptance, revocation and rollback evidence before any enablement decision. Generated activation and execution remain disabled.
 
 ## Omniscient Traffic Controller · Alan's design direction
 
@@ -121,24 +120,24 @@ These 12 follow-ups are ordered from easiest to hardest within the controller wo
 
 ### Visibility · after 08–11
 
-- [ ] **TC01 · Coverage.** Show connected, stale, unsupported and untracked sources, last contact and missing information. Never count missing data as inactivity.
-- [ ] **TC02 · Project timeline.** Show task events by agent, session, project, revision and time. Link outcomes to evidence.
-- [ ] **TC03 · Inactivity.** Flag missed heartbeats and potentially abandoned work. Check ownership before reassignment.
-- [ ] **TC04 · Issue history.** Search symptoms, confirmed causes, rejected hypotheses, resolutions, PRs and verification records.
-- [ ] **TC05 · Human attention.** Provide an overnight briefing with completed work, failures, waits, conflicts and decisions requiring Alan.
+- [ ] **TC01** Coverage. Show connected, stale, unsupported and untracked sources, last contact and missing information. Never count missing data as inactivity.
+- [ ] **TC02** Project timeline. Show task events by agent, session, project, revision and time. Link outcomes to evidence.
+- [ ] **TC03** Inactivity. Flag missed heartbeats and potentially abandoned work. Check ownership before reassignment.
+- [ ] **TC04** Issue history. Search symptoms, confirmed causes, rejected hypotheses, resolutions, PRs and verification records.
+- [ ] **TC05** Human attention. Provide an overnight briefing with completed work, failures, waits, conflicts and decisions requiring Alan.
 
 ### Coordination · alongside 15 and 17–19
 
-- [ ] **TC06 · Intent.** Record proposed actions, planned duration, repository, worktree, resources and read/write scope before work starts.
-- [ ] **TC07 · Usage.** Summarize workload, runtime, credits and cost where reported. Keep units separate and mark unavailable measurements.
-- [ ] **TC08 · Duplicate work.** Surface matching active tasks and prior results for review before repeating work.
-- [ ] **TC09 · Resource reservations.** Record owners, scope, expiry, renewal and release. Reconcile stale claims without deleting resources.
-- [ ] **TC10 · Conflicts.** Distinguish shared reads, overlapping writes, isolated branches and exclusive runners. Explain conflicts and queue or offer alternatives. Mark advisory reservations clearly.
+- [ ] **TC06** Intent. Record proposed actions, planned duration, repository, worktree, resources and read/write scope before work starts.
+- [ ] **TC07** Usage. Summarize workload, runtime, credits and cost where reported. Keep units separate and mark unavailable measurements.
+- [ ] **TC08** Duplicate work. Surface matching active tasks and prior results for review before repeating work.
+- [ ] **TC09** Resource reservations. Record owners, scope, expiry, renewal and release. Reconcile stale claims without deleting resources.
+- [ ] **TC10** Conflicts. Distinguish shared reads, overlapping writes, isolated branches and exclusive runners. Explain conflicts and queue or offer alternatives. Mark advisory reservations clearly.
 
 ### Dispatch and governance · alongside 19–22
 
-- [ ] **TC11 · Capability-based assignment.** Match tasks to available, compatible agents within authorized scope. Confirm acceptance and record outcomes.
-- [ ] **TC12 · Approval reconciliation.** Verify independently issued receipts against actor, action, revision, target, expiry and use count. Prevent duplicate consumption and preserve host approval gates.
+- [ ] **TC11** Capability-based assignment. Match tasks to available, compatible agents within authorized scope. Confirm acceptance and record outcomes.
+- [ ] **TC12** Approval reconciliation. Verify independently issued receipts against actor, action, revision, target, expiry and use count. Prevent duplicate consumption and preserve host approval gates.
 
 **First demonstration.** Two agents share one development profile. Show two live sessions and one active profile. Flag overlapping planned edits, then expire one heartbeat. The remaining session stays active, the abandoned work is flagged and the briefing identifies what needs attention.
 

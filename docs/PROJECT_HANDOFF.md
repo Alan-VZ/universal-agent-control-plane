@@ -25,6 +25,9 @@ native Windows acceptance. Recheck all affected documentation before publication
 
 ## Resume from one plan
 
+Follow the [local workflow](WORKFLOW.md). Check the latest failed or blocked
+row before retrying. [Completed work](COMPLETED.md) stays linked to the plan.
+
 Open [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) for the current assignment,
 dependencies and completion history. Do not select work from the parked
 [enhancement backlog](UACP-TODO.md) while the original release is open.

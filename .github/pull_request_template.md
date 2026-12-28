@@ -6,6 +6,9 @@ Plan ID and owner, reviewer, current milestone and test evidence from docs/DEVEL
 
 Describe what changed and why.
 
+- [ ] Work and tests ran locally. Promotions preceded implementation.
+- [ ] Failures and handoffs are recorded. Verified work moved to docs/COMPLETED.md.
+
 ## Validation
 
 - [ ] I ran the smallest relevant tests.

@@ -32,7 +32,7 @@
 </p>
 
 **[Start here — development plan and current task](docs/DEVELOPMENT_PLAN.md)** ·
-[Enhancements after acceptance](docs/UACP-TODO.md)
+[To-do](docs/UACP-TODO.md) · [Completed](docs/COMPLETED.md) · [Local workflow](docs/WORKFLOW.md)
 
 ## Agent cost controls
 

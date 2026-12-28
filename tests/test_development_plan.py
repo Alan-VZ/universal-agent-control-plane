@@ -1,12 +1,19 @@
 from pathlib import Path
-import re
 
 import pytest
 
-from scripts.check_plan import check
+from scripts.check_plan import DONE, FILES, PLAN, TODO, check, tasks
 
 ROOT = Path(__file__).resolve().parents[1]
-SAMPLE = """**Current task: A1**
+
+
+def row(key, state):
+    return f"| 2026-12-28 | {key} | Alan | {state} | Check result recorded | Review logs |\n"
+
+
+def sample():
+    return {
+        PLAN: """**Current task: A1**
 - [ ] **A1** Check result
 - [ ] **RELEASE** Sign off
 
@@ -14,30 +21,92 @@ SAMPLE = """**Current task: A1**
 
 | Date | ID | Owner | State | Evidence | Next action |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-27 | A1 | Alan | active | Baseline recorded | Verify tests |
-"""
+""" + row("A1", "active"),
+        TODO: "- [ ] **01** Future idea\n",
+        DONE: "# Completed\n",
+    }
 
 
-def test_plan_and_enhancement_inventory():
-    check((ROOT / "docs/DEVELOPMENT_PLAN.md").read_text(encoding="utf-8"))
-    text = (ROOT / "docs/UACP-TODO.md").read_text(encoding="utf-8")
-    ids = re.findall(r"^- \[[ x]\] \*\*((?:TC|G)?[0-9]+)(?: |\*\*)", text, re.M)
-    assert len(ids) == len(set(ids))
-    for prefix, count in [("", 22), ("TC", 12), ("G", 12)]:
-        assert {f"{prefix}{i:02}" for i in range(1, count + 1)} <= set(ids)
+def test_inventory():
+    files = {name: (ROOT / name).read_text(encoding="utf8") for name in FILES}
+    check(files)
+    ids = set().union(*(tasks(files[name], "x" if name == DONE else " ") for name in FILES))
+    for prefix, count in [("", 22), ("TC", 12), ("G", 12), ("GL", 6), ("B", 3)]:
+        assert {f"{prefix}{i:02}" for i in range(1, count + 1)} <= ids
 
 
-@pytest.mark.parametrize("candidate", [
-    SAMPLE, SAMPLE.replace("[ ] **A1", "[x] **A1"),
-    SAMPLE.replace("**RELEASE**", "**A1**"),
-    SAMPLE.replace("Baseline recorded", "edited history"),
-    SAMPLE.replace("Alan", ""), SAMPLE.replace("task: A1", "task: B1"),
-    SAMPLE.replace("**RELEASE**", "**OTHER**"),
-])
-def test_missing_or_inconsistent_evidence_fails(candidate):
+@pytest.mark.parametrize("state", ["progress", "failed", "blocked"])
+def test_recorded_progress(state):
+    files = sample()
+    files[PLAN] += row("A1", state)
+    check(files, sample())
+
+
+def test_no_update():
     with pytest.raises(ValueError):
-        check(candidate, SAMPLE)
+        check(sample(), sample())
 
 
-def test_recorded_progress():
-    check(SAMPLE + "| 2026-12-28 | A1 | Alan | active | Validation running | Review logs |\n", SAMPLE)
+@pytest.mark.parametrize("bad", ["deleted", "duplicate", "rewrite", "unplanned", "premature", "missing"])
+def test_reject_bad_transition(bad):
+    files = sample()
+    files[PLAN] += row("A1", "progress")
+    if bad == "deleted":
+        files[TODO] = ""
+    if bad == "duplicate":
+        files[TODO] += "- [ ] **A1** Duplicate\n"
+    if bad == "rewrite":
+        files[PLAN] = files[PLAN].replace("Alan", "Joe")
+    if bad == "unplanned":
+        files[PLAN] += row("01", "active")
+    if bad == "premature":
+        files[DONE] += files[TODO].replace("[ ]", "[x]")
+        files[TODO] = ""
+        files[PLAN] += row("01", "done")
+    if bad == "missing":
+        files[PLAN] = files[PLAN].replace("Check result recorded", "")
+    with pytest.raises(ValueError):
+        check(files, sample())
+
+
+def finish(files, key, following):
+    new = files.copy()
+    item = next(line for line in files[PLAN].splitlines() if line.startswith(f"- [ ] **{key}**"))
+    new[DONE] += item.replace("[ ]", "[x]") + "\n"
+    new[PLAN] = files[PLAN].replace(item + "\n", "").replace("task: " + key, "task: " + following)
+    new[PLAN] += row(key, "done")
+    if following != "NONE":
+        new[PLAN] += row(following, "active")
+    check(new, files)
+    return new
+
+
+def promote(files):
+    new = files.copy()
+    new[PLAN] = files[PLAN].replace("task: NONE", "task: 01").replace(
+        "## Activity", files[TODO] + "\n## Activity"
+    ) + row("01", "active")
+    new[TODO] = ""
+    return new
+
+
+def test_complete_then_promote_then_archive():
+    files = finish(sample(), "A1", "RELEASE")
+    released = finish(files, "RELEASE", "NONE")
+    promoted = promote(released)
+    check(promoted, released)
+    finish(promoted, "01", "NONE")
+
+
+def test_freeze_and_archive_integrity():
+    files = promote(sample())
+    files[PLAN] = files[PLAN].replace("task: A1", "task: 01").replace(
+        row("01", "active"), row("A1", "blocked") + row("01", "active"))
+    with pytest.raises(ValueError, match="parked"):
+        check(files, sample())
+    archived = finish(sample(), "A1", "RELEASE")
+    files = archived.copy()
+    files[DONE] = files[DONE].replace("Check result", "Changed")
+    files[PLAN] += row("RELEASE", "progress")
+    with pytest.raises(ValueError, match="append-only"):
+        check(files, archived)
