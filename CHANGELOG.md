@@ -2,6 +2,8 @@
 
 ## Development planning (unreleased)
 
+Lead the README with benefits and quick links. Record SQLite tool reuse as planned work.
+
 Allow small, verified [quick wins](docs/WORKFLOW.md#quick-wins) during planned work.
 
 Require local staged plan updates, preserve failure history and move finished

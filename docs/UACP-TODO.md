@@ -139,6 +139,14 @@ These 12 follow-ups are ordered from easiest to hardest within the controller wo
 - [ ] **TC11** Capability-based assignment. Match tasks to available, compatible agents within authorized scope. Confirm acceptance and record outcomes.
 - [ ] **TC12** Approval reconciliation. Verify independently issued receipts against actor, action, revision, target, expiry and use count. Prevent duplicate consumption and preserve host approval gates.
 
+### Turn repeated work into shared tools
+
+- [ ] **TC13** Record tool use and unmet needs in SQLite. For each distinct task, store a stable task ID, agent ID, normalized goal, tool used or missing, time and outcome. Exclude raw inputs and secrets.
+- [ ] **TC14** On the third matching task across agents, open one shared tool request. Count distinct tasks, excluding retries and duplicate events. Reuse or extend an existing tool first.
+- [ ] **TC15** Route the request through the development plan. Build, test and review the tool, publish it in the shared registry and verify discovery by all compatible agents. Preserve each agent's execution permissions. Link the published version and reuse outcomes to the request in SQLite.
+
+**Acceptance example.** Agent 1 checks documentation links once. Agent 2 does it twice on separate tasks. The third task triggers one request. A retry creates none. After publication, both agents and a newly connected agent can discover the same approved link checker.
+
 **First demonstration.** Two agents share one development profile. Show two live sessions and one active profile. Flag overlapping planned edits, then expire one heartbeat. The remaining session stays active, the abandoned work is flagged and the briefing identifies what needs attention.
 
 ## Working rules for this backlog

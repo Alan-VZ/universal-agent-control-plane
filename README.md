@@ -4,7 +4,50 @@
   <img src="docs/uacp-logo.png" width="160" alt="UACP control tower coordinating four agents">
 </p>
 
-## The KISS Principle
+<a id="executive-summary"></a>
+
+**One control tower for your AI agents.**
+
+Write a code review checklist once. Share it across VS Code and other
+Model Context Protocol (MCP) hosts. Each host decides which guidance to use.
+
+[Quick start](docs/LOCAL_BETA_QUICKSTART.md) | [Features](#features) |
+[Tools](docs/MCP_TOOLS.md) | [Architecture](#architecture-map) |
+[Local models](#small-local-models-with-lm-studio-or-ollama) |
+[Development](docs/DEVELOPMENT_PLAN.md)
+
+<p align="center">
+  <a href="https://github.com/Alan-VZ/universal-agent-control-plane/actions/workflows/ci.yml">
+    <img src="https://github.com/Alan-VZ/universal-agent-control-plane/actions/workflows/ci.yml/badge.svg"
+      alt="Default branch CI" /></a>
+  <a href="https://www.python.org/downloads/">
+    <img src="https://img.shields.io/badge/python-3.10%2B-3776AB.svg"
+      alt="Python 3.10+" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT" /></a>
+</p>
+
+## Features
+
+| Feature | What you can do |
+| --- | --- |
+| Shared registry | Update instructions, skills and prompts in one place. |
+| Validation | Catch registry errors before sharing changes. |
+| MCP tools | Find available skills and run the ones you trust. |
+| SQLite state | Save selected information for another agent or session. |
+| Activity records | Review recorded actions when troubleshooting. |
+
+> [!IMPORTANT]
+> **Local Beta 1 · v0.2.0-beta.1** supports stdio evaluation on a trusted, single-user workstation. Review generated
+> configuration before applying it and run only trusted skills. Keep the optional
+> development HTTP gateway on loopback. Do not publish it through a proxy or tunnel.
+> A client can still use remote models over outbound HTTPS. Review what the client
+> sends to its provider, including tool results. See the [Local Beta release checklist](docs/LOCAL_BETA.md).
+
+The current development source includes the Local Beta 1 tools and subsequent changes.
+For the exact tested beta, use the [tagged release](https://github.com/Alan-VZ/universal-agent-control-plane/releases/tag/v0.2.0-beta.1).
+
+<details>
+<summary>The KISS Principle</summary>
 
 **Keep It Simple, Shithead!**
 
@@ -19,17 +62,10 @@
 
 **Don't spend more time explaining how you're going to do the work than it takes to do the work.**
 
----
+</details>
 
-<p align="center">
-  <a href="https://github.com/Alan-VZ/universal-agent-control-plane/actions/workflows/ci.yml">
-    <img src="https://github.com/Alan-VZ/universal-agent-control-plane/actions/workflows/ci.yml/badge.svg"
-      alt="Default branch CI" /></a>
-  <a href="https://www.python.org/downloads/">
-    <img src="https://img.shields.io/badge/python-3.10%2B-3776AB.svg"
-      alt="Python 3.10+" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT" /></a>
-</p>
+<details>
+<summary>Development, verification and agent cost controls ($0 extra by default)</summary>
 
 **[Start here — development plan and current task](docs/DEVELOPMENT_PLAN.md)** ·
 [To-do](docs/UACP-TODO.md) · [Completed](docs/COMPLETED.md) · [Local workflow](docs/WORKFLOW.md)
@@ -44,31 +80,10 @@ separate controls.
 
 [Verification checklist and original Windows plan](docs/VERIFICATION.md)
 
-## Executive summary
+</details>
 
-Universal Agent Control Plane (UACP) gives developers one place to maintain
-instructions, skills and prompts for multiple AI assistants. For example, a team
-can update its code review checklist once and make it available to agents in
-VS Code and other compatible tools. Each host controls how it uses that guidance.
-
-UACP validates the shared registry and exposes tools through the Model Context
-Protocol (MCP). Agents can discover skills and save selected state in a local
-SQLite database for later sessions. You choose which skills to trust and run.
-
-[Local Beta quick start](docs/LOCAL_BETA_QUICKSTART.md) · [Project status and handoff](docs/PROJECT_HANDOFF.md) ·
-[Try it in Glama](docs/GLAMA_INSPECTOR.md) · [Run locally](#local-launch) ·
-[Browse tools](docs/MCP_TOOLS.md) · [See the architecture](#architecture-map) ·
-[Review security](#security-baseline)
-
-> [!IMPORTANT]
-> **Local Beta 1 · v0.2.0-beta.1** supports stdio evaluation on a trusted, single-user workstation. Review generated
-> configuration before applying it and run only trusted skills. Keep the optional
-> development HTTP gateway on loopback. Do not publish it through a proxy or tunnel.
-> A client can still use remote models over outbound HTTPS. Review what the client
-> sends to its provider, including tool results. See the [Local Beta release checklist](docs/LOCAL_BETA.md).
-
-The current development source includes the Local Beta 1 tools and subsequent changes.
-For the exact tested beta, use the [tagged release](https://github.com/Alan-VZ/universal-agent-control-plane/releases/tag/v0.2.0-beta.1).
+[Project status](docs/PROJECT_HANDOFF.md) | [Glama Inspector](docs/GLAMA_INSPECTOR.md) |
+[Run locally](#local-launch) | [Security](#security-baseline)
 
 ## Architecture map
 
@@ -131,6 +146,9 @@ negotiation** rather than claiming that all agents behave identically.
   quarantine, approval, publication, worker isolation and recovery design.
 
 ## Component lifecycle status
+
+<details>
+<summary>Review lifecycle and experimental Windows service details</summary>
 
 The lifecycle slice is **containment only**, not a completed runner lifecycle:
 
@@ -215,7 +233,12 @@ the reviewer timed out waiting for a response and Authority shutdown was
 unconfirmed. See the [acceptance history](docs/UACP_WINDOWS_ACCEPTANCE.md)
 and [release checklist](docs/LOCAL_BETA.md).
 
+</details>
+
 ## Repository map
+
+<details>
+<summary>Browse directories and files</summary>
 
 ```text
 universal-agent-control-plane/
@@ -306,6 +329,8 @@ universal-agent-control-plane/
 
 The repository now includes a working Python MCP server, canonical registry, example
 skill, YouTube transcript and multimodal video skills, and prompt, SQLite-backed shared state, VS Code configuration, and focused tests.
+
+</details>
 
 ## Component responsibilities
 
@@ -486,6 +511,9 @@ writes. SQLite is a reasonable local MVP; a pluggable store can follow.
 
 ## Implementation status
 
+<details>
+<summary>View progress by phase</summary>
+
 ### Phase 1 — Registry and validation (implemented)
 
 - Define the manifest and content schemas.
@@ -520,6 +548,8 @@ Local Beta 1 uses an editable source installation. Remaining work includes the f
 - Verify a standalone wheel and publish a Python package.
 - Validate CLI-managed user configuration on supported desktop hosts.
 - Document migration from existing `.github`, `.claude`, and `.agents` customizations.
+
+</details>
 
 ## Non-goals
 
