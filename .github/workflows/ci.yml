@@ -90,6 +90,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
+      - name: Check development plan and new activity
+        if: github.event_name == 'pull_request'
+        run: python scripts/check_plan.py --base "${{ github.event.pull_request.base.sha }}"
+
       - name: Install project
         if: runner.os != 'Windows'
         run: python -m pip install -e ".[dev]"

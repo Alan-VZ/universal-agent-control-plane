@@ -1,5 +1,10 @@
 # Changelog
 
+## Development planning (unreleased)
+
+Reconstructed the original [release plan](docs/DEVELOPMENT_PLAN.md), separated
+future enhancements and added a PR check for task history and evidence.
+
 ## Consolidation fixes (unreleased)
 
 - Check the built wheel version and hash before offline installation.

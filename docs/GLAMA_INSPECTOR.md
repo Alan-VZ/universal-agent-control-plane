@@ -35,4 +35,4 @@ During the Local Beta 1 review, the backend was initially unavailable. Reconnect
 Validation passed and searching for `review` returned `prompts/code-review.md`. The sandbox listed
 seven tools and its revision was unconfirmed. The local beta listed 26.
 
-[Track the remaining demonstration and installation work](GLAMA_TODO.md).
+[Track the remaining demonstration and installation work](UACP-TODO.md#glama-and-workstation-follow-up).

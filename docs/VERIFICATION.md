@@ -2,6 +2,8 @@
 
 [Return to README](../README.md) · [Zero-overage policy](AGENT_COST_CONTROLS.md)
 
+Start with the [current task and activity record](DEVELOPMENT_PLAN.md).
+
 ## Preserve the plan
 
 The [original Windows acceptance proposal](UACP_WINDOWS_ACCEPTANCE_PROPOSAL.md)

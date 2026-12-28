@@ -11,6 +11,8 @@ The initial target is VS Code on Windows 11. HTTP serving, shared accounts,
 remote administration and generated operations are outside this release.
 Outbound model calls follow the client’s provider and data policies.
 
+Use the [development plan](DEVELOPMENT_PLAN.md) for work order. This checklist records release evidence.
+
 ## Platform and installation matrix
 
 | Target | Installation | Evidence and support boundary |

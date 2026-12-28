@@ -1,5 +1,10 @@
 # Repository Agent Instructions
 
+Read [the development plan](docs/DEVELOPMENT_PLAN.md) before editing. Claim one
+open ID and append evidence in the same change. Run
+`python scripts/check_plan.py --base origin/main` before submission. Keep [enhancements](docs/UACP-TODO.md)
+parked until the owner accepts the original release. Never start a paid reviewer.
+
 ## Bounded work and cost control
 
 - Default budget is $0 beyond the existing subscription across all agents.

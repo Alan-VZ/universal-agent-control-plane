@@ -348,8 +348,11 @@ Passing fixture tests or native API name checks cannot replace deployment tests.
 
 ## Remaining milestones
 
-The published disposable acceptance infrastructure passed ordinary CI, but the
-latest authorized native run failed at `P01-install` during configuration
+Follow the [development plan](DEVELOPMENT_PLAN.md) and [Windows acceptance](UACP_WINDOWS_ACCEPTANCE.md)
+for the current evidence. The following preflight record predates PR 21.
+
+The published disposable acceptance infrastructure passed ordinary CI, but an
+earlier native run failed at `P01-install` during configuration
 preflight. The configuration publication completed; `load_config()` then rejected
 the first unapproved ancestor, localized to `C:\` by the validation order and
 captured owner snapshot; the emitted error itself omitted the path.
@@ -358,7 +361,7 @@ captured owner snapshot; the emitted error itself omitted the path.
 a direct Full-Control ACE. The bounded local policy correction recognizes only
 the exact fixed Windows ancestors and preserves strict UACP-path checks; its
 synthetic regressions do not establish native service-token access or deployment
-acceptance. No later workflow run has tested this correction. The native
+acceptance. Later runs progressed beyond preflight. The native
 coordinator, dependency lock and evidence/cleanup contract are outside package
 installation and ordinary CI. See [Windows acceptance](UACP_WINDOWS_ACCEPTANCE.md).
 

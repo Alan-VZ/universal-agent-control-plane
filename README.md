@@ -31,6 +31,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT" /></a>
 </p>
 
+**[Start here — development plan and current task](docs/DEVELOPMENT_PLAN.md)** ·
+[Enhancements after acceptance](docs/UACP-TODO.md)
+
 ## Agent cost controls
 
 [Review limits and setup](docs/AGENT_COST_CONTROLS.md) apply to shared agent guidance.

@@ -4,7 +4,12 @@
 
 ## Status
 
-Windows deployment remains unaccepted. [Run
+Windows deployment remains unaccepted. The [PR 21 run](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/52055943371)
+at 1c525ee recorded 4 passes, 3 failures and 43 blocked. P05-consumer timed
+out and Authority exit was unconfirmed. Track next steps in the
+[development plan](DEVELOPMENT_PLAN.md).
+
+The earlier PR 18 [run
 51606000403](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51606000403)
 recorded 7 passes, 3 failures and 40 blocked assertions. P05-reviewer exceeded
 the response deadline and Authority shutdown was unconfirmed. PR #18's reader

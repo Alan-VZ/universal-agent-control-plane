@@ -23,12 +23,17 @@ includes the [wheel lock check](UACP_WINDOWS_ACCEPTANCE.md#development-branch-sa
 and [failure retention](LOCAL_BETA_QUICKSTART.md). These fixes do not establish
 native Windows acceptance. Recheck all affected documentation before publication.
 
-## Resume in order
+## Resume from one plan
 
-1. Verify the checkout and ordinary CI against the same commit.
-2. Exercise the ToolGateway with Agent Playpen using isolated test data.
-3. Review the retained Windows failure evidence before authorizing a new run.
-   Require all 50 assertions and verified cleanup before accepting deployment.
+Open [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) for the current assignment,
+dependencies and completion history. Do not select work from the parked
+[enhancement backlog](UACP-TODO.md) while the original release is open.
+
+The latest retained [PR 21 native run](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/52055943371)
+recorded **4 passed, 3 failed, 43 blocked**. The consumer timed out waiting for
+a response. Authority exit was unconfirmed. The local execution report is
+`PR21-MERGE-AND-NATIVE-ACCEPTANCE.md` in the review folder. Earlier records
+below describe other commits.
 
 ## Historical evidence through PR 18
 
@@ -36,7 +41,7 @@ The original workspace's 41 paths have been reconciled. Machine-specific MCP
 settings, Pages deployment, discussion notes, brainstorming and the old acceptance
 proposal remain on the save branch. Review the disposition before closing PR #20.
 
-## What is verified
+## Historical verification
 
 - A clean Windows clone of `a92286e` installed in a fresh Python 3.13 virtual
   environment with the base editable install. Dependency and registry checks
@@ -51,7 +56,7 @@ proposal remain on the save branch. Review the disposition before closing PR #20
 - PR #17 reached 47 passes, one failure and two blocked assertions. PR #18
   corrected the controlled reader, but the subsequent run stopped earlier.
 
-## Windows release blocker
+## Earlier PR 18 Windows blocker
 
 [Native run 51606000403](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51606000403)
 had **7 passes, 3 failures and 40 blocked**. P05-reviewer sent its request and timed

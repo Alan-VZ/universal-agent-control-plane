@@ -1,5 +1,9 @@
 # Summary
 
+Plan ID and owner, reviewer, current milestone and test evidence from docs/DEVELOPMENT_PLAN.md
+
+- [ ] I appended the activity row, updated the checkbox and recorded new blockers or deferred ideas.
+
 Describe what changed and why.
 
 ## Validation
