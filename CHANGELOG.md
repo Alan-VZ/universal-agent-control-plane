@@ -2,6 +2,8 @@
 
 ## Development planning (unreleased)
 
+Allow small, verified [quick wins](docs/WORKFLOW.md#quick-wins) during planned work.
+
 Require local staged plan updates, preserve failure history and move finished
 work to the [completion register](docs/COMPLETED.md). See [workflow](docs/WORKFLOW.md).
 

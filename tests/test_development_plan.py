@@ -98,6 +98,21 @@ def test_complete_then_promote_then_archive():
     finish(promoted, "01", "NONE")
 
 
+@pytest.mark.parametrize("existing", [True, False])
+def test_quick_win(existing):
+    before = sample()
+    files = promote(before)
+    if not existing:
+        before[TODO] = ""
+    files[PLAN] = files[PLAN].replace("task: A1", "task: 01").replace(
+        row("01", "active"), row("A1", "blocked") + row("01", "active").replace(
+            "Check result recorded", "Quick win under A1: restore full-size link"))
+    check(files, before)
+    files[PLAN] = files[PLAN].replace("under A1:", "under RELEASE:")
+    with pytest.raises(ValueError, match="Link a new"):
+        check(files, before)
+
+
 def test_freeze_and_archive_integrity():
     files = promote(sample())
     files[PLAN] = files[PLAN].replace("task: A1", "task: 01").replace(

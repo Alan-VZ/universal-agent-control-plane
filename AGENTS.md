@@ -9,7 +9,7 @@ commit. Install the repository hook on fresh clones. Never bypass a failed check
 Read [the development plan](docs/DEVELOPMENT_PLAN.md) before editing. Claim one
 open ID and append evidence in the same change. Run
 `python scripts/check_plan.py --base origin/main` before submission. Keep [enhancements](docs/UACP-TODO.md)
-parked until the owner accepts the original release. Never start a paid reviewer.
+for after release except for documented quick wins. Never start a paid reviewer.
 
 ## Bounded work and cost control
 
@@ -45,6 +45,9 @@ parked until the owner accepts the original release. Never start a paid reviewer
   would repeat the same action without new evidence. Do not reset counts
   by delegating, changing branches, restarting or renaming the task. No automatic
   paid retries. Require separate authorization for each native acceptance run.
+- Take small, useful finishing touches while already in the area. First log
+  the parent and return point, promote the existing ID or plan a new one,
+  then verify and resume. Stay within scope, time and $0 extra cost.
 - Record unrelated findings in the backlog. If a new safety issue blocks release,
   hold the release. Do not expand the task to fix it without authorization.
 - On success or any limit, stop. Report the revision, checks, outstanding risks,
@@ -76,7 +79,7 @@ See [Agent cost controls](docs/AGENT_COST_CONTROLS.md).
 One primary checkout per developer. Use the original universal-agent-control-plane
 folder for normal work. The GitHub default branch is the public baseline.
 A feature freeze is in effect during consolidation. Preserve existing features
-and connections. Defer new capabilities until the owner lifts the freeze.
+and connections. Allow small finishing touches under the workflow. Defer new capabilities until the owner lifts the freeze.
 
 ### Before editing
 

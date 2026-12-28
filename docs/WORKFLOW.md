@@ -7,7 +7,7 @@ writer. A saved commit is not a push, a merge, an installation or a release.
 ## One ID, one home
 
 1. [To-do](UACP-TODO.md) holds unstarted ideas. Give each a permanent ID
-   and a verifiable outcome. Do not start enhancements before RELEASE.
+   and a verifiable outcome. Before RELEASE, only quick wins qualify.
 2. [Plan](DEVELOPMENT_PLAN.md) holds open work. After owner selection, move
    the exact unchecked line from To-do into the plan **in its own local commit**.
    Record owner, acceptance test, dependencies, scope and cost limit. Use a
@@ -18,6 +18,27 @@ writer. A saved commit is not a push, a merge, an installation or a release.
    plan. Record test result, evidence reference, reviewer and residual risk.
    If nothing remains, use **Current task: NONE**. Never erase a completion.
    Open a new linked regression ID if a previously passing check fails.
+
+## Quick wins
+
+While working in an area, finish a useful loose end if it fits the existing
+time, permissions and $0 extra budget and has a simple check. Restoring a
+full-size map link while editing the README qualifies. Building a new viewer
+does not. No separate owner selection is needed within this allowance.
+
+1. Log the current ID as open or blocked with the exact return point.
+   Move the unchanged To-do line into Plan or give a newly spotted improvement
+   a fresh plan ID. Make it current. Commit this planning change locally first.
+2. Start its active evidence with the parent ID as shown below. State the
+   benefit and how to verify it. Take one at a time. Never chain detours.
+3. Check the result and affected documentation. Archive verified work.
+   If it grows, fails or needs broader access, record evidence and leave it
+   blocked. Restore the parent as current and log its next step either way.
+
+```text
+| 2026-12-28 | A1 | Operator | open | Paused README review at architecture map | Resume at installation section |
+| 2026-12-28 | Q1 | Operator | active | Quick win under A1: restore full-size map link | Verify SVG opens |
+```
 
 ## Record as you go
 

@@ -1,7 +1,7 @@
-# UACP enhancements — parked
+# UACP enhancement backlog
 
 [Return to the development plan](DEVELOPMENT_PLAN.md). Alan confirmed this
-list is for **after the original work is finished**. Keep new ideas here.
+list normally waits for release except for [quick wins](WORKFLOW.md#quick-wins). Keep new ideas here.
 Existing zero-overage and safety rules apply immediately, regardless of order.
 
 Keep only unstarted ideas here. Follow the [promotion rule](WORKFLOW.md).

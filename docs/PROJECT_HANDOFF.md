@@ -29,8 +29,8 @@ Follow the [local workflow](WORKFLOW.md). Check the latest failed or blocked
 row before retrying. [Completed work](COMPLETED.md) stays linked to the plan.
 
 Open [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) for the current assignment,
-dependencies and completion history. Do not select work from the parked
-[enhancement backlog](UACP-TODO.md) while the original release is open.
+dependencies and completion history. Only [quick wins](WORKFLOW.md#quick-wins) may come from the
+[enhancement backlog](UACP-TODO.md) before release.
 
 The latest retained [PR 21 native run](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/52055943371)
 recorded **4 passed, 3 failed, 43 blocked**. The consumer timed out waiting for

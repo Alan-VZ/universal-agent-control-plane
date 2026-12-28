@@ -34,6 +34,9 @@
   would repeat the same action without new evidence. Do not reset counts
   by delegating, changing branches, restarting or renaming the task. No automatic
   paid retries. Require separate authorization for each native acceptance run.
+- Take small, useful finishing touches while already in the area. First log
+  the parent and return point, promote the existing ID or plan a new one,
+  then verify and resume. Stay within scope, time and $0 extra cost.
 - Record unrelated findings in the backlog. If a new safety issue blocks release,
   hold the release. Do not expand the task to fix it without authorization.
 - On success or any limit, stop. Report the revision, checks, outstanding risks,

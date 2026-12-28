@@ -82,10 +82,21 @@ def check(files, previous=None):
     prior, backlog, archived = (tasks(previous[p], "x" if p == DONE else " ") for p in FILES)
     require(files[DONE].startswith(previous[DONE]), "Completion history is append-only")
     require(archived.items() <= done.items(), "Preserve completed work")
+    quick = set()
+    for _, key, _, state, evidence, _ in added:
+        if evidence.startswith("Quick win under "):
+            parent = re.fullmatch(r"Quick win under ([A-Z0-9]+): .+", evidence)
+            require(parent and parent[1] in prior and parent[1] in plan
+                    and f"**Current task: {parent[1]}**" in previous[PLAN]
+                    and parent[1] in touched and key not in prior
+                    and key == current[0] and state == "active",
+                    "Link a new quick win to the previous current task and log its return point")
+            quick.add(key)
     for key, title in backlog.items():
         if key not in todo:
             require(plan.get(key) == title and key in touched, f"Promote {key} intact before work")
-            require("RELEASE" in archived, "Enhancements remain parked until release acceptance")
+            if "RELEASE" not in archived:
+                require(key in quick, "Keep enhancements parked unless linked as a quick win")
     for key, title in prior.items():
         if key not in plan:
             require(done.get(key) == title and key in touched, f"Cannot drop or rewrite {key}")
@@ -121,7 +132,8 @@ def main():
     check(files, previous)
     if args.staged and DONE in previous:
         promoted = tasks(previous[TODO], " ").keys() & tasks(files[PLAN], " ").keys()
-        if promoted:
+        new_rows = activity(files[PLAN])[len(activity(previous[PLAN])):]
+        if promoted or any(r[4].startswith("Quick win under ") for r in new_rows):
             paths = git("diff", "--cached", "--name-only").splitlines()
             require(set(paths) <= set(FILES), "Commit promotion alone before implementation")
     print("Plan verified. Review evidence and authorization separately.")

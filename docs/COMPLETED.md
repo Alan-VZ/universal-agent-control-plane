@@ -22,3 +22,4 @@ Local verification does not imply publication or native deployment approval.
 ## Subsequent completions
 
 - [x] **FLOW01** Enforce the three-document workflow with staged Git checks, failure history and transition tests.
+- [x] **FLOW02** Allow documented quick wins during planned work.
