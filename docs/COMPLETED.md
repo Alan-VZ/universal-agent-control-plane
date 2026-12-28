@@ -20,3 +20,5 @@ Local verification does not imply publication or native deployment approval.
 - [x] **03** Improve tool descriptions. Cover state writes, skill input examples, routing, lifecycle and Authority tools. Document prerequisites, limits, outputs, errors, audit effects and retries. Correct retry hints and identify disabled operations.
 
 ## Subsequent completions
+
+- [x] **FLOW01** Enforce the three-document workflow with staged Git checks, failure history and transition tests.
