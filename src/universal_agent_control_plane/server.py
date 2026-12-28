@@ -315,7 +315,7 @@ def registry_list_profiles(
 
 def _reserve_paid_call() -> None:
     """Charge one attempt before dispatch, shared by processes using this data root."""
-    raw = os.environ.get("UACP_PERPLEXITY_DAILY_LIMIT", "2")
+    raw = os.environ.get("UACP_PERPLEXITY_DAILY_LIMIT", "0")
     if not (raw.isascii() and raw.isdecimal() and len(raw) <= 6):
         raise ValueError("Invalid UACP_PERPLEXITY_DAILY_LIMIT. Paid request blocked.")
     limit = int(raw)
@@ -361,7 +361,7 @@ def perplexity_answer(
 ) -> PerplexityAnswer:
     """Request a web-search-enabled answer from the paid Perplexity Agent API.
 
-    Require explicit cost approval. Default two attempts per UTC day per data directory.
+    Require explicit cost approval. Disabled by default. An owner-set limit caps daily attempts.
     Do not retry automatically. The question is sent to Perplexity, which may store conversation state.
     Search is enabled but the provider decides whether to use it. Returns
     answer text, response ID, model, search sources and URL citations.

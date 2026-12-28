@@ -10,6 +10,8 @@ recorded 7 passes, 3 failures and 40 blocked assertions. P05-reviewer exceeded
 the response deadline and Authority shutdown was unconfirmed. PR #18's reader
 path was never reached. See the [handoff](PROJECT_HANDOFF.md).
 
+See the [original proposal](UACP_WINDOWS_ACCEPTANCE_PROPOSAL.md) and the [verification checklist](VERIFICATION.md).
+
 ## Earlier checkpoints
 
 [Run 51472473599](https://github.com/Alan-VZ/universal-agent-control-plane/actions/runs/51472473599)

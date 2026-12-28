@@ -35,9 +35,11 @@
 
 [Review limits and setup](docs/AGENT_COST_CONTROLS.md) apply to shared agent guidance.
 Use a shared spending ceiling and deadline. Batch CI and limit reviews to
-one initial pass and one verification. UACP caps its own paid Perplexity tool at
-two attempts per UTC day by default. Copilot and other provider billing require
+one initial pass and one verification. The default is **$0 beyond your existing subscription**.
+UACP disables its built-in paid Perplexity tool by default. Copilot and other provider billing require
 separate controls.
+
+[Verification checklist and original Windows plan](docs/VERIFICATION.md)
 
 ## Executive summary
 

@@ -1,6 +1,8 @@
 """Universal Agent Control Plane."""
 
 AGENT_INSTRUCTIONS = (
+    "Default $0 beyond the existing subscription. Stop before unverified charges. "
+    "Trace requirements to the original plan, tests and documentation. Preserve originals. "
     "Agree on scope, success and a stopping point. Share counts across agents and sessions. "
     "No paid calls, cloud agents or automated reviews without explicit, bounded approval. "
     "Batch one CI submission. At most one initial review and one fix-only follow-up. "

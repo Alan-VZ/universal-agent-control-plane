@@ -19,9 +19,22 @@ def test_shared_stop_rules():
     assert "report-only" in server.review_code("pass")
 
 
+def test_original_plan_and_active_verification_links():
+    import hashlib
+
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    plan = docs / "UACP_WINDOWS_ACCEPTANCE_PROPOSAL.md"
+    data = plan.read_bytes().replace(b"\r\n", b"\n")
+    fingerprint = hashlib.sha256(data).hexdigest()
+    record = (docs / "VERIFICATION.md").read_text(encoding="utf8")
+    assert fingerprint in record
+    assert plan.name in record
+    assert "VERIFICATION.md" in (docs / "PROJECT_HANDOFF.md").read_text(encoding="utf8")
+
+
 def test_paid_limit_is_atomic_and_persistent(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "DATA_DIR", tmp_path)
-    monkeypatch.delenv("UACP_PERPLEXITY_DAILY_LIMIT", raising=False)
+    monkeypatch.setenv("UACP_PERPLEXITY_DAILY_LIMIT", "2")
 
     def attempt(_):
         try:
@@ -34,6 +47,17 @@ def test_paid_limit_is_atomic_and_persistent(tmp_path, monkeypatch):
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert sum(pool.map(attempt, range(8))) == 2
     assert not attempt(9)
+
+
+def test_zero_overage_default(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "DATA_DIR", tmp_path)
+    monkeypatch.delenv("UACP_PERPLEXITY_DAILY_LIMIT", raising=False)
+    monkeypatch.setattr(server, "perplexity_agent_answer", lambda *a: pytest.fail("provider called"))
+    with pytest.raises(ValueError, match="disabled"):
+        server.perplexity_answer("test")
+    assert not list(tmp_path.iterdir())
+    assert "$0 beyond" in server.mcp.instructions
+    assert "$0 beyond" in server.effective_instructions("default")
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "unlimited", "", "1000000"])

@@ -133,7 +133,7 @@ startup or updates.
 ## UACP Perplexity Agent API
 
 Read [Agent cost controls](AGENT_COST_CONTROLS.md) before enabling this tool.
-The default is two attempts per UTC day per data directory. Set
+The built-in tool is disabled by default. Keep
 `UACP_PERPLEXITY_DAILY_LIMIT` to `0` to block this route. A separate hosted
 Perplexity MCP connection has its own billing and bypasses this counter.
 

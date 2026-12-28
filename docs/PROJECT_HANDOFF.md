@@ -13,6 +13,9 @@ Keep generated operations disabled and HTTP on localhost.
 
 ## Operator checks
 
+Start with the [verification record](VERIFICATION.md) and the original proposal.
+Keep overages at $0. Record Playpen and Windows deployment results separately.
+
 Before resuming, read [cost limits](AGENT_COST_CONTROLS.md). Verify both the
 installed server path and the shared instructions. The development source
 includes the [wheel lock check](UACP_WINDOWS_ACCEPTANCE.md#development-branch-safeguards),

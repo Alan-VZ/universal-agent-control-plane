@@ -2,10 +2,20 @@
 
 ## Bounded work and cost control
 
-- For every change, search all documentation for affected claims, examples and
-  cross-references. Update every affected document, validate the examples and
-  links, and include documentation in the same publication as the code. Verify
-  the pushed revision before reporting completion. Preserve historical records.
+- Default budget is $0 beyond the existing subscription across all agents.
+  Use local tools or verified included capacity. Stop before any uncertain
+  overage, automatic review, runner charge or separately billed API request.
+  A token count or a time limit alone cannot guarantee zero additional cost.
+- Before editing, locate the controlling plan and record its path and revision.
+  Map each requirement to a check. Flag missing plans or deviations to the owner.
+  Keep originals and record superseding decisions. Never silently drop a plan.
+- For every change, inspect README, changelog, security policy, setup, diagrams,
+  commands, configuration, tool schemas, registry instructions, runbooks and
+  handoff. Search for old names, versions, paths and defaults. Record changed
+  files and why each remaining category is unaffected. Check links, examples
+  and behavior against the candidate. Report untested claims explicitly.
+- Publish code and documentation together. Verify remote commit and document
+  hashes. Distinguish local, pushed, merged, installed and tested revisions.
 - Before working, define one outcome, a success check and a stopping point.
   Record the task owner, attempts, reviews and spending allowance in the handoff.
   All agents and sessions share these counts. Check prior work before resuming.

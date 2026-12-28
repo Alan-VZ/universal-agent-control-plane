@@ -24,27 +24,23 @@ counts. Only the owner may extend the allowance. Never retry paid calls automati
 
 ## Budget before retries
 
-Choose a hard spending limit in the provider account where available. Record the
-task ID, owner, start and deadline in UTC, currency or credit unit, approved
-total, amount spent and outstanding reservations. Include independent reviewers.
-Their judgment is useful. Give each reviewer a separate question and a share
-of the same allowance. Never let an automated review trigger another review.
+**The shared extra-spending allowance is $0.** Existing monthly fees are the
+ceiling. Verify that remaining included credits cover the action and automatic
+follow-ups, or use local processing. If overages are possible and you cannot
+verify a hard block, stop before dispatch. Do not authorize a paid fallback.
 
-Use the provider's billable total when available. Otherwise price input,
-cached input, output and any separately billed tokens at their respective
-rates. Include tool fees, minimum charges and other billable services.
-Do not double-count usage already included in a reported total.
+| Example task | Additional amount allowed |
+| --- | ---: |
+| Implementation using included capacity | $0 |
+| Independent review using a local model | $0 |
+| Local Playpen and MCP tests | $0 |
+| All agents combined | **$0** |
 
-For example, with a hypothetical $2 allowance, $1.20 spent and $0.40 reserved
-for a second reviewer, only $0.40 is free. A call with a $0.50 maximum must
-stop before dispatch. If the price or maximum is unknown, pause paid activity.
-A raw token count cannot be compared across providers without pricing.
-
-The host must reserve funds before dispatch and reconcile actual usage
-afterwards. These are operating instructions. UACP does not receive a live
-Copilot invoice, enforce a host timer or maintain a shared dollar ledger.
-For a local model, use elapsed time or a token ceiling to limit resource use.
-Never assume a local model makes a connected cloud tool free.
+Log UTC start and deadline, provider, remaining included credits or tokens when
+visible, and any unknowns. Token prices and tool fees vary. A token counter
+does not establish zero cost. No live Copilot billing feed is available to UACP.
+Check automatic reviews, hosted runners and separately metered API tools before
+publishing. A provider alert alone does not enforce the ceiling.
 
 ## Example handoff
 
@@ -77,7 +73,7 @@ Set the following in the UACP server environment to disable paid Perplexity call
 }
 ```
 
-Omitting the variable allows two attempts per UTC day. An owner can set one to
+Omitting the variable blocks all attempts. An owner can set one to
 six decimal digits. Zero blocks calls. Invalid values or inaccessible counter
 storage block dispatch. Restart the server after changing settings. Use the
 same limit and persistent UACP_DATA_DIR for every process sharing the allowance.
