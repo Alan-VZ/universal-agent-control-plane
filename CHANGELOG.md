@@ -2,6 +2,8 @@
 
 ## Development planning (unreleased)
 
+Move detailed setup and architecture notes into the [technical guide](GUIDE.md).
+
 Specify search, security checks and efficiency comparisons for future shared tools.
 
 Lead the README with benefits and quick links. Record SQLite tool reuse as planned work.

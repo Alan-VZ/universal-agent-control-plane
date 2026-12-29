@@ -28,7 +28,7 @@ error, excluding sensitive data.
 | Missing tools | Compare the hosted version with the [tool reference](MCP_TOOLS.md). A local commit does not update Glama. |
 
 If the host provides neither a registry nor a writable location, use the
-[local setup](../README.md#optional-environment-variables) and report the
+[local setup](../GUIDE.md#optional-environment-variables) and report the
 packaging issue. A path on your laptop cannot upload files into the sandbox.
 
 During the Local Beta 1 review, the backend was initially unavailable. Reconnecting once worked.
