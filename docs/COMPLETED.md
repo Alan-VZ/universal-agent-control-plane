@@ -26,3 +26,4 @@ Local verification does not imply publication or native deployment approval.
 - [x] **DOC01** Put the README overview first and record SQLite tool reuse requirements.
 - [x] **DOC02** Define search, comparison, isolation and adoption criteria for shared tools.
 - [x] **DOC03** Shorten the README and link the detailed guide.
+- [x] **DOC04** Map shared discovery, tool evaluation and approval decisions to the existing design.

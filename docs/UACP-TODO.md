@@ -164,6 +164,20 @@ Reuse the passing alternative and confirm a second agent finds it without anothe
 
 **First demonstration.** Two agents share one development profile. Show two live sessions and one active profile. Flag overlapping planned edits, then expire one heartbeat. The remaining session stays active, the abandoned work is flagged and the briefing identifies what needs attention.
 
+### Shared discovery and decisions
+
+[Design and decision table](UACP_UMBILICAL.md#shared-discovery-and-decisions).
+Implement TC20 and TC21 before automated acquisition. Use TC22 and TC23
+before routing. Keep TC16 through TC19 for evaluating and adopting new tools.
+
+- [ ] **TC20** Extend 12 through 14 with registry/hooks and registry/tools. Verify manifest compatibility, invalid path rejection and identical session hook behavior without double execution.
+- [ ] **TC21** Extend 01 and 05 through 10 with human registration and capability handshake. Compare two hosts against one approved catalog, recording unsupported or unavailable entries and version drift.
+- [ ] **TC22** Extend TC11 and 20 with direct sharing, delegation and host-only status. Test provider disconnect, independent routes and safe retirement with active consumers.
+- [ ] **TC23** Extend TC12, 19 and G10 with trusted grant checks and a pending queue. Test expiry, revocation, concurrent last use, cross-project denial, independent progress and exactly-once resume.
+- [ ] **TC24** Extend TC18 with reviewed web search benchmarks. Verify that a fast but inaccurate provider loses and an unauthorized fallback receives no query.
+- [ ] **TC25** Extend 16 and 17 with scoped SQLite content and tag search. Test limits, namespace access and optional pattern matching costs.
+- [ ] **TC26** Extend 16 and 17 with audited soft deletion, restore and human review for bulk or permanent deletion. Test retention and recovery.
+
 ## Working rules for this backlog
 
 - Keep changes small and independently reviewable. Track the implementing PR and verification evidence beside each completed checkbox.

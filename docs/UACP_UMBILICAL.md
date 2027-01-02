@@ -66,6 +66,66 @@ The worker protocol, recovery and conformance sections below define future
 requirements. Native service deployment, restricted Windows launch and complete
 independent CLI/MCP lifecycle acceptance remain pending.
 
+## Shared discovery and decisions
+
+**Later enhancement.** [Traffic Controller tasks TC20 through TC26](UACP-TODO.md#shared-discovery-and-decisions)
+extend this contract. No new permission is active.
+
+### One place to look
+
+Today [manifest.yaml](../registry/manifest.yaml) selects instructions, prompts,
+skills and hook handler references. Keep it as the index. Add two directories
+beside the existing three under `registry/`.
+
+- `hooks/` holds vetted event definitions and references to trusted handlers.
+  Preserve existing session filters, event mappings and handler behavior.
+- `tools/` holds reviewed descriptors for providers, versions, schemas,
+  permissions and tests. Keep executables and credentials outside the catalog.
+
+Serve the same index over MCP. Hosts need no direct filesystem access. Never
+execute a file merely because it appears there. Validate paths, versions and
+manifest references before publishing a revision. Keep the last valid revision.
+
+After human registration, participating hosts report available native tools.
+SQLite tracks provider, consumers, session, version, health and last contact.
+Record unknown coverage when a host cannot report. Share approved capabilities
+through a connector, authorized delegation or a separately approved installation.
+Mark restricted tools host-only. On disconnect, expire that route, retain history
+and keep independent routes available. Check consumers before retiring a tool.
+
+### Who evaluates search tools
+
+The controller runs a repeatable comparison on public examples with known
+answers. An independent reviewer checks relevance, source quality and evidence.
+A human approves providers and data boundaries. Filter by permission, security,
+availability and budget first. Rank eligible providers by verified answer quality,
+then cost per success and latency. Save the test set version, measurements,
+coverage and reasons in SQLite. Unknown cost cannot satisfy a $0 extra limit.
+Recheck changed versions. Never send private queries to a fallback automatically.
+
+### Decisions without stopping the queue
+
+Authenticate through the host or trusted service. The protected policy table
+records what that identity may do. Store no credentials in the shared registry
+or agent-writable state. Apply the same defaults across agents. Match verified
+identity, project, resource, action, tool version, data scope, cost, expiry and
+remaining uses. Recheck at execution and consume limited grants atomically.
+
+| Example request | Proposed decision |
+| --- | --- |
+| Read approved project guidance | Allow within a valid grant |
+| Search public sources with an approved provider | Allow within scope and verified budget |
+| Register a host or publish a changed tool | Request human review for the exact target |
+| Access another project without a grant or exceed budget | Deny |
+| Execute a disabled generated component | Deny even with a grant |
+
+Explicit denials win. Unknown identity or missing policy blocks execution.
+Existing host prompts, provider sign-in and lifecycle restrictions still apply.
+Group identical requests for review. Park only the affected operation and its
+dependents. Continue independent authorized work within the plan. On resume,
+check freshness, revocation and prior results to prevent duplicate effects.
+Log decisions and outcomes. A shared listing never conveys credentials.
+
 ## Authority Model
 
 The contract recognizes separate roles:

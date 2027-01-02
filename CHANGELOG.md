@@ -2,6 +2,8 @@
 
 ## Development planning (unreleased)
 
+Document proposed shared discovery and approval rules. Runtime behavior is unchanged.
+
 Move detailed setup and architecture notes into the [technical guide](GUIDE.md).
 
 Specify search, security checks and efficiency comparisons for future shared tools.

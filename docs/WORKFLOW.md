@@ -40,6 +40,14 @@ does not. No separate owner selection is needed within this allowance.
 | 2026-12-28 | Q1 | Operator | active | Quick win under A1: restore full-size map link | Verify SVG opens |
 ```
 
+## Keep the design current
+
+Check the plan, backlog and relevant design before editing. Reuse existing IDs.
+Record new ideas in To-do or a clearly marked future design section and link
+related items. Log decisions, rejected alternatives and failures under the
+current ID. A pending permission blocks dependent actions. Continue only
+independent authorized checks within the current task. Recheck before resuming.
+
 ## Record as you go
 
 Append to the plan immediately at each meaningful result, failure, blocker,
