@@ -169,3 +169,4 @@ States: open, active, progress, failed, blocked, done. A failed task stays open.
 | 2027-01-01 | S05 | Codex | done | Fetched main ba01577, ancestor of 0f8b1e9. No PR or review threads for this branch. 36 files including 2 source and 4 tests. | Recheck diff at S06 |
 | 2027-01-01 | S04 | Codex | blocked | No verified provider billing cutoff or automatic review settings | Verify without a billed request |
 | 2027-01-01 | S03 | Codex | blocked | No fresh session evidence. Workspace registration alone is insufficient | Check new chat references and MCP status without paid actions |
+| 2027-01-01 | S03 | Codex | blocked | Primary registry startup logged at 20:15 local. Later process check found Black only in project venv. Copilot user entry points to separate older source, registry and state without system_version. | Confirm active entry and startup hash in VS Code before any migration. Verify instruction references separately. |

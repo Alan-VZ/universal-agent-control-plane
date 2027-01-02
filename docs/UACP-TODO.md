@@ -185,6 +185,9 @@ before routing. Keep TC16 through TC19 for evaluating and adopting new tools.
 - [ ] **TC30** Extend 05, 08 and TC21 to distinguish host, integration, verified caller, agent, session and model. Test two agents in one host and a model switch without a budget reset.
 - [ ] **TC31** Extend TC22 and TC29 with persistent discovery at zero usage. Verify disconnect and reconnect without uninstalling or deleting anything. Keep obsolete versions searchable and unsafe ones disabled.
 
+- [ ] **TC32** Extend 11 and S03 with a visible startup identifier for package, source revision and registry revision. Distinguish installed, configured and running copies. Test two registrations, including an older server without system_version. Keep user paths and secrets private.
+- [ ] **TC33** Reconcile VS Code and Copilot registrations with owner approval. Protect both data stores, compare Firecrawl OAuth and input configuration, check Perplexity environment references and verify each connection without paid calls.
+
 ## Working rules for this backlog
 
 - Keep changes small and independently reviewable. Track the implementing PR and verification evidence beside each completed checkbox.
