@@ -16,6 +16,11 @@ def test_shared_stop_rules():
     rules = (repo / "AGENTS.md").read_text(encoding="utf8")
     section = rules.split("## Bounded work and cost control")[1].split("See [Agent cost")[0]
     assert section.strip() in server.effective_instructions("default")
+    copilot = (repo / ".github/copilot-instructions.md").read_text(encoding="utf8")
+    for policy in (section, copilot):
+        assert "verified free or subscription-included capacity" in policy
+        assert "Resume only after verifying renewed capacity" in policy
+        assert "Never auto-purchase" in policy
     assert "report-only" in server.review_code("pass")
 
 

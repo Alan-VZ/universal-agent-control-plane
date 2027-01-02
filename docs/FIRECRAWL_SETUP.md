@@ -6,6 +6,13 @@ Firecrawl is an external web-data service connected through MCP. UACP remains
 independent of it. Each host owns its connection and credentials; configuring a
 host does not make every UACP tool call pass through that host.
 
+## Direct UACP status
+
+**Not installed.** [FC01 through FC03](DEVELOPMENT_PLAN.md) require a verified
+server-side key, covered quota, a direct tool and a successful included VS Code
+search. External OAuth and library discovery do not meet this test.
+Keep keys outside Git. Follow the [shared spending rule](AGENT_COST_CONTROLS.md#prime-directive).
+
 ## Choose one connection
 
 The workspace does not install Firecrawl. For [optional stdio](external-mcp-servers.md#firecrawl-mcp)

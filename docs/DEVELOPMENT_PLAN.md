@@ -181,3 +181,5 @@ States: open, active, progress, failed, blocked, done. A failed task stays open.
 | 2027-01-01 | FC01 | Codex | blocked | No FIRECRAWL_API_KEY in user, machine or process environment. External OAuth separate. | Verify credentials and provider cap |
 | 2027-01-01 | FC02 | Codex | open | Owner prioritizes direct UACP integration | Wait for FC01 |
 | 2027-01-01 | FC03 | Codex | open | Requires successful end-to-end evidence | Wait for FC02 |
+| 2027-01-01 | S04 | Codex | progress | 25 local plan and cost tests passed. Shared and Copilot instructions require verified coverage before resuming. FC01-FC03 prioritized. | Preserve the two unrelated VS Code edits |
+| 2027-01-01 | S04 | Codex | blocked | No provider-side evidence of a hard billing cutoff or automatic review settings. Local policy checks cannot establish either. | Next operator verifies both with redacted evidence before closing S04 |

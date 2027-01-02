@@ -2,6 +2,8 @@
 
 ## Development planning (unreleased)
 
+Record VS Code verification, clarify the shared included-use limit and prioritize direct Firecrawl verification.
+
 Clarify the difference between promotional Perplexity API credits and purchased funds.
 
 Keep only UACP in the VS Code workspace configuration. External MCP providers

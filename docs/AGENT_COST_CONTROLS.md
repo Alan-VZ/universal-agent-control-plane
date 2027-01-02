@@ -2,6 +2,16 @@
 
 [UACP home](../README.md) · [Shared instructions](../registry/instructions/global.md) · [Tool reference](MCP_TOOLS.md)
 
+## Prime directive
+
+Use authorized tools while verified free or subscription-included capacity covers
+the whole action. Stop that service before overage or when coverage is unknown.
+Keep independent covered work moving. Resume only after a fresh provider check
+confirms usable capacity and you verify the task is still authorized. A reset date alone
+is insufficient. Never buy credits, enable top-ups or retry to test the balance.
+This covers every provider, agent, fallback, background job and review.
+Instructions alone cannot enforce provider billing. Verify the hard stop.
+
 ## Before starting
 
 Assign one owner to the task. Write down the desired outcome, how to check it,

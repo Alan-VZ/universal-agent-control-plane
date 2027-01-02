@@ -2,6 +2,10 @@
 
 ## Bounded work and cost control
 
+- Use verified free or subscription-included capacity for authorized work.
+  Stop the affected tool before an overage or when coverage is uncertain.
+  Resume only after verifying renewed capacity and current task authorization.
+  Never auto-purchase, top up, switch to a paid fallback or retry to probe quota.
 - Default budget is $0 beyond the existing subscription across all agents.
   Use local tools or verified included capacity. Stop before any uncertain
   overage, automatic review, runner charge or separately billed API request.
