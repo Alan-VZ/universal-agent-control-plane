@@ -2,6 +2,9 @@
 
 ## Development planning (unreleased)
 
+Keep only UACP in the VS Code workspace configuration. External MCP providers
+are optional user integrations. Remove interactive API key prompts.
+
 Number the safeguards and consolidation scope. Clarify host identity and persistent tool inventory.
 
 Add Copilot restart instructions and document planned automatic tool admission,

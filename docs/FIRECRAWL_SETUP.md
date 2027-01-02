@@ -8,8 +8,8 @@ host does not make every UACP tool call pass through that host.
 
 ## Choose one connection
 
-The repository keeps the [VS Code stdio setup](external-mcp-servers.md#firecrawl-mcp).
-For an interactive client supporting hosted OAuth, an alternative is
+The workspace does not install Firecrawl. For [optional stdio](external-mcp-servers.md#firecrawl-mcp)
+use a compatible client. For hosted OAuth use
 `https://mcp.firecrawl.dev/v2/mcp-oauth`. Keep credentials in the host's
 credential store. Avoid duplicate server registrations. Configure each host
 separately and confirm it can list tools before using remote data.

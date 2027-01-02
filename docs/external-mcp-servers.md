@@ -2,18 +2,10 @@
 
 <a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
 
-The workspace configuration in [`.vscode/mcp.json`](../.vscode/mcp.json) adds five
-official external Model Context Protocol (MCP) servers alongside the local Universal
-Agent Control Plane server:
-
-- Perplexity MCP
-- Playwright MCP
-- Firecrawl MCP
-- Higgsfield MCP
-- Chrome DevTools MCP
-
-This guide documents the checked-in configuration, setup, credentials, expected behavior,
-security boundaries, verification, and common failure modes.
+The [workspace configuration](../.vscode/mcp.json) registers UACP only.
+The servers below are optional examples. Avoid duplicate registrations across
+workspace and user settings. Copilot may reject interactive input placeholders.
+Use host-supported credential storage. No optional server is needed to start UACP.
 
 ## Configuration summary
 
@@ -50,15 +42,9 @@ You can leave any server stopped when it is not needed.
 
 ## Credential handling
 
-The configuration does not contain credentials. It defines two password-style VS Code
-inputs:
-
-- `${input:perplexity-api-key}`
-- `${input:firecrawl-api-key}`
-
-The first time one of those servers starts, VS Code asks for the corresponding value and
-stores it in VS Code secret storage. The entered value is not written into
-`.vscode/mcp.json`.
+UACP reads PERPLEXITY_API_KEY from its environment when explicitly enabled.
+Firecrawl is external. Prefer its [OAuth setup](FIRECRAWL_SETUP.md) where supported.
+Input placeholders below apply only to clients with interactive input support.
 
 Do not:
 
@@ -67,9 +53,7 @@ Do not:
 - share VS Code secret storage or a profile that contains production credentials
 - approve OAuth access for an unexpected Higgsfield account
 
-To rotate a key, revoke it at the provider, open `.vscode/mcp.json` in VS Code, hover over
-the corresponding `${input:...}` reference, and use the input action to edit or clear its
-stored value. Start the server again so VS Code prompts for a replacement after a clear.
+Rotate a key through its provider and update the corresponding host secret.
 
 ## Starting and managing servers
 
@@ -78,16 +62,12 @@ stored value. Start the server again so VS Code prompts for a replacement after 
 3. Run **MCP: List Servers**.
 4. Select a server and choose **Start Server**.
 5. Accept the workspace trust prompt only after reviewing `.vscode/mcp.json`.
-6. For Perplexity or Firecrawl, enter the requested API key.
-7. For Higgsfield, complete the browser-based OAuth flow.
-8. Review and approve individual tool calls according to the data and side effects
+6. Authenticate optional providers separately only if needed.
+7. Review and approve individual tool calls according to the data and side effects
    involved.
 
 The npm-backed servers are downloaded into the normal npm cache by `npx` on first use.
-That first start can take longer than later starts. The checked-in configuration follows
-each provider's recommended package invocation. `@latest` tracks upstream releases; for a
-strictly reproducible environment, replace it with a reviewed exact package version and
-update the version deliberately.
+For reproducible setup, pin each optional package to a reviewed version.
 
 ## Perplexity MCP
 

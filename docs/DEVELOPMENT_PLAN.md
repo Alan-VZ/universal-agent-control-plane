@@ -4,7 +4,7 @@
 scope, order and status. The [enhancement backlog](UACP-TODO.md) normally waits for
 release except for [quick wins](WORKFLOW.md#quick-wins). A task here never authorizes spend or deployment.
 
-**Current task: S03** — Alan and Codex. Verify live VS Code instruction loading.
+**Current task: S03** — Alan and Codex. Get UACP running correctly in VS Code.
 [Completed work](COMPLETED.md) · [Mandatory workflow](WORKFLOW.md)
 
 [Later enhancements and dependencies](UACP-TODO.md#shared-discovery-and-decisions) follow the [integration design](UACP_UMBILICAL.md#shared-discovery-and-decisions).
@@ -13,8 +13,8 @@ release except for [quick wins](WORKFLOW.md#quick-wins). A task here never autho
 
 Alan owns scope. Codex implements locally. Independent reviewer pending.
 Follow the numbered lines in order. S05 is read-only and can proceed while
-host evidence is pending. Stop before any unverified cost. No native dispatch,
-installed client changes, feature work or folder removal. Return to PLAN01
+host evidence is pending. Stop before any unverified cost. Only S03 is in scope now. Limit configuration changes to approved MCP entries.
+No native dispatch, paid calls, feature work or folder removal. Return to PLAN01
 after consolidation. See [checked lines](COMPLETED.md#safeguards-and-consolidation).
 
 - [ ] **S03** Verify the active VS Code profile loads the instructions and UACP tools after restart. Record host evidence.
@@ -170,3 +170,6 @@ States: open, active, progress, failed, blocked, done. A failed task stays open.
 | 2027-01-01 | S04 | Codex | blocked | No verified provider billing cutoff or automatic review settings | Verify without a billed request |
 | 2027-01-01 | S03 | Codex | blocked | No fresh session evidence. Workspace registration alone is insufficient | Check new chat references and MCP status without paid actions |
 | 2027-01-01 | S03 | Codex | blocked | Primary registry startup logged at 20:15 local. Later process check found Black only in project venv. Copilot user entry points to separate older source, registry and state without system_version. | Confirm active entry and startup hash in VS Code before any migration. Verify instruction references separately. |
+| 2027-01-01 | S03 | Codex | progress | Owner narrowed scope to VS Code setup. Both workspace prompts unsupported. Perplexity SDK and key present, Firecrawl external only. | Preserve existing edits, reconcile registration and verify stdio handshake |
+| 2027-01-01 | S03 | Codex | progress | Workspace UACP only. Direct stdio verified 0.2.0b1, 26 tools, server digest, healthy databases, registry and cost instructions. | Verify active Copilot session separately |
+| 2027-01-01 | S03 | Codex | blocked | VS Code Output 20:36 reports session runtime must exist before MCP starts. No paid message sent. | Verify inside an included Copilot session before closing S03 |

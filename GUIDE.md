@@ -543,21 +543,10 @@ Neither setup requires exposing UACP over HTTP.
 
 ## Workspace MCP configuration
 
-The included `.vscode/mcp.json` starts the local UACP server and configures five
-official third-party MCP integrations:
-
-| Server | Transport | Authentication | Primary use |
-| --- | --- | --- | --- |
-| Universal Agent Control Plane | Local stdio | None | Shared registry, skills, prompts, hooks, and state |
-| Perplexity | Hosted HTTP | Perplexity API key, stored by VS Code | Search, research, and reasoning |
-| Playwright | Local stdio via `npx` | None | Accessibility-tree browser automation |
-| Firecrawl | Local stdio via `npx` | Firecrawl API key, stored by VS Code | Search, scrape, crawl, and structured web extraction |
-| Higgsfield | Hosted HTTP | Browser-based OAuth | Image, video, character, and audio generation |
-| Chrome DevTools | Local stdio via `npx` | None | Browser debugging, network inspection, and performance analysis |
-
-See the [external MCP server setup and operations guide](docs/external-mcp-servers.md)
-for prerequisites, credential setup, first-run behavior, verification prompts, security
-and billing considerations, troubleshooting, and optional configurations.
+The workspace starts UACP over local stdio. The five external integrations
+shown in the architecture are optional examples. See [external servers](docs/external-mcp-servers.md).
+UACP provides `perplexity_answer` separately from Perplexity MCP. Firecrawl
+requires its own connection.
 
 Install this project first so the local UACP entry can start:
 
@@ -616,10 +605,10 @@ Then open **MCP: List Servers** in VS Code and start
 }
 ```
 
-For the complete checked-in configuration, including secure VS Code input variables for
-Perplexity and Firecrawl, inspect [`.vscode/mcp.json`](.vscode/mcp.json). API keys are
-prompted for by VS Code and stored in its secret storage; they are not committed to this
-repository. Higgsfield opens its OAuth authorization flow when first connected.
+Review [the workspace entry](.vscode/mcp.json). Start only one UACP instance.
+Check `system_version` against the local server file hash before using state.
+If Copilot reports that its session runtime has not been created, verify the
+session budget before sending a message. A Running label alone is insufficient.
 
 The server uses `stdio` by default and exposes:
 
