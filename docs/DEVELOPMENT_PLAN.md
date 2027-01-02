@@ -4,7 +4,7 @@
 scope, order and status. The [enhancement backlog](UACP-TODO.md) normally waits for
 release except for [quick wins](WORKFLOW.md#quick-wins). A task here never authorizes spend or deployment.
 
-**Current task: S01** — Alan and Codex. Record the agreed terminology and retention policy.
+**Current task: S03** — Alan and Codex. Verify live VS Code instruction loading.
 [Completed work](COMPLETED.md) · [Mandatory workflow](WORKFLOW.md)
 
 [Later enhancements and dependencies](UACP-TODO.md#shared-discovery-and-decisions) follow the [integration design](UACP_UMBILICAL.md#shared-discovery-and-decisions).
@@ -15,13 +15,10 @@ Alan owns scope. Codex implements locally. Independent reviewer pending.
 Follow the numbered lines in order. S05 is read-only and can proceed while
 host evidence is pending. Stop before any unverified cost. No native dispatch,
 installed client changes, feature work or folder removal. Return to PLAN01
-after consolidation. See [checked lines](COMPLETED.md).
+after consolidation. See [checked lines](COMPLETED.md#safeguards-and-consolidation).
 
-- [ ] **S01** Record the host, agent, model and session distinctions and the inventory retention rule.
-- [ ] **S02** Verify local VS Code registration, repository instructions and cost tests without paid calls.
 - [ ] **S03** Verify the active VS Code profile loads the instructions and UACP tools after restart. Record host evidence.
 - [ ] **S04** Verify the provider blocks extra spending and automatic paid review. Record evidence without secrets.
-- [ ] **S05** Compare the safeguards branch with current GitHub main. Inventory changed files and outstanding review findings.
 - [ ] **S06** Obtain independent review of the exact proposed revision, including source pin, documentation and rollback.
 - [ ] **S07** Run authorized ordinary CI on the reviewed revision and record the SHA and results.
 - [ ] **S08** Merge the verified revision into main within owner approval. Record merge SHA and check results.
@@ -164,3 +161,11 @@ States: open, active, progress, failed, blocked, done. A failed task stays open.
 | 2027-01-01 | S07 | Codex | open | Owner requested numbered scope and evidence | Run authorized ordinary CI on the reviewed revision and record the SHA and results. |
 | 2027-01-01 | S08 | Codex | open | Owner requested numbered scope and evidence | Merge the verified revision into main within owner approval. Record merge SHA and check results. |
 | 2027-01-01 | S09 | Codex | open | Owner requested numbered scope and evidence | Sync the primary checkout to main and verify a clean tree, matching GitHub SHA and working connections. |
+| 2027-01-01 | S01 | Codex | open | Integration contract updated for session and inventory semantics | Verify links and scope |
+| 2027-01-01 | S02 | Codex | open | Checking local registration and stop rules | Run offline tests |
+| 2027-01-01 | S02 | Codex | active | Local checks selected without external provider calls | Check configuration and test rules |
+| 2027-01-01 | S01 | Codex | done | Self-checked Umbilical definitions and retention rules, TC30 and TC31 remain future work | Review at implementation |
+| 2027-01-01 | S02 | Codex | done | Workspace interpreter exists and targets UACP. Copilot instructions present. 25 local plan and cost tests passed. | Verify live host separately |
+| 2027-01-01 | S05 | Codex | done | Fetched main ba01577, ancestor of 0f8b1e9. No PR or review threads for this branch. 36 files including 2 source and 4 tests. | Recheck diff at S06 |
+| 2027-01-01 | S04 | Codex | blocked | No verified provider billing cutoff or automatic review settings | Verify without a billed request |
+| 2027-01-01 | S03 | Codex | blocked | No fresh session evidence. Workspace registration alone is insufficient | Check new chat references and MCP status without paid actions |

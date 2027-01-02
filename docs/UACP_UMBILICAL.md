@@ -71,6 +71,21 @@ independent CLI/MCP lifecycle acceptance remain pending.
 **Later enhancement.** [Traffic Controller tasks TC20 through TC26](UACP-TODO.md#shared-discovery-and-decisions)
 extend this contract. No new permission is active.
 
+### What connects
+
+- A host such as VS Code or Playpen provides the working environment.
+  GitHub Copilot can run an agent in VS Code. Playpen is a testing and learning application.
+- An agent acts on a task. Codex is one example. Record its host separately
+  from the authenticated operator and the model selected for each action.
+- LM Studio and Ollama run models. LM Studio can also host an MCP client.
+  A model alone has no UACP connection or permissions.
+- A session is one connection or run. A model switch does not create a new
+  identity, renew a budget or grant access. Record unknown fields as unknown.
+
+Apply the same permissions to every vetted caller under the same project,
+operation and data boundaries. Vet the integration and identity. A model
+name or a tool listing is never proof of permission.
+
 ### One place to look
 
 Today [manifest.yaml](../registry/manifest.yaml) selects instructions, prompts,
@@ -91,7 +106,12 @@ SQLite tracks provider, consumers, session, version, health and last contact.
 Record unknown coverage when a host cannot report. Share approved capabilities
 through a connector, authorized delegation or a separately approved installation.
 Mark restricted tools host-only. On disconnect, expire that route, retain history
-and keep independent routes available. Check consumers before retiring a tool.
+and keep independent routes available. Closing a host, losing connectivity
+or missing heartbeats changes availability only. Reconnect after verifying
+the provider. Do not uninstall tools, remove entries or revoke registrations
+on disconnect. Show idle tools in discovery even at zero uses. Keep superseded
+versions searchable with compatibility and safety warnings. Block revoked or
+unsafe versions from execution. Inventory maintenance is separate future work.
 
 ### Who evaluates search tools
 
@@ -140,9 +160,9 @@ remaining uses. Recheck at execution and consume limited grants atomically.
 
 Give all vetted agents equal rights for the same scope and operation. Bind
 each action to its real identity for audit. Never share credentials. Unlinking
-a provider removes a route. Retiring a tool hides it reversibly. Purging the last
-shared copy, data or recovery history requires a dependency check, cleared
-retention obligations and explicit owner approval. Disconnect never implies purge.
+a provider removes a route. Never delete shared tools, records or history as ordinary cleanup.
+Only an explicit owner request can initiate exceptional removal after
+dependency and retention checks. Disposable test copies are separate.
 
 Explicit denials win. Unknown identity or missing policy blocks execution.
 Existing host prompts, provider sign-in and lifecycle restrictions still apply.

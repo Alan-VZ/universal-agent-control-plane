@@ -2,6 +2,8 @@
 
 ## Development planning (unreleased)
 
+Number the safeguards and consolidation scope. Clarify host identity and persistent tool inventory.
+
 Add Copilot restart instructions and document planned automatic tool admission,
 equal access and safe retirement. Runtime gates remain unchanged.
 

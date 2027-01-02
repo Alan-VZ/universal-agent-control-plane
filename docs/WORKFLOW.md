@@ -19,6 +19,14 @@ writer. A saved commit is not a push, a merge, an installation or a release.
    If nothing remains, use **Current task: NONE**. Never erase a completion.
    Open a new linked regression ID if a previously passing check fails.
 
+## Numbered scope before work
+
+Give every work item a permanent line ID, checkbox and observable result.
+Include small opportunistic improvements before starting them. Never reuse
+or renumber IDs. Keep failures and blocked lines open. Move verified lines
+to Completed with the same ID and checked box. Record evidence and remaining
+limits in Activity. Distinguish local, pushed, merged and live verification.
+
 ## Quick wins
 
 While working in an area, finish a useful loose end if it fits the existing

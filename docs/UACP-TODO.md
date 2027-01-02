@@ -182,6 +182,9 @@ before routing. Keep TC16 through TC19 for evaluating and adopting new tools.
 - [ ] **TC28** Map each tool class to isolation, scanning and behavioral tests. Test missing coverage, quarantine, rejection by digest and rollback. Never expose unverified code or send private data to remote tests.
 - [ ] **TC29** Test disconnect, reversible retirement and final purge separately. Block purge with live dependencies, retained evidence or missing owner approval.
 
+- [ ] **TC30** Extend 05, 08 and TC21 to distinguish host, integration, verified caller, agent, session and model. Test two agents in one host and a model switch without a budget reset.
+- [ ] **TC31** Extend TC22 and TC29 with persistent discovery at zero usage. Verify disconnect and reconnect without uninstalling or deleting anything. Keep obsolete versions searchable and unsafe ones disabled.
+
 ## Working rules for this backlog
 
 - Keep changes small and independently reviewable. Track the implementing PR and verification evidence beside each completed checkbox.
