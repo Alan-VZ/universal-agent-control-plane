@@ -4,7 +4,7 @@
 scope, order and status. The [enhancement backlog](UACP-TODO.md) normally waits for
 release except for [quick wins](WORKFLOW.md#quick-wins). A task here never authorizes spend or deployment.
 
-**Current task: PLAN01** — Alan and Codex. Confirm original scope and reviewer before implementation.
+**Current task: DOC04** — Alan and Codex. Compare design and backlog.
 [Completed work](COMPLETED.md) · [Mandatory workflow](WORKFLOW.md)
 
 ## Basis and decision rights
@@ -54,6 +54,7 @@ PLAN01  Confirm original scope with Alan
 Only unfinished tasks live here. [Completed work](COMPLETED.md) preserves the original criteria.
 A local pass cannot qualify a desktop client or Windows service.
 
+- [ ] **DOC04** Map shared discovery, tool evaluation and approval decisions to the existing design.
 - [ ] **PLAN01** Confirm or amend this reconstruction. Record owner, reviewer, date and any missing requirements.
 - [ ] **P4B** Demonstrate the original installed VS Code and Claude Code contracts. Capture host versions, revision and results separately. Playpen alone cannot close this.
 - [ ] **P5A** Install the wheel and registry outside the source checkout. Verify a reproducible launcher and publish the approved package. A wheel build alone is partial.
@@ -124,3 +125,5 @@ States: open, active, progress, failed, blocked, done. A failed task stays open.
 | 2026-12-29 | DOC03 | Codex | active | Quick win under PLAN01: Alan wants a short README with linked detail | Check links and diagrams locally at $0 extra |
 | 2026-12-29 | DOC03 | Codex | done | 19 focused tests passed. Checked local links and anchors in README, guide and Inspector notes. | Check public rendering after integration |
 | 2026-12-29 | PLAN01 | Codex | blocked | Original scope decision still pending | Confirm scope and independent reviewer |
+| 2027-01-01 | PLAN01 | Codex | blocked | Original scope and reviewer still pending | Return after design comparison |
+| 2027-01-01 | DOC04 | Codex | active | Quick win under PLAN01: record shared discovery and approvals without enabling features | Check links, design coverage and plan rules locally at $0 extra |
