@@ -188,6 +188,8 @@ before routing. Keep TC16 through TC19 for evaluating and adopting new tools.
 - [ ] **TC32** Extend 11 and S03 with a visible startup identifier for package, source revision and registry revision. Distinguish installed, configured and running copies. Test two registrations, including an older server without system_version. Keep user paths and secrets private.
 - [ ] **TC33** Reconcile VS Code and Copilot registrations with owner approval. Protect both data stores, compare Firecrawl OAuth and input configuration, check Perplexity environment references and verify each connection without paid calls.
 
+- [ ] **TC34** Extend G10 to account for verified Perplexity promotional API credit separately from purchased funds. Require a provider-enforced no-overage boundary, reserve worst-case usage and block expired, insufficient or unknown coverage. Test without paid requests.
+
 ## Working rules for this backlog
 
 - Keep changes small and independently reviewable. Track the implementing PR and verification evidence beside each completed checkbox.

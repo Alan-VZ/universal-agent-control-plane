@@ -2,6 +2,8 @@
 
 ## Development planning (unreleased)
 
+Clarify the difference between promotional Perplexity API credits and purchased funds.
+
 Keep only UACP in the VS Code workspace configuration. External MCP providers
 are optional user integrations. Remove interactive API key prompts.
 

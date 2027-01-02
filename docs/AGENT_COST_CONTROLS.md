@@ -97,6 +97,16 @@ or deleting the database loses continuity. Keep it outside version control.
 This counts requests, not dollars or tokens. A single request can cost more
 than expected. Disable this route if a monetary ceiling cannot be guaranteed.
 
+### Perplexity included usage
+
+[API billing](https://docs.perplexity.ai/docs/getting-started/projects) allows
+one-time credits for some accounts. Consumer search access does not prove an
+API allowance. Verify the project, remaining promotional balance, expiry and
+automatic top-off settings. A combined balance can include purchased credits.
+Use only confirmed included coverage with a hard limit preventing paid usage.
+Until verified, leave the request limit at zero. Direct Perplexity MCP calls
+are independent of this limit.
+
 ## Limits outside UACP
 
 An MCP connection does not give UACP control over an editor, terminal, other
