@@ -4,7 +4,7 @@
 scope, order and status. The [enhancement backlog](UACP-TODO.md) normally waits for
 release except for [quick wins](WORKFLOW.md#quick-wins). A task here never authorizes spend or deployment.
 
-**Current task: S03** — Alan and Codex. Get UACP running correctly in VS Code.
+**Current task: S04** — Alan and Codex. Verify no overage across tools. Firecrawl is the first integration priority.
 [Completed work](COMPLETED.md) · [Mandatory workflow](WORKFLOW.md)
 
 [Later enhancements and dependencies](UACP-TODO.md#shared-discovery-and-decisions) follow the [integration design](UACP_UMBILICAL.md#shared-discovery-and-decisions).
@@ -13,12 +13,14 @@ release except for [quick wins](WORKFLOW.md#quick-wins). A task here never autho
 
 Alan owns scope. Codex implements locally. Independent reviewer pending.
 Follow the numbered lines in order. S05 is read-only and can proceed while
-host evidence is pending. Stop before any unverified cost. Only S03 is in scope now. Limit configuration changes to approved MCP entries.
-No native dispatch, paid calls, feature work or folder removal. Return to PLAN01
+host evidence is pending. Stop before any unverified cost. S04 covers policy and provider evidence. No implied credential or billing changes.
+No native dispatch, paid calls or folder removal. Return to PLAN01
 after consolidation. See [checked lines](COMPLETED.md#safeguards-and-consolidation).
 
-- [ ] **S03** Verify the active VS Code profile loads the instructions and UACP tools after restart. Record host evidence.
 - [ ] **S04** Verify the provider blocks extra spending and automatic paid review. Record evidence without secrets.
+- [ ] **FC01** Verify a UACP-accessible Firecrawl key, included balance, maximum call cost and enforceable $0 overage boundary. Record no secrets.
+- [ ] **FC02** Expose Firecrawl search directly through UACP. Verify safe refusal on missing credentials, unknown or exhausted credit, concurrent calls and refreshed allowances.
+- [ ] **FC03** Verify a real included search through UACP in VS Code, check the usage delta and document the tested version. Only then mark Firecrawl installed.
 - [ ] **S06** Obtain independent review of the exact proposed revision, including source pin, documentation and rollback.
 - [ ] **S07** Run authorized ordinary CI on the reviewed revision and record the SHA and results.
 - [ ] **S08** Merge the verified revision into main within owner approval. Record merge SHA and check results.
@@ -174,3 +176,8 @@ States: open, active, progress, failed, blocked, done. A failed task stays open.
 | 2027-01-01 | S03 | Codex | progress | Workspace UACP only. Direct stdio verified 0.2.0b1, 26 tools, server digest, healthy databases, registry and cost instructions. | Verify active Copilot session separately |
 | 2027-01-01 | S03 | Codex | blocked | VS Code Output 20:36 reports session runtime must exist before MCP starts. No paid message sent. | Verify inside an included Copilot session before closing S03 |
 | 2027-01-01 | S03 | Codex | blocked | Removed only the obsolete Copilot UACP registration. Five unrelated entries preserved. Primary project routes retained. No live server process yet. | Verify tools and rules in an included VS Code session |
+| 2027-01-01 | S03 | Codex | done | Alan supplied VS Code report at 21:11. Primary server log at 21:10:34. 0.2.0b1, 26 tools, healthy, default rules returned. Authority unchecked. | Billing enforcement stays in S04 |
+| 2027-01-01 | S04 | Codex | active | Owner requires free or subscription-included use only across all tools | Align instructions and check provider evidence |
+| 2027-01-01 | FC01 | Codex | blocked | No FIRECRAWL_API_KEY in user, machine or process environment. External OAuth separate. | Verify credentials and provider cap |
+| 2027-01-01 | FC02 | Codex | open | Owner prioritizes direct UACP integration | Wait for FC01 |
+| 2027-01-01 | FC03 | Codex | open | Requires successful end-to-end evidence | Wait for FC02 |

@@ -35,3 +35,4 @@ Local verification does not imply publication or native deployment approval.
 - [x] **S01** Record the host, agent, model and session distinctions and the inventory retention rule.
 - [x] **S02** Verify local VS Code registration, repository instructions and cost tests without paid calls.
 - [x] **S05** Compare the safeguards branch with current GitHub main. Inventory changed files and outstanding review findings.
+- [x] **S03** Verify the active VS Code profile loads the instructions and UACP tools after restart. Record host evidence.
