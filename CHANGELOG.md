@@ -1,5 +1,7 @@
 # Changelog
 
+Unreleased — [project environment checks](docs/ENVIRONMENT.md) for local development, Git hooks and opt-in stdio project discovery.
+
 ## Development planning (unreleased)
 
 Record VS Code verification, clarify the shared included-use limit and prioritize direct Firecrawl verification.

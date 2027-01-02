@@ -1,5 +1,7 @@
 # Security Policy
 
+[Development preflight](docs/ENVIRONMENT.md) checks local paths. Register only trusted disjoint roots. File presence grants no execution rights.
+
 <a href="README.md"><img align="right" src="docs/uacp-logo.png" width="64" alt="UACP home"></a>
 
 ## Supported versions

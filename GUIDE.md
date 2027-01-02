@@ -575,8 +575,11 @@ writable data directory. See the [Glama Inspector quick start](docs/GLAMA_INSPEC
 The root launcher keeps local use simple:
 
 ```powershell
+# Source development only. See docs/ENVIRONMENT.md
+.\.venv\Scripts\python.exe -I -B scripts/project.py check
+if ($LASTEXITCODE) { throw 'Preflight failed' }
 # Native stdio MCP
-.\.venv\Scripts\python.exe .\server.py
+.\.venv\Scripts\python.exe -I -B scripts/project.py mcp
 
 # Streamable HTTP MCP plus REST compatibility routes
 .\.venv\Scripts\python.exe .\server.py --http
@@ -592,8 +595,7 @@ Then open **MCP: List Servers** in VS Code and start
       "type": "stdio",
       "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
       "args": [
-        "-m",
-        "universal_agent_control_plane.server"
+        "-I", "-B", "${workspaceFolder}/scripts/project.py", "mcp"
       ],
       "env": {
         "PYTHONPATH": "${workspaceFolder}\\src",

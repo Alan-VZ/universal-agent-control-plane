@@ -1,5 +1,9 @@
 # Testing UACP on GitHub Actions
 
+> Historical and isolated runner commands below assume their specified interpreter.
+> For local development follow the [project launcher](ENVIRONMENT.md).
+> Keep permission-changing tests on authorized disposable runners.
+
 <a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
 
 GitHub Actions gives this public repository disposable Windows and Linux test

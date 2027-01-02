@@ -1,5 +1,7 @@
 # UACP MCP tool reference
 
+The [development launcher](ENVIRONMENT.md) adds a 27th read-only tool, `environment_status`. Omit project for UACP or supply a registered project ID. Only UACP reports runtime verification. The standard server retains 26 tools.
+
 <a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
 
 Start with `registry_validate` and then `registry_resolve` for the default profile.

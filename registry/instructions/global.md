@@ -1,5 +1,12 @@
 # Unified Agent Instructions
 
+Resolve the project root, approved tools and activity paths before work.
+For UACP development follow docs/ENVIRONMENT.md and run
+`.\.venv\Scripts\python.exe -I -B scripts/project.py check` on Windows
+or `./.venv/bin/python -I -B scripts/project.py check` on POSIX.
+Stop and log mismatches. Never fall back to PATH Python or user installs.
+Other projects follow their own approved environment declarations.
+
 ## Bounded work and cost control
 
 - Use verified free or subscription-included capacity for authorized work.

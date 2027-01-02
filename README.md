@@ -11,7 +11,7 @@ once and share it with VS Code and other Model Context Protocol (MCP) hosts.
 
 **[Windows quick start](docs/LOCAL_BETA_QUICKSTART.md)** ·
 [LM Studio and Ollama](GUIDE.md#small-local-models-with-lm-studio-or-ollama) ·
-[All MCP tools](docs/MCP_TOOLS.md) · [Technical guide](GUIDE.md)
+[Development environment](docs/ENVIRONMENT.md) · [All MCP tools](docs/MCP_TOOLS.md) · [Technical guide](GUIDE.md)
 
 <p align="center">
   <a href="https://github.com/Alan-VZ/universal-agent-control-plane/actions/workflows/ci.yml">

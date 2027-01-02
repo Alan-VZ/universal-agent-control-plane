@@ -25,7 +25,7 @@ assert gateway.execute('double', {'value':21})['result'] == 42
 # GatewayMCPServer(gateway).run()
 ```
 
-Use python -m pip install -e ".[dev]" from this repository, then python -m pytest. jsonschema validates
+Use the [project launcher](ENVIRONMENT.md) for development and focused tests. jsonschema validates
 Draft 2020-12 input and optional output contracts; external references are rejected. The official MCP
 Python SDK supplies discovery, calls, result schemas and stdio/HTTP client transport. The gateway itself
 is reusable in-process with no model or transport.

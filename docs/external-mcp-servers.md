@@ -118,7 +118,7 @@ The built-in tool is disabled by default. Keep
 Perplexity MCP connection has its own billing and bypasses this counter.
 
 The UACP server exposes `perplexity_answer` using the official Python SDK.
-Install the optional SDK with `python -m pip install -e ".[perplexity]"` from the checkout. The dev extra
+Install the optional SDK with `.\.venv\Scripts\python.exe -I -m pip install -e ".[perplexity]"` from the checkout. The dev extra
 includes it too.
 Set `PERPLEXITY_API_KEY` securely in the environment of the UACP server process.
 On Windows, add it as a user environment variable and restart VS Code and the

@@ -74,15 +74,15 @@ authorizes spending, private data transfer, native runs or automated review.
 
 ## Before each commit
 
-Run from this repository with Python 3.10 or newer. On a fresh clone, inspect
+Use the [project interpreter](ENVIRONMENT.md) from the primary checkout. On a fresh clone, inspect
 the hook and check for existing hooks before installing. The tracked hook
 is installed locally by the following command. Git does not clone live hooks.
 
 ```powershell
-python scripts/install_plan_hook.py
-python scripts/check_plan.py
+.\.venv\Scripts\python.exe -I -B scripts/project.py hook
+.\.venv\Scripts\python.exe -I -B scripts/project.py plan
 git diff --cached --stat
-python scripts/check_plan.py --staged
+.\.venv\Scripts\python.exe -I -B scripts/project.py plan --staged
 ```
 
 Stage only intended paths including the plan before the last two checks.

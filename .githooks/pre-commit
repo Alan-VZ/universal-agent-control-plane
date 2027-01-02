@@ -5,4 +5,8 @@ if [ "$(git rev-parse --absolute-git-dir)" != "$(git rev-parse --path-format=abs
     echo "Commit UACP work in the primary local checkout." >&2
     exit 1
 fi
-exec python -B scripts/check_plan.py --staged
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) py=.venv/Scripts/python.exe ;;
+    *) py=.venv/bin/python ;;
+esac
+exec "$py" -I -B scripts/project.py plan --staged

@@ -36,3 +36,12 @@ Local verification does not imply publication or native deployment approval.
 - [x] **S02** Verify local VS Code registration, repository instructions and cost tests without paid calls.
 - [x] **S05** Compare the safeguards branch with current GitHub main. Inventory changed files and outstanding review findings.
 - [x] **S03** Verify the active VS Code profile loads the instructions and UACP tools after restart. Record host evidence.
+
+## Project environment
+
+- [x] **ENV01** Declare the project root, local Python 3.13 environment and approved tool locations in pyproject.toml. Keep CI versions separate.
+- [x] **ENV02** Verify the checkout, interpreter, package origins and required dependencies before running a task. Reject mismatches before installation or writes.
+- [x] **ENV04** Replace ambiguous setup, test and recovery commands in all affected guides and agent instructions.
+- [x] **ENV05** Require preflight in shared registry guidance and project launchers. Document which direct host commands bypass enforcement.
+- [x] **ENV06** Test wrong checkout, global Python, missing dependencies and stale paths. Verify zero fallback installs or writes.
+- [x] **ENV08** Extend the shared environment roadmap to other projects. Verify that MCP resolves and validates each project's declared tools and paths without crossing project boundaries.

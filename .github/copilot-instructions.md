@@ -1,5 +1,12 @@
 # UACP workspace rules
 
+Resolve the project root, approved tools and activity paths before work.
+For UACP development follow docs/ENVIRONMENT.md and run
+`.\.venv\Scripts\python.exe -I -B scripts/project.py check` on Windows
+or `./.venv/bin/python -I -B scripts/project.py check` on POSIX.
+Stop and log mismatches. Never fall back to PATH Python or user installs.
+Other projects follow their own approved environment declarations.
+
 Read [AGENTS.md](../AGENTS.md) and the [current plan](../docs/DEVELOPMENT_PLAN.md)
 before editing, including after a restart. Recover prior attempts and approvals.
 A reset never renews the allowance.

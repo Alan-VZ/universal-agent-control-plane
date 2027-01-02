@@ -51,6 +51,7 @@ windows-service = [
   "pywin32>=306; sys_platform == 'win32'",
 ]
 dev = [
+  "packaging>=24",
   "perplexityai>=0.51.1,<1",
   "httpx>=0.28,<1",
   "pytest>=8.3,<9",
@@ -66,7 +67,20 @@ universal-agent-control-plane-api = "universal_agent_control_plane.api:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/universal_agent_control_plane"]
 
+[tool.uacp.environment]
+python = "3.13"
+venv = ".venv"
+source = "src"
+registry = "registry"
+data = ".data"
+
+[tool.uacp.environment.tools]
+plan = "scripts/check_plan.py"
+hook = "scripts/install_plan_hook.py"
+server = "src/universal_agent_control_plane/server.py"
+
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-q"
 tmp_path_retention_policy = "failed"

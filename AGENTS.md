@@ -1,5 +1,12 @@
 # Repository Agent Instructions
 
+Resolve the project root, approved tools and activity paths before work.
+For UACP development follow docs/ENVIRONMENT.md and run
+`.\.venv\Scripts\python.exe -I -B scripts/project.py check` on Windows
+or `./.venv/bin/python -I -B scripts/project.py check` on POSIX.
+Stop and log mismatches. Never fall back to PATH Python or user installs.
+Other projects follow their own approved environment declarations.
+
 Local work only. Follow [the mandatory workflow](docs/WORKFLOW.md).
 Move approved ideas from To-do to Plan before implementation. Record progress,
 failed attempts, blockers and handoffs immediately. Archive verified work in
@@ -8,7 +15,7 @@ commit. Install the repository hook on fresh clones. Never bypass a failed check
 
 Read [the development plan](docs/DEVELOPMENT_PLAN.md) before editing. Claim one
 open ID and append evidence in the same change. Run
-`python scripts/check_plan.py --base origin/main` before submission. Keep [enhancements](docs/UACP-TODO.md)
+`.\.venv\Scripts\python.exe -I -B scripts/project.py plan --base origin/main` before submission. Keep [enhancements](docs/UACP-TODO.md)
 for after release except for documented quick wins. Never start a paid reviewer.
 
 ## Bounded work and cost control

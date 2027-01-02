@@ -20,15 +20,14 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
-Python 3.10 through 3.13 is supported.
+Use [the environment checks](docs/ENVIRONMENT.md) for local Python 3.13 development. The package supports Python 3.10 through 3.13.
 
 ## Validate a change
 
-Run the smallest relevant test selection while developing, then run the full suite before
-opening a pull request:
+Run focused safe tests locally. Leave permission-changing coverage to authorized hosted CI.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -I -B scripts/project.py test tests/test_project_environment.py
 ```
 
 If the architecture changes, update `README.md` and

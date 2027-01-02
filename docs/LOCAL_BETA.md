@@ -18,7 +18,7 @@ Use the [development plan](DEVELOPMENT_PLAN.md) for work order. This checklist r
 | Target | Installation | Evidence and support boundary |
 | --- | --- | --- |
 | Windows 11, Python 3.12, VS Code | Install the candidate wheel in a fresh virtual environment. Configure the absolute path to its universal-agent-control-plane executable. | Proposed first supported configuration. Desktop installation and recovery still need verification. |
-| Windows and Ubuntu, Python 3.10, 3.12, 3.13 | Source checkout in an isolated environment with python -m pip install -e ".[dev]" | Development and ordinary CI targets. Hosted Windows testing does not certify Windows 11 Home. |
+| Windows and Ubuntu, Python 3.10, 3.12, 3.13 | CI uses isolated matrix builds. Local developers use [Python 3.13](ENVIRONMENT.md). | Development and ordinary CI targets. Hosted Windows testing does not certify Windows 11 Home. |
 | Python 3.11, other Python versions, macOS and other clients | Development evaluation only within package requirements | No release claim until the same installation and recovery checks pass. |
 | Windows service deployment | Dedicated disposable Windows acceptance workflow | Separate deployment gate. Never provision services as part of a stdio smoke test. |
 
@@ -68,7 +68,7 @@ blocked or unexplained result leaves the corresponding gate open.
 
 ## HTTP route audit
 
-Run `python -m pytest -q -s tests/test_http_boundary.py` in the development
+Run `.\.venv\Scripts\python.exe -I -B scripts/project.py test -q -s tests/test_http_boundary.py` in the development
 environment. The launcher test intercepts server startup. The route test uses
 in-process requests and replaces REST and documentation handlers with inert
 responses to avoid executing tools. It measures checks before handler dispatch.

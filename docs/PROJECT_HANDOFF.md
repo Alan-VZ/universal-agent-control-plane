@@ -1,5 +1,7 @@
 # UACP project status and resumption
 
+Follow [environment checks](ENVIRONMENT.md) before resuming. Verify every running host separately under ENV07.
+
 <a href="../README.md"><img align="right" src="uacp-logo.png" width="64" alt="UACP home"></a>
 
 ## Current status
