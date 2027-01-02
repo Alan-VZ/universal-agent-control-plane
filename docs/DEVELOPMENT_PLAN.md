@@ -4,7 +4,7 @@
 scope, order and status. The [enhancement backlog](UACP-TODO.md) normally waits for
 release except for [quick wins](WORKFLOW.md#quick-wins). A task here never authorizes spend or deployment.
 
-**Current task: S04** — Alan and Codex. Verify no overage across tools. Firecrawl is the first integration priority.
+**Current task: ENV01** — Codex. S04 remains blocked on provider evidence.
 [Completed work](COMPLETED.md) · [Mandatory workflow](WORKFLOW.md)
 
 [Later enhancements and dependencies](UACP-TODO.md#shared-discovery-and-decisions) follow the [integration design](UACP_UMBILICAL.md#shared-discovery-and-decisions).
@@ -25,6 +25,35 @@ after consolidation. See [checked lines](COMPLETED.md#safeguards-and-consolidati
 - [ ] **S07** Run authorized ordinary CI on the reviewed revision and record the SHA and results.
 - [ ] **S08** Merge the verified revision into main within owner approval. Record merge SHA and check results.
 - [ ] **S09** Sync the primary checkout to main and verify a clean tree, matching GitHub SHA and working connections.
+
+## Shared environment roadmap
+
+Before the next development task, resolve the project and activity first.
+This applies to people, agents, editors, terminals, MCP clients and automation.
+Codex owns ENV01–ENV07 in order on the owner’s request, preserving S06/S07 evidence for 929ee12. $0 extra.
+
+| Activity | Use | Check before proceeding |
+| --- | --- | --- |
+| Edit or review | Primary Git root and assigned plan ID | Confirm branch, revision and shared file owners |
+| Develop or test locally | Windows `.venv\Scripts\python.exe` or POSIX `.venv/bin/python` under that root | Verify runtime and imports. Use this interpreter for pytest and pip |
+| Connect via MCP | Approved server, project `registry/` and designated data root | Verify running version and actual paths separately from the terminal |
+| Test in isolation | Disposable data and scratch paths | Never use live state or run permission-changing tests locally |
+| Run authorized CI | Workflow matrix and pinned source | Verify source equality and runner interpreter |
+| Hand off | Plan activity and completed evidence | Record revision, tools, results, gaps and shared resources still in use |
+
+Use approved project-relative paths. If a check fails, stop that activity
+and log the mismatch. Never silently switch environments or install globally.
+Shared tools do not transfer credentials or expand permissions.
+
+- [ ] **ENV01** Declare the project root, local Python 3.13 environment and approved tool locations in pyproject.toml. Keep CI versions separate.
+- [ ] **ENV02** Verify the checkout, interpreter, package origins and required dependencies before running a task. Reject mismatches before installation or writes.
+- [ ] **ENV03** Route every participant through the same project locations and approved tools. Verify each launch path independently and record gaps.
+- [ ] **ENV04** Replace ambiguous setup, test and recovery commands in all affected guides and agent instructions.
+- [ ] **ENV05** Require preflight in shared registry guidance and project launchers. Document which direct host commands bypass enforcement.
+- [ ] **ENV06** Test wrong checkout, global Python, missing dependencies and stale paths. Verify zero fallback installs or writes.
+- [ ] **ENV07** Compare actual paths and tool versions across Codex, VS Code/Copilot, CLI and connected MCP hosts. Record evidence per host.
+
+- [ ] **ENV08** Extend the shared environment roadmap to other projects. Verify that MCP resolves and validates each project's declared tools and paths without crossing project boundaries.
 
 ## Basis and decision rights
 
@@ -183,3 +212,12 @@ States: open, active, progress, failed, blocked, done. A failed task stays open.
 | 2027-01-01 | FC03 | Codex | open | Requires successful end-to-end evidence | Wait for FC02 |
 | 2027-01-01 | S04 | Codex | progress | 25 local plan and cost tests passed. Shared and Copilot instructions require verified coverage before resuming. FC01-FC03 prioritized. | Preserve the two unrelated VS Code edits |
 | 2027-01-01 | S04 | Codex | blocked | No provider-side evidence of a hard billing cutoff or automatic review settings. Local policy checks cannot establish either. | Next operator verifies both with redacted evidence before closing S04 |
+| 2027-01-01 | ENV01 | Codex | open | Shell Python 3.10 differs from project 3.13.5 at 929ee12 | Confirm review handoff |
+| 2027-01-01 | ENV02 | Codex | open | Perplexity imports in the project environment | After ENV01 |
+| 2027-01-01 | ENV03 | Codex | open | Owner requires shared paths and tools across hosts | After ENV02 |
+| 2027-01-01 | ENV04 | Codex | open | Workflow uses unqualified Python commands | After ENV03 |
+| 2027-01-01 | ENV05 | Codex | open | MCP and terminal choose runtimes independently | After ENV04 |
+| 2027-01-01 | ENV06 | Codex | open | Wrong interpreter prompted a user install attempt | After ENV05 |
+| 2027-01-01 | ENV07 | Codex | open | Host parity requires individual evidence | After ENV06 |
+| 2027-01-01 | ENV08 | Codex | open | Owner promoted cross-project checks from local backlog | Verify two isolated projects |
+| 2027-01-01 | ENV01 | Codex | active | Owner selected ENV01–08 on 929ee12. No additional spend or reviews. | Verify interpreter and inputs before launch |
