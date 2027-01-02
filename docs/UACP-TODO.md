@@ -53,7 +53,7 @@ plan for current work. Add new enhancement IDs at the end.
 Branch `feature/mcp-discovery` includes `f2fb10e`, `24dd20a`, `f219065` and `e7c2ef6`. Historical review file MCP-DISCOVERY-REVIEW.md. Next, review the combined changes and coordinate the source pin, CI and native validation before release.
 
 | Item | Completed locally | Still open |
-|---|---|---|
+| --- | --- | --- |
 | 01 | Isolated MCP client confirmed 25 tools, two resources, two templates and one prompt | Verify the installed VS Code server and compare against the final release |
 | 04 | Schema and documentation tests cover 25 examples, 41 parameter descriptions and four behavior hints per tool | Reviewed schema snapshot, GitHub CI and fresh Glama inspection |
 | 07 | `registry_list_profiles` supports name filtering and pagination | `registry_status` and catalog freshness |
@@ -82,7 +82,7 @@ Items 05–10 cover the SQLite who's who. Active-session tracking and the traffi
 Illustrative data only. Two agents use the same profile concurrently.
 
 | Profile ID | Profile | Agent ID | Host | Session ID | Current task | Status |
-|---|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- | --- |
 | P01 | Development | A01 | Copilot | S01 | Implement catalog | Working |
 | P01 | Development | A02 | Codex | S02 | Review migration | Reviewing |
 | P02 | Documentation | A01 | Copilot | S03 | Update examples | Waiting |
@@ -142,7 +142,7 @@ These 12 follow-ups are ordered from easiest to hardest within the controller wo
 ### Turn repeated work into shared tools
 
 - [ ] **TC13** Record tool use and unmet needs in SQLite. For each distinct task, store a stable task ID, agent ID, normalized goal, tool used or missing, time and outcome. Exclude raw inputs and secrets.
-- [ ] **TC14** On the third matching task across agents, open one shared tool request. Count distinct tasks, excluding retries and duplicate events. Reuse or extend an existing tool first.
+- [ ] **TC14** At three or more distinct matching tasks across the project, open one shared tool request. Count distinct tasks, excluding retries and duplicate events. Reuse or extend an existing tool first.
 - [ ] **TC15** Route the request through the development plan. Build, test and review the tool, publish it in the shared registry and verify discovery by all compatible agents. Preserve each agent's execution permissions. Link the published version and reuse outcomes to the request in SQLite.
 
 #### Search before building
@@ -153,7 +153,7 @@ Use one request per capability. Run TC16 through TC18 before TC15.
 - [ ] **TC16** Search the approved UACP catalog first. If needed, use authorized web search tools to compare maintained alternatives. Keep queries generic, exclude private data and spend $0 extra. Build only if no suitable option exists.
 - [ ] **TC17** Check source, license, dependencies and known vulnerabilities. Pin the candidate version and digest. Test in verified isolation with synthetic data, no secrets and restricted network and file access. Reject unexpected behavior or excessive privileges. Block adoption if isolation or evidence is missing.
 - [ ] **TC18** Benchmark eligible versions on identical tasks in isolation. Rank correct results by cost per success, median runtime and peak memory. Record failures, measurements, sources, security evidence and selection reasons in SQLite. Never trade security for speed.
-- [ ] **TC19** After review and authorization, register the exact tested version, use it on the original task and record the outcome. Verify discovery across hosts and rollback on failure. Recheck changed versions before use.
+- [ ] **TC19** Under standing policy, automatically register the best passing version, use it on pending work and record the outcome. Verify discovery across hosts and rollback on failure. Recheck changed versions before use.
 
 [Current lifecycle limits](UACP_COMPONENT_LIFECYCLE.md) apply. Generated execution remains disabled.
 
@@ -177,6 +177,10 @@ before routing. Keep TC16 through TC19 for evaluating and adopting new tools.
 - [ ] **TC24** Extend TC18 with reviewed web search benchmarks. Verify that a fast but inaccurate provider loses and an unauthorized fallback receives no query.
 - [ ] **TC25** Extend 16 and 17 with scoped SQLite content and tag search. Test limits, namespace access and optional pattern matching costs.
 - [ ] **TC26** Extend 16 and 17 with audited soft deletion, restore and human review for bulk or permanent deletion. Test retention and recovery.
+
+- [ ] **TC27** Verify automatic admission at three distinct needs, including single-agent repeats and concurrent requests. Require one selection, no replay, no extra prompt in scope and identical access for equally vetted agents.
+- [ ] **TC28** Map each tool class to isolation, scanning and behavioral tests. Test missing coverage, quarantine, rejection by digest and rollback. Never expose unverified code or send private data to remote tests.
+- [ ] **TC29** Test disconnect, reversible retirement and final purge separately. Block purge with live dependencies, retained evidence or missing owner approval.
 
 ## Working rules for this backlog
 

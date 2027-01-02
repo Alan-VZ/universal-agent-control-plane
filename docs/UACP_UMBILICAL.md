@@ -97,11 +97,29 @@ and keep independent routes available. Check consumers before retiring a tool.
 
 The controller runs a repeatable comparison on public examples with known
 answers. An independent reviewer checks relevance, source quality and evidence.
-A human approves providers and data boundaries. Filter by permission, security,
+A human sets standing provider and data boundaries. Filter by permission, security,
 availability and budget first. Rank eligible providers by verified answer quality,
 then cost per success and latency. Save the test set version, measurements,
 coverage and reasons in SQLite. Unknown cost cannot satisfy a $0 extra limit.
 Recheck changed versions. Never send private queries to a fallback automatically.
+
+### Automatic admission under standing policy
+
+Count distinct task IDs for the same normalized need across the whole project,
+including repeats by one agent. At three or more, atomically claim one request.
+Reuse an approved match first. Otherwise discover candidates automatically.
+An explicit request can start discovery sooner. At identification, quarantine
+and screen each candidate before running any installer or code. Test the pinned
+artifact in verified isolation. Reject failures, discard disposable copies safely
+and retain only redacted evidence and a digest to avoid retrying rejected builds.
+Missing coverage is inconclusive. Never promote an untested version.
+
+Within an approved class, automatically register the best passing version,
+make it available to all compatible vetted agents and use it on outstanding
+work. Never replay a completed task. No per-install prompt within the grant.
+New privileges, spend, unsupported isolation and changed trust boundaries block
+that route. Building new code still requires the development plan. This proposal
+does not enable generated components or override existing release gates.
 
 ### Decisions without stopping the queue
 
@@ -115,9 +133,16 @@ remaining uses. Recheck at execution and consume limited grants atomically.
 | --- | --- |
 | Read approved project guidance | Allow within a valid grant |
 | Search public sources with an approved provider | Allow within scope and verified budget |
-| Register a host or publish a changed tool | Request human review for the exact target |
+| Register a host or expand policy | Human decision |
+| Admit a tested third-party tool within standing policy | Automatic after all required checks |
 | Access another project without a grant or exceed budget | Deny |
 | Execute a disabled generated component | Deny even with a grant |
+
+Give all vetted agents equal rights for the same scope and operation. Bind
+each action to its real identity for audit. Never share credentials. Unlinking
+a provider removes a route. Retiring a tool hides it reversibly. Purging the last
+shared copy, data or recovery history requires a dependency check, cleared
+retention obligations and explicit owner approval. Disconnect never implies purge.
 
 Explicit denials win. Unknown identity or missing policy blocks execution.
 Existing host prompts, provider sign-in and lifecycle restrictions still apply.

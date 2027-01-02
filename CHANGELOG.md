@@ -2,6 +2,9 @@
 
 ## Development planning (unreleased)
 
+Add Copilot restart instructions and document planned automatic tool admission,
+equal access and safe retirement. Runtime gates remain unchanged.
+
 Document proposed shared discovery and approval rules. Runtime behavior is unchanged.
 
 Move detailed setup and architecture notes into the [technical guide](GUIDE.md).

@@ -27,3 +27,5 @@ Local verification does not imply publication or native deployment approval.
 - [x] **DOC02** Define search, comparison, isolation and adoption criteria for shared tools.
 - [x] **DOC03** Shorten the README and link the detailed guide.
 - [x] **DOC04** Map shared discovery, tool evaluation and approval decisions to the existing design.
+- [x] **DOC05** Align recurring tool admission and shared permissions, check LM Studio recovery and reconcile local edits.
+  - Owner correction: VS Code and Copilot were the intended host. LM Studio was left unchanged.

@@ -4,7 +4,7 @@
 scope, order and status. The [enhancement backlog](UACP-TODO.md) normally waits for
 release except for [quick wins](WORKFLOW.md#quick-wins). A task here never authorizes spend or deployment.
 
-**Current task: DOC05** — Alan and Codex. Verify policy and recovery.
+**Current task: PLAN01** — Alan and Codex. Confirm original scope and reviewer before implementation.
 [Completed work](COMPLETED.md) · [Mandatory workflow](WORKFLOW.md)
 
 [Later enhancements and dependencies](UACP-TODO.md#shared-discovery-and-decisions) follow the [integration design](UACP_UMBILICAL.md#shared-discovery-and-decisions).
@@ -56,7 +56,6 @@ PLAN01  Confirm original scope with Alan
 Only unfinished tasks live here. [Completed work](COMPLETED.md) preserves the original criteria.
 A local pass cannot qualify a desktop client or Windows service.
 
-- [ ] **DOC05** Align recurring tool admission and shared permissions, check LM Studio recovery and reconcile local edits.
 - [ ] **PLAN01** Confirm or amend this reconstruction. Record owner, reviewer, date and any missing requirements.
 - [ ] **P4B** Demonstrate the original installed VS Code and Claude Code contracts. Capture host versions, revision and results separately. Playpen alone cannot close this.
 - [ ] **P5A** Install the wheel and registry outside the source checkout. Verify a reproducible launcher and publish the approved package. A wheel build alone is partial.
@@ -133,3 +132,7 @@ States: open, active, progress, failed, blocked, done. A failed task stays open.
 | 2027-01-01 | PLAN01 | Codex | blocked | Scope and reviewer still await owner decision | Confirm original release scope and reviewer |
 | 2027-01-01 | PLAN01 | Codex | blocked | Original scope and reviewer still pending | Return after DOC05 |
 | 2027-01-01 | DOC05 | Codex | active | Quick win under PLAN01: clarify automatic admission and check host reset. Include spelling and table edits. | Verify policy tests, settings and docs at $0 extra |
+| 2027-01-01 | DOC05 | Codex | progress | Owner corrected host to VS Code. Workspace MCP configured, logs empty. | Verify repository instructions and limits offline |
+| 2027-01-01 | DOC05 | Codex | failed | Commit hook rejected renamed task on archive. Preserved original ID and title with host correction alongside. | Recheck staged history |
+| 2027-01-01 | DOC05 | Codex | done | 25 plan and cost checks passed. Self-checked links and settings. No live Copilot or billing verification. | Verify active chat references before paid work |
+| 2027-01-01 | PLAN01 | Codex | blocked | Original scope and reviewer pending | Confirm with Alan |

@@ -56,6 +56,18 @@ server send stop rules in their initialization instructions. The default registr
 profile also provides them through `instructions://effective/default` and
 `registry_resolve`. The code-review prompt requests a report only.
 
+### VS Code after a reset
+
+Open the primary repository root. In a new Copilot chat, check the response
+references for [workspace rules](../.github/copilot-instructions.md) and
+[agent instructions](../AGENTS.md). Verify the current task, remaining deadline
+and $0 extra limit before resuming. Do not start a billable chat just to test.
+Check the workspace MCP entry points to this checkout and inspect the active
+server's tools. A configured server alone proves neither connection nor compliance.
+Confirm provider spending controls independently. If uncertain, stop paid work.
+
+### Other clients
+
 For LM Studio or another MCP client, verify the server command points to the
 updated checkout and interpreter. Restart that server and reconnect. Request
 `registry_resolve` with `{"profile":"default"}` and look for “Bounded work and
