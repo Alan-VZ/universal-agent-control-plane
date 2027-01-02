@@ -4,10 +4,28 @@
 scope, order and status. The [enhancement backlog](UACP-TODO.md) normally waits for
 release except for [quick wins](WORKFLOW.md#quick-wins). A task here never authorizes spend or deployment.
 
-**Current task: PLAN01** — Alan and Codex. Confirm original scope and reviewer before implementation.
+**Current task: S01** — Alan and Codex. Record the agreed terminology and retention policy.
 [Completed work](COMPLETED.md) · [Mandatory workflow](WORKFLOW.md)
 
 [Later enhancements and dependencies](UACP-TODO.md#shared-discovery-and-decisions) follow the [integration design](UACP_UMBILICAL.md#shared-discovery-and-decisions).
+
+## Scope of work for VS Code safeguards and consolidation
+
+Alan owns scope. Codex implements locally. Independent reviewer pending.
+Follow the numbered lines in order. S05 is read-only and can proceed while
+host evidence is pending. Stop before any unverified cost. No native dispatch,
+installed client changes, feature work or folder removal. Return to PLAN01
+after consolidation. See [checked lines](COMPLETED.md).
+
+- [ ] **S01** Record the host, agent, model and session distinctions and the inventory retention rule.
+- [ ] **S02** Verify local VS Code registration, repository instructions and cost tests without paid calls.
+- [ ] **S03** Verify the active VS Code profile loads the instructions and UACP tools after restart. Record host evidence.
+- [ ] **S04** Verify the provider blocks extra spending and automatic paid review. Record evidence without secrets.
+- [ ] **S05** Compare the safeguards branch with current GitHub main. Inventory changed files and outstanding review findings.
+- [ ] **S06** Obtain independent review of the exact proposed revision, including source pin, documentation and rollback.
+- [ ] **S07** Run authorized ordinary CI on the reviewed revision and record the SHA and results.
+- [ ] **S08** Merge the verified revision into main within owner approval. Record merge SHA and check results.
+- [ ] **S09** Sync the primary checkout to main and verify a clean tree, matching GitHub SHA and working connections.
 
 ## Basis and decision rights
 
@@ -136,3 +154,13 @@ States: open, active, progress, failed, blocked, done. A failed task stays open.
 | 2027-01-01 | DOC05 | Codex | failed | Commit hook rejected renamed task on archive. Preserved original ID and title with host correction alongside. | Recheck staged history |
 | 2027-01-01 | DOC05 | Codex | done | 25 plan and cost checks passed. Self-checked links and settings. No live Copilot or billing verification. | Verify active chat references before paid work |
 | 2027-01-01 | PLAN01 | Codex | blocked | Original scope and reviewer pending | Confirm with Alan |
+| 2027-01-01 | PLAN01 | Codex | blocked | Owner prioritizes VS Code safeguards and consolidation | Resume original scope after S09 |
+| 2027-01-01 | S01 | Codex | active | Owner requested numbered scope and evidence | Record the host, agent, model and session distinctions and the inventory retention rule. |
+| 2027-01-01 | S02 | Codex | open | Owner requested numbered scope and evidence | Verify local VS Code registration, repository instructions and cost tests without paid calls. |
+| 2027-01-01 | S03 | Codex | open | Owner requested numbered scope and evidence | Verify the active VS Code profile loads the instructions and UACP tools after restart. Record host evidence. |
+| 2027-01-01 | S04 | Codex | open | Owner requested numbered scope and evidence | Verify the provider blocks extra spending and automatic paid review. Record evidence without secrets. |
+| 2027-01-01 | S05 | Codex | open | Owner requested numbered scope and evidence | Compare the safeguards branch with current GitHub main. Inventory changed files and outstanding review findings. |
+| 2027-01-01 | S06 | Codex | open | Owner requested numbered scope and evidence | Obtain independent review of the exact proposed revision, including source pin, documentation and rollback. |
+| 2027-01-01 | S07 | Codex | open | Owner requested numbered scope and evidence | Run authorized ordinary CI on the reviewed revision and record the SHA and results. |
+| 2027-01-01 | S08 | Codex | open | Owner requested numbered scope and evidence | Merge the verified revision into main within owner approval. Record merge SHA and check results. |
+| 2027-01-01 | S09 | Codex | open | Owner requested numbered scope and evidence | Sync the primary checkout to main and verify a clean tree, matching GitHub SHA and working connections. |
